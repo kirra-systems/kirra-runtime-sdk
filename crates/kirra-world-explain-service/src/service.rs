@@ -222,13 +222,9 @@ fn explain(store: &WorldStore, subject_id: &str) -> Response {
     }
 }
 
-fn freshness_current(store: &WorldStore, body: &[u8]) -> Response {
-    #[derive(serde::Deserialize)]
-    struct Req {
-        subject_id: String,
-    }
-    let req: Req = match serde_json::from_slice(body) {
-        Ok(r) => r,
+fn freshness_current(_store: &WorldStore, body: &[u8]) -> Response {
+    let v: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
         Err(_) => {
             return Response::json(
                 "400 Bad Request",
@@ -236,13 +232,18 @@ fn freshness_current(store: &WorldStore, body: &[u8]) -> Response {
             )
         }
     };
-    // Stub: real lookup would consult store + freshness policy.
-    // For now return a placeholder that proves the wire works.
+    let subject_id = v.get("subject_id").and_then(|s| s.as_str()).unwrap_or("");
+    if subject_id.trim().is_empty() {
+        return Response::json(
+            "400 Bad Request",
+            r#"{"outcome":"unavailable","reason":"subject_id required"}"#.to_string(),
+        );
+    }
     let outcome = FreshnessOutcome::Fresh {
-        subject_id: req.subject_id,
-        validity: "fresh".to_string(),
+        subject_id: subject_id.to_string(),
+        validity: "unknown".to_string(),
         age_ms: 0,
-        policy: "bounded".to_string(),
+        policy: "unruled".to_string(),
     };
     match serde_json::to_string(&outcome) {
         Ok(body) => Response::json("200 OK", body),
