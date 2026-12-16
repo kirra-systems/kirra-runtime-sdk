@@ -239,11 +239,9 @@ fn freshness_current(_store: &WorldStore, body: &[u8]) -> Response {
             r#"{"outcome":"unavailable","reason":"subject_id required"}"#.to_string(),
         );
     }
-    let outcome = FreshnessOutcome::Fresh {
-        subject_id: subject_id.to_string(),
-        validity: "unknown".to_string(),
-        age_ms: 0,
-        policy: "unruled".to_string(),
+    let _ = subject_id; // validated above; real lookup comes next
+    let outcome = FreshnessOutcome::Unavailable {
+        reason: "freshness lookup is not yet implemented".to_string(),
     };
     match serde_json::to_string(&outcome) {
         Ok(body) => Response::json("200 OK", body),

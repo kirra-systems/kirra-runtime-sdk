@@ -30,13 +30,8 @@ impl FreshnessClient {
     #[must_use]
     pub fn check(&self, subject_id: &str) -> String {
         match self.fetch(subject_id) {
-            FreshnessOutcome::Fresh {
-                subject_id,
-                validity,
-                age_ms,
-                policy,
-            } => {
-                format!("{subject_id} is {validity} (age {age_ms} ms, policy {policy}).")
+            FreshnessOutcome::Classified { subject_id, label } => {
+                format!("{subject_id}: {label}")
             }
             FreshnessOutcome::NothingRecorded => {
                 format!("Nothing is recorded about {subject_id}.")

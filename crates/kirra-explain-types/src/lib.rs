@@ -697,15 +697,11 @@ pub enum RelationsOutcome {
 pub enum FreshnessOutcome {
     /// The subject was found and its freshness classified.
     /// The subject was found and classified.
-    Fresh {
+    Classified {
         /// Subject identifier.
         subject_id: String,
-        /// Freshness classification.
-        validity: String,
-        /// Age in milliseconds.
-        age_ms: u64,
-        /// Policy that ruled the classification.
-        policy: String,
+        /// Server-rendered freshness label (no numeric age).
+        label: String,
     },
     /// Nothing is recorded for this subject.
     /// Nothing is recorded for this subject.
