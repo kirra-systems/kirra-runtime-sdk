@@ -69,15 +69,16 @@ it is the natural removal milestone for the §5.1 shims below.
 
 ## 3. MSRV (Minimum Supported Rust Version)
 
-- **Current MSRV: 1.88** — pinned ONCE per workspace as
+- **Current MSRV: 1.89** (raised from 1.88 by #1498) — pinned ONCE per workspace as
   `[workspace.package] rust-version` (root `Cargo.toml` and
   `parko/Cargo.toml`); **every member inherits it** via
   `rust-version.workspace = true` (#797 F3), so `cargo <cmd> -p <member>` on
   an old toolchain fails the rust-version check up front rather than dying
   mid-compile in a dependency. Verified empirically against both committed
-  lockfiles (`cargo +1.88.0 check --workspace --locked`); the floor is set
-  by locked dependencies (`time-core 0.1.9` requires 1.88), not by our own
-  code (`u64::is_multiple_of` needs 1.87).
+  lockfiles (`cargo +1.89.0 check --workspace --locked`); the floor is set
+  by locked dependencies — `rusqlite 0.44` (adopted in #1498 to clear
+  RUSTSEC-2026-0459) requires 1.89; before that, `time-core 0.1.9` set it at
+  1.88 — not by our own code (`u64::is_multiple_of` needs 1.87).
 - Older toolchains fail loudly at build time (cargo enforces
   `rust-version`), instead of failing cryptically mid-compile.
 - **Raising the MSRV is a deliberate act:** a MINOR version bump, a
@@ -92,12 +93,12 @@ it is the natural removal milestone for the §5.1 shims below.
   outranks the default, so CI lanes build on 1.94.1 too — EXCEPT lanes that
   override it with a higher-precedence selector. Two do: the `coverage` lane
   forces `nightly` via `RUSTUP_TOOLCHAIN` (it needs `-Z` instrumentation) and
-  the `msrv` lane forces `1.88` via an explicit `+1.88.0`. (The release +
+  the `msrv` lane forces `1.89` via an explicit `+1.89.0`. (The release +
   QNX-judge lanes already request 1.94.1, matching the pin.) None of the build
   lanes *prove* the MSRV — that is the `msrv` lane's job: it runs
-  `cargo +1.88.0 check --workspace --locked` (the `+1.88.0` outranks the pinned
+  `cargo +1.89.0 check --workspace --locked` (the `+1.89.0` outranks the pinned
   toolchain) against BOTH committed lockfiles (root and `parko/`). A PR that
-  reaches past 1.88 reds that lane with a clear message instead of silently
+  reaches past 1.89 reds that lane with a clear message instead of silently
   invalidating the floor; the same command reproduces it locally.
 
 ## 4. Release process contract

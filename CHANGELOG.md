@@ -18,7 +18,13 @@ the versioned public surface, the MSRV policy, and the deprecation process).
 
 ## [Unreleased]
 
-_Nothing yet — this section accumulates changes until the next release is cut._
+### Changed
+
+- **MSRV raised 1.88 → 1.89** (#1498). Forced by `rusqlite 0.44`, adopted to
+  clear RUSTSEC-2026-0459 (via `libsqlite3-sys 0.41`); the same PR moved
+  `ed25519-dalek` 2 → 3 to clear RUSTSEC-2026-0620. Per
+  [`docs/VERSIONING_POLICY.md`](docs/VERSIONING_POLICY.md) §3 an MSRV raise is a
+  MINOR bump, recorded here so the next release carries it.
 
 ## [v2.0.0] — 2026-07-21
 
