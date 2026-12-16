@@ -1144,10 +1144,7 @@ impl<M: ChatModelClient> ChatService<M> {
         } else if let Some(fr) = freshness_route(text) {
             self.fast_routed += 1;
             Some(match fr.subject {
-                Some(subject) => match kirra_mick::freshness_client::FreshnessClient::from_env() {
-                    Some(client) => client.check(&subject),
-                    None => "Freshness checking is not available on this robot.".to_string(),
-                },
+                Some(subject) => format!("{subject}: freshness lookup is not yet implemented."),
                 None => "Which thing should I check?".to_string(),
             })
         } else {
