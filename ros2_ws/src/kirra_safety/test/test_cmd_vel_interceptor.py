@@ -58,6 +58,11 @@ class UInt8MultiArray:
         self.data = []
 
 
+class UInt64:
+    def __init__(self):
+        self.data = 0
+
+
 def _install_ros_stubs():
     rclpy = types.ModuleType('rclpy')
     rclpy.init = lambda *a, **k: None
@@ -89,6 +94,7 @@ def _install_ros_stubs():
     std_msgs_msg.String = String
     std_msgs_msg.Float64 = Float64
     std_msgs_msg.UInt8MultiArray = UInt8MultiArray
+    std_msgs_msg.UInt64 = UInt64
     std_msgs.msg = std_msgs_msg
 
     sys.modules.update({
@@ -122,8 +128,12 @@ PROPOSAL = "c" * 64
 
 WHEELBASE_M = 0.2
 
-# A valid evidence-bound V2 release: 176-byte payload + 96-byte token.
-V2_PAYLOAD = bytes(range(176))
+# #1230 Part A: the motor consumer's published boot epoch.
+CONSUMER_EPOCH = 0xF00D_0000_0000_0001
+
+# A valid epoch-bound V3 release (#1230 Part A): 184-byte payload + 96-byte
+# token. (Named V2_* for history: the V3 payload is the V2 image + the epoch.)
+V2_PAYLOAD = bytes(range(184))
 V2_TOKEN = bytes(255 - (i % 256) for i in range(96))
 
 
@@ -230,7 +240,7 @@ def _ok_body(v=0.4, s=0.0, release=True, **over):
     }
     if release:
         body['release'] = {
-            'version': 2,
+            'version': 3,
             'payload_hex': V2_PAYLOAD.hex(),
             'token_hex': V2_TOKEN.hex(),
             'wheelbase_m': WHEELBASE_M,
@@ -267,6 +277,8 @@ def _node(requests_stub=None, use_perception_cap=False):
     n._release_relay_announced = False
     n._release_malformed_announced = False
     n._proposal_invalid_announced = False
+    n._consumer_epoch = CONSUMER_EPOCH
+    n._no_epoch_announced = False
 
     n._logger = _Logger()
     n.get_logger = lambda: n._logger
@@ -510,15 +522,67 @@ def test_repeated_malformed_messages_log_once_then_rearm():
 # Release relay — exactly 176 + 96, and never on a refusal
 # ---------------------------------------------------------------------------
 
-def test_valid_response_relays_exactly_176_payload_plus_96_token():
+def test_valid_response_relays_exactly_184_payload_plus_96_token():
     n = _node()
     _run(n, _envelope_msg())
 
     assert len(n._pub_release.published) == 1
     frame = bytes(n._pub_release.published[0].data)
-    assert len(frame) == 272
-    assert frame[:176] == V2_PAYLOAD
-    assert frame[176:] == V2_TOKEN
+    assert len(frame) == 280
+    assert frame[:184] == V2_PAYLOAD
+    assert frame[184:] == V2_TOKEN
+
+
+def test_v2_length_release_is_not_relayed():
+    # #1230 Part A: a 176-byte V2 payload carries no consumer epoch, so a
+    # pre-restart token would stay usable — never offered on the live path.
+    v2 = _ok_body()
+    v2['release']['payload_hex'] = bytes(range(176)).hex()
+    n = _node(_Requests([_Response(200, v2)]))
+    _run(n, _envelope_msg())
+
+    assert n._pub_release.published == []
+
+
+# ---------------------------------------------------------------------------
+# #1230 Part A — the consumer boot epoch rides alongside the binding
+# ---------------------------------------------------------------------------
+
+def test_consumer_epoch_is_posted_alongside_an_unchanged_binding():
+    n = _node()
+    r = _run(n, _envelope_msg())
+
+    body = r.bodies[0]
+    assert body['consumer_epoch'] == CONSUMER_EPOCH
+    assert body['release_binding'] == _binding(), "the doer's binding stays verbatim"
+
+
+def test_no_consumer_epoch_stops_and_makes_no_request():
+    n = _node()
+    n._consumer_epoch = None
+    r = _run(n, _envelope_msg())
+
+    assert r.calls == []
+    assert _actions(n)[-1] == 'BLOCKED:NO_CONSUMER_EPOCH'
+    assert n._pub_release.published == []
+    # Latched: a second message does not warn again.
+    _run(n, _envelope_msg())
+    warns = [m for lvl, m in n._logger.records if lvl == 'warn']
+    assert len(warns) == 1
+
+
+def test_a_new_epoch_replaces_the_old_one_and_invalid_values_clear_it():
+    n = _node()
+    m = UInt64()
+    m.data = CONSUMER_EPOCH + 1  # the consumer restarted
+    n._on_consumer_epoch(m)
+    assert _run(n, _envelope_msg()).bodies[-1]['consumer_epoch'] == CONSUMER_EPOCH + 1
+
+    for bad in (0, -1, 1 << 64, True, 'x', None):
+        m = UInt64()
+        m.data = bad
+        n._on_consumer_epoch(m)
+        assert n._consumer_epoch is None, bad
 
 
 def test_v1_length_release_is_not_relayed():
