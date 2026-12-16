@@ -354,9 +354,7 @@ pub fn explain_route(text: &str) -> Option<ExplainRequest> {
         // Locate the same prefix in the original (case-insensitive) and
         // take the remainder as the raw subject.
         let lower = text.to_lowercase();
-        let Some(prefix_end) = lower.find("explain ") else {
-            return None;
-        };
+        let prefix_end = lower.find("explain ")?;
         let subject = text[prefix_end + "explain ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > EXPLAIN_SUBJECT_MAX {
             return None;
@@ -438,9 +436,7 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     // "how fresh is <subject>"
     if let Some(_rest) = n.strip_prefix("how fresh is ") {
         let lower = text.to_lowercase();
-        let Some(prefix_end) = lower.find("how fresh is ") else {
-            return None;
-        };
+        let prefix_end = lower.find("how fresh is ")?;
         let subject = text[prefix_end + "how fresh is ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
             return None;
