@@ -166,9 +166,7 @@ pub struct EnforcementOutcome {
 /// Evidence/proposal identity supplied with an actuator request.
 ///
 /// This metadata has no authority by itself. After fail-closed validation, the
-/// governor binds it into the signed V2 motor-release payload — or, when the
-/// request also carries a `consumer_epoch`, the epoch-bound V3 payload (#1230
-/// Part A).
+/// governor binds it into the signed V2 (or, with `consumer_epoch`, V3) payload.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ActuatorReleaseBinding {
     pub scan_sequence: u64,
@@ -209,9 +207,6 @@ pub struct ValidatedActuatorReleaseBinding {
 }
 
 impl ActuatorReleaseBinding {
-    /// `consumer_epoch` is the request's top-level epoch (see
-    /// [`ActuatorMotionCommandRequest::consumer_epoch`]); `Some(0)` is
-    /// reserved and refused.
     fn validate(&self, consumer_epoch: Option<u64>) -> Option<ValidatedActuatorReleaseBinding> {
         if self.scan_sequence == 0
             || self.tracker_generation == 0
@@ -245,13 +240,8 @@ pub struct ActuatorMotionCommandRequest {
     #[serde(default)]
     pub release_binding: Option<ActuatorReleaseBinding>,
 
-    /// #1230 Part A — the motor consumer's published per-boot epoch, relayed
-    /// by the interceptor ALONGSIDE the doer's binding (which is forwarded
-    /// verbatim, never rebuilt). Present → the release is minted as V3 with
-    /// this epoch signed in; absent → V2, byte-identical to before. Fail-closed
-    /// at the perimeter: `0` (reserved), a non-u64 value, or an epoch with no
-    /// `release_binding` → 400. Untrusted input either way: a wrong epoch only
-    /// makes the consumer refuse.
+    /// #1230 Part A: the consumer's per-boot epoch (relayed beside the verbatim
+    /// binding). Present → mint V3; absent → V2. 0 / non-u64 / no binding → 400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumer_epoch: Option<u64>,
 }
@@ -435,15 +425,11 @@ pub async fn enforce_actuator_safety_envelope(
         serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
 
     let validated_release_binding = match actuator_request.release_binding.as_ref() {
-        Some(binding) => Some(
-            binding
-                .validate(actuator_request.consumer_epoch)
+        Some(b) => Some(
+            b.validate(actuator_request.consumer_epoch)
                 .ok_or(StatusCode::BAD_REQUEST)?,
         ),
-        // #1230 Part A: an epoch with nothing to bind it to is malformed.
-        None if actuator_request.consumer_epoch.is_some() => {
-            return Err(StatusCode::BAD_REQUEST);
-        }
+        None if actuator_request.consumer_epoch.is_some() => return Err(StatusCode::BAD_REQUEST),
         None => None,
     };
 
