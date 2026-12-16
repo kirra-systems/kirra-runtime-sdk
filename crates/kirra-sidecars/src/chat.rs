@@ -1144,7 +1144,7 @@ impl<M: ChatModelClient> ChatService<M> {
         } else if let Some(fr) = freshness_route(text) {
             self.fast_routed += 1;
             Some(match fr.subject {
-                Some(subject) => format!("Checking freshness of {subject}..."),
+                Some(subject) => format!("{subject}: freshness lookup is not yet implemented."),
                 None => "Which thing should I check?".to_string(),
             })
         } else {

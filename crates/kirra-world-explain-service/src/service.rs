@@ -47,8 +47,8 @@
 //! decodes exactly one type.
 
 use kirra_explain_types::{
-    ExplainCurrentSubject, ExplainOutcome, RelationsOutcome, EXPLAIN_CURRENT_SUBJECT_PATH,
-    RELATIONS_PATH_PREFIX,
+    ExplainCurrentSubject, ExplainOutcome, FreshnessOutcome, RelationsOutcome,
+    EXPLAIN_CURRENT_SUBJECT_PATH, FRESHNESS_PATH, RELATIONS_PATH_PREFIX,
 };
 use kirra_world_service::explain_subject::{explain_current_subject, ExplainError};
 use kirra_world_service::relations::{current_relations, RelationsError};
@@ -95,6 +95,7 @@ impl Response {
 /// response, which is what makes the route table testable as policy.
 pub fn dispatch(store: &WorldStore, method: &str, path: &str, body: &[u8]) -> Response {
     match (method, path) {
+        ("POST", FRESHNESS_PATH) => freshness_current(store, body),
         ("GET", "/health") => Response::json(
             "200 OK",
             format!(
@@ -218,5 +219,35 @@ fn explain(store: &WorldStore, subject_id: &str) -> Response {
         // "unreadable", so the reason string carries the distinction without
         // this layer re-deriving it.
         Err(e) => Response::outcome("503 Service Unavailable", &ExplainOutcome::unavailable(e)),
+    }
+}
+
+fn freshness_current(_store: &WorldStore, body: &[u8]) -> Response {
+    let v: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => {
+            return Response::json(
+                "400 Bad Request",
+                r#"{"outcome":"unavailable","reason":"bad request"}"#.to_string(),
+            )
+        }
+    };
+    let subject_id = v.get("subject_id").and_then(|s| s.as_str()).unwrap_or("");
+    if subject_id.trim().is_empty() {
+        return Response::json(
+            "400 Bad Request",
+            r#"{"outcome":"unavailable","reason":"subject_id required"}"#.to_string(),
+        );
+    }
+    let _ = subject_id; // validated above; real lookup comes next
+    let outcome = FreshnessOutcome::Unavailable {
+        reason: "freshness lookup is not yet implemented".to_string(),
+    };
+    match serde_json::to_string(&outcome) {
+        Ok(body) => Response::json("200 OK", body),
+        Err(_) => Response::json(
+            "500 Internal Server Error",
+            r#"{"outcome":"unavailable","reason":"encode failed"}"#.to_string(),
+        ),
     }
 }
