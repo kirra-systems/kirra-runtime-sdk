@@ -14,6 +14,21 @@
 //!
 //! The V2 digest and signature domains are distinct from the V1 ROS twist and
 //! frozen SHM governor-contract domains, preventing cross-format replay.
+//!
+//! ## V3 — consumer boot epoch (#1230 Part A)
+//!
+//! V3 is the V2 payload followed by one more signed field, `consumer_epoch`:
+//! a random, nonzero `u64` the motor consumer draws once per process start
+//! and publishes so the governor can bind it into every release. An
+//! epoch-armed gate ([`RosBoundCommandGate::new_epoch_bound`]) refuses any
+//! token whose signed epoch is not its own with the distinct
+//! [`RosBoundCommandRefusal::TokenEpochMismatch`], and refuses V2 frames
+//! outright ([`RosBoundCommandRefusal::EpochBindingRequired`]) so an
+//! epoch-less pre-restart token cannot be replayed as a downgrade. Restart
+//! therefore invalidates prior tokens STRUCTURALLY — no wall clock is
+//! consulted, so no clock step can re-open the window. V3 has its own digest
+//! and signature domains, so V2 and V3 bytes can never be substituted for one
+//! another.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
@@ -22,6 +37,15 @@ use crate::{ReleaseDenied, ReleaseToken};
 
 pub const ROS_BOUND_COMMAND_DIGEST_DOMAIN: &[u8] = b"KIRRA-ROS-BOUND-COMMAND-DIGEST-V2";
 pub const ROS_BOUND_COMMAND_RELEASE_DOMAIN: &[u8] = b"KIRRA-ROS-BOUND-COMMAND-RELEASE-V2";
+
+/// #1230 Part A — V3 (epoch-bound) digest domain. Distinct from V2.
+pub const ROS_BOUND_COMMAND_V3_DIGEST_DOMAIN: &[u8] = b"KIRRA-ROS-BOUND-COMMAND-DIGEST-V3";
+/// #1230 Part A — V3 (epoch-bound) release-signature domain. Distinct from V2.
+pub const ROS_BOUND_COMMAND_V3_RELEASE_DOMAIN: &[u8] = b"KIRRA-ROS-BOUND-COMMAND-RELEASE-V3";
+
+/// Canonical fixed-width V3 payload: the 176-byte V2 layout, unchanged, then
+/// `consumer_epoch: 8` (little-endian, nonzero). Total: 184 bytes.
+pub const ROS_BOUND_COMMAND_V3_PAYLOAD_LEN: usize = ROS_BOUND_COMMAND_PAYLOAD_LEN + 8;
 
 /// Canonical fixed-width V2 payload.
 ///
@@ -76,6 +100,9 @@ pub enum RosBoundCommandDecodeError {
     ZeroProfileDigest,
     ZeroEvidenceDigest,
     ZeroProposalDigest,
+    /// #1230 Part A: a V3 payload carried `consumer_epoch == 0`. Zero is
+    /// reserved as "no epoch" and is never a valid binding.
+    InvalidConsumerEpoch,
 }
 
 impl RosBoundCommandPayload {
@@ -209,6 +236,112 @@ fn read_f64(bytes: &[u8; ROS_BOUND_COMMAND_PAYLOAD_LEN], offset: usize) -> f64 {
     )
 }
 
+/// #1230 Part A — the epoch-bound V3 payload: every V2 field, plus the
+/// consumer's per-boot epoch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RosBoundCommandPayloadV3 {
+    /// The V2 fields, encoded byte-identically in the first 176 bytes and
+    /// validated by the same V2 decoder.
+    pub bound: RosBoundCommandPayload,
+    /// The motor consumer's per-boot epoch. Nonzero.
+    pub consumer_epoch: u64,
+}
+
+impl RosBoundCommandPayloadV3 {
+    #[must_use]
+    pub fn encode(&self) -> [u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN] {
+        let mut out = [0u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN];
+        out[..ROS_BOUND_COMMAND_PAYLOAD_LEN].copy_from_slice(&self.bound.encode());
+        out[ROS_BOUND_COMMAND_PAYLOAD_LEN..].copy_from_slice(&self.consumer_epoch.to_le_bytes());
+        out
+    }
+
+    pub fn decode(
+        bytes: &[u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN],
+    ) -> Result<Self, RosBoundCommandDecodeError> {
+        let mut v2 = [0u8; ROS_BOUND_COMMAND_PAYLOAD_LEN];
+        v2.copy_from_slice(&bytes[..ROS_BOUND_COMMAND_PAYLOAD_LEN]);
+        let bound = RosBoundCommandPayload::decode(&v2)?;
+
+        let consumer_epoch = u64::from_le_bytes(
+            bytes[ROS_BOUND_COMMAND_PAYLOAD_LEN..]
+                .try_into()
+                .expect("fixed V3 epoch slice"),
+        );
+        if consumer_epoch == 0 {
+            return Err(RosBoundCommandDecodeError::InvalidConsumerEpoch);
+        }
+
+        Ok(Self {
+            bound,
+            consumer_epoch,
+        })
+    }
+}
+
+fn domain_digest(domain: &[u8], payload_bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(domain);
+    hasher.update((payload_bytes.len() as u64).to_le_bytes());
+    hasher.update(payload_bytes);
+    hasher.finalize().into()
+}
+
+/// Release-signature preimage: `domain || len(digest)=32 (u64 LE) || digest`.
+/// `N` is the exact preimage length for the domain (checked at the call site
+/// by the const-sized array, so a domain/length mismatch cannot compile into a
+/// silently truncated preimage).
+fn domain_signing_payload<const N: usize>(domain: &[u8], digest: &[u8; 32]) -> [u8; N] {
+    assert_eq!(N, domain.len() + 8 + 32, "signing preimage length");
+    let mut out = [0u8; N];
+    out[..domain.len()].copy_from_slice(domain);
+    out[domain.len()..domain.len() + 8].copy_from_slice(&(32u64).to_le_bytes());
+    out[domain.len() + 8..].copy_from_slice(digest);
+    out
+}
+
+const V3_SIGNING_PREIMAGE_LEN: usize = ROS_BOUND_COMMAND_V3_RELEASE_DOMAIN.len() + 8 + 32;
+
+/// #1230 Part A — SHA-256 over the V3 domain and the exact 184 payload bytes.
+#[must_use]
+pub fn ros_bound_command_v3_digest(
+    payload_bytes: &[u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN],
+) -> [u8; 32] {
+    domain_digest(ROS_BOUND_COMMAND_V3_DIGEST_DOMAIN, payload_bytes)
+}
+
+/// #1230 Part A — mint an epoch-bound V3 release over the exact payload.
+#[must_use]
+pub fn issue_ros_bound_command_v3_release(
+    payload: &RosBoundCommandPayloadV3,
+    signing_key: &SigningKey,
+) -> ReleaseToken {
+    let digest = ros_bound_command_v3_digest(&payload.encode());
+    let preimage: [u8; V3_SIGNING_PREIMAGE_LEN] =
+        domain_signing_payload(ROS_BOUND_COMMAND_V3_RELEASE_DOMAIN, &digest);
+    let signature = signing_key.sign(&preimage);
+    ReleaseToken {
+        digest,
+        signature: signature.to_bytes(),
+    }
+}
+
+/// #1230 Part A — verify a V3 token approves exactly the presented 184 bytes.
+pub fn verify_ros_bound_command_v3_release(
+    token: &ReleaseToken,
+    payload_bytes: &[u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN],
+    governor_vk: &VerifyingKey,
+) -> Result<(), ReleaseDenied> {
+    if token.digest != ros_bound_command_v3_digest(payload_bytes) {
+        return Err(ReleaseDenied::DigestMismatch);
+    }
+    let preimage: [u8; V3_SIGNING_PREIMAGE_LEN] =
+        domain_signing_payload(ROS_BOUND_COMMAND_V3_RELEASE_DOMAIN, &token.digest);
+    governor_vk
+        .verify_strict(&preimage, &Signature::from_bytes(&token.signature))
+        .map_err(|_| ReleaseDenied::SignatureInvalid)
+}
+
 #[must_use]
 pub fn ros_bound_command_digest(payload_bytes: &[u8; ROS_BOUND_COMMAND_PAYLOAD_LEN]) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -293,6 +426,20 @@ pub enum RosBoundCommandRefusal {
         boot_wall_ms: u64,
     },
 
+    /// #1230 Part A: the token's SIGNED consumer epoch is not this consumer's
+    /// epoch — it was minted for a previous process (a restart happened) or
+    /// for a different consumer. Structural: no clock is consulted, so a
+    /// clock step cannot turn this into an admit. `consumer_epoch == 0` means
+    /// the gate was built without an epoch and therefore admits no V3 frame.
+    TokenEpochMismatch {
+        presented_epoch: u64,
+        consumer_epoch: u64,
+    },
+    /// #1230 Part A: a V2 (epoch-less) frame was presented to an epoch-armed
+    /// gate. Refused outright: admitting V2 would let a pre-restart token be
+    /// replayed as a downgrade around the epoch binding.
+    EpochBindingRequired,
+
     /// The signed command has reached or passed its explicit expiration.
     Expired {
         expires_at_ms: u64,
@@ -358,6 +505,10 @@ pub struct RosBoundCommandGate {
     /// tracked on the issue. Strict `<`: a token minted at the boot instant
     /// is admitted.
     boot_wall_ms: u64,
+    /// #1230 Part A — this consumer's per-boot epoch, or 0 for a V2-only gate.
+    /// Nonzero arms the gate: it then admits ONLY V3 frames whose signed epoch
+    /// equals this value, and refuses every V2 frame.
+    consumer_epoch: u64,
 
     last_released_sequence: Option<u64>,
     last_released_nonce: Option<u64>,
@@ -377,12 +528,44 @@ impl RosBoundCommandGate {
             expected_profile_digest,
             maximum_lifetime_ms,
             boot_wall_ms,
+            consumer_epoch: 0,
             last_released_sequence: None,
             last_released_nonce: None,
             latest_perception_frame: None,
         }
     }
 
+    /// #1230 Part A — an epoch-armed gate. Admits only V3 frames whose signed
+    /// `consumer_epoch` equals `consumer_epoch`; refuses V2 frames outright.
+    /// The Part B boot fence (`boot_wall_ms`) stays as a second layer.
+    #[must_use]
+    pub fn new_epoch_bound(
+        governor_vk: VerifyingKey,
+        expected_profile_digest: [u8; 32],
+        maximum_lifetime_ms: u64,
+        boot_wall_ms: u64,
+        consumer_epoch: core::num::NonZeroU64,
+    ) -> Self {
+        let mut gate = Self::new(
+            governor_vk,
+            expected_profile_digest,
+            maximum_lifetime_ms,
+            boot_wall_ms,
+        );
+        gate.consumer_epoch = consumer_epoch.get();
+        gate
+    }
+
+    /// This gate's consumer epoch, or `None` for a V2-only gate. The consumer
+    /// publishes this value so the governor can bind it into V3 releases.
+    #[must_use]
+    pub fn consumer_epoch(&self) -> Option<core::num::NonZeroU64> {
+        core::num::NonZeroU64::new(self.consumer_epoch)
+    }
+
+    /// V2 release. On an epoch-armed gate every V2 frame is refused with
+    /// [`RosBoundCommandRefusal::EpochBindingRequired`] (after the token
+    /// presence check), before any watermark could move.
     pub fn release(
         &mut self,
         payload_bytes: &[u8; ROS_BOUND_COMMAND_PAYLOAD_LEN],
@@ -392,6 +575,12 @@ impl RosBoundCommandGate {
         // 1. No proof means no motion.
         let token = token.ok_or(RosBoundCommandRefusal::NoToken)?;
 
+        // #1230 Part A: an epoch-armed consumer never admits an epoch-less
+        // frame — that would be a downgrade around the epoch binding.
+        if self.consumer_epoch != 0 {
+            return Err(RosBoundCommandRefusal::EpochBindingRequired);
+        }
+
         // 2. The signature must approve exactly the presented V2 bytes.
         verify_ros_bound_command_release(token, payload_bytes, &self.governor_vk)
             .map_err(RosBoundCommandRefusal::Denied)?;
@@ -400,6 +589,50 @@ impl RosBoundCommandGate {
         let payload = RosBoundCommandPayload::decode(payload_bytes)
             .map_err(RosBoundCommandRefusal::Undecodable)?;
 
+        self.admit(payload, now_ms)
+    }
+
+    /// #1230 Part A — V3 (epoch-bound) release. Verifies the signature over the
+    /// exact 184 bytes, decodes, then refuses any signed epoch that is not this
+    /// gate's own with [`RosBoundCommandRefusal::TokenEpochMismatch`] — before
+    /// the profile, timing, and watermark checks, so a foreign-epoch token can
+    /// never move a watermark. A gate without an epoch admits no V3 frame.
+    pub fn release_v3(
+        &mut self,
+        payload_bytes: &[u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN],
+        token: Option<&ReleaseToken>,
+        now_ms: u64,
+    ) -> Result<RosBoundCommandPayloadV3, RosBoundCommandRefusal> {
+        let token = token.ok_or(RosBoundCommandRefusal::NoToken)?;
+
+        verify_ros_bound_command_v3_release(token, payload_bytes, &self.governor_vk)
+            .map_err(RosBoundCommandRefusal::Denied)?;
+
+        let payload = RosBoundCommandPayloadV3::decode(payload_bytes)
+            .map_err(RosBoundCommandRefusal::Undecodable)?;
+
+        // Structural epoch check: exact equality with the in-memory epoch this
+        // process drew at boot. `self.consumer_epoch == 0` (unarmed) never
+        // matches, because decode refuses a zero signed epoch.
+        if payload.consumer_epoch != self.consumer_epoch {
+            return Err(RosBoundCommandRefusal::TokenEpochMismatch {
+                presented_epoch: payload.consumer_epoch,
+                consumer_epoch: self.consumer_epoch,
+            });
+        }
+
+        self.admit(payload.bound, now_ms)?;
+        Ok(payload)
+    }
+
+    /// Checks 4–8 over an already signature-verified, decoded payload, then
+    /// advances every watermark together. Shared by V2 and V3 so the two
+    /// wire revisions cannot drift in what they enforce.
+    fn admit(
+        &mut self,
+        payload: RosBoundCommandPayload,
+        now_ms: u64,
+    ) -> Result<RosBoundCommandPayload, RosBoundCommandRefusal> {
         // 4. The consumer must be operating under the same platform/profile.
         if payload.profile_digest != self.expected_profile_digest {
             return Err(RosBoundCommandRefusal::ProfileDigestMismatch);
@@ -960,5 +1193,190 @@ mod tests {
             ros_bound_command_digest(&first.encode()),
             ros_bound_command_digest(&second.encode())
         );
+    }
+
+    // ------------------------------------------------------------------
+    // #1230 Part A — V3 epoch binding
+    // ------------------------------------------------------------------
+
+    const EPOCH: u64 = 0xA5A5_0000_1234_5678;
+
+    fn v3(epoch: u64) -> RosBoundCommandPayloadV3 {
+        RosBoundCommandPayloadV3 {
+            bound: payload(),
+            consumer_epoch: epoch,
+        }
+    }
+
+    fn armed_gate(epoch: u64) -> RosBoundCommandGate {
+        RosBoundCommandGate::new_epoch_bound(
+            signing_key().verifying_key(),
+            [0x11; 32],
+            200,
+            0,
+            core::num::NonZeroU64::new(epoch).expect("test epoch is nonzero"),
+        )
+    }
+
+    fn signed_v3(p: &RosBoundCommandPayloadV3) -> ReleaseToken {
+        issue_ros_bound_command_v3_release(p, &signing_key())
+    }
+
+    #[test]
+    fn v3_layout_is_the_v2_image_followed_by_the_epoch() {
+        let p = v3(EPOCH);
+        let bytes = p.encode();
+        assert_eq!(bytes.len(), 184);
+        assert_eq!(&bytes[..176], &p.bound.encode()[..]);
+        assert_eq!(&bytes[176..], &EPOCH.to_le_bytes()[..]);
+        assert_eq!(RosBoundCommandPayloadV3::decode(&bytes), Ok(p));
+    }
+
+    #[test]
+    fn v3_decode_refuses_a_zero_epoch_and_inherits_v2_validation() {
+        let bytes = v3(0).encode();
+        assert_eq!(
+            RosBoundCommandPayloadV3::decode(&bytes),
+            Err(RosBoundCommandDecodeError::InvalidConsumerEpoch)
+        );
+
+        let mut bad = v3(EPOCH);
+        bad.bound.sequence = 0;
+        assert_eq!(
+            RosBoundCommandPayloadV3::decode(&bad.encode()),
+            Err(RosBoundCommandDecodeError::InvalidSequence)
+        );
+    }
+
+    #[test]
+    fn armed_gate_releases_a_token_bound_to_its_own_epoch() {
+        let mut gate = armed_gate(EPOCH);
+        assert_eq!(gate.consumer_epoch().map(|e| e.get()), Some(EPOCH));
+        let p = v3(EPOCH);
+        assert_eq!(
+            gate.release_v3(&p.encode(), Some(&signed_v3(&p)), 10_050),
+            Ok(p)
+        );
+        assert_eq!(gate.last_released_sequence(), Some(10));
+        assert_eq!(gate.last_released_nonce(), Some(9001));
+        assert_eq!(gate.latest_perception_frame(), Some((3, 77)));
+    }
+
+    #[test]
+    fn armed_gate_refuses_a_foreign_epoch_structurally_and_moves_no_watermark() {
+        let mut gate = armed_gate(EPOCH);
+        let foreign = v3(EPOCH + 1);
+        assert_eq!(
+            gate.release_v3(&foreign.encode(), Some(&signed_v3(&foreign)), 10_050),
+            Err(RosBoundCommandRefusal::TokenEpochMismatch {
+                presented_epoch: EPOCH + 1,
+                consumer_epoch: EPOCH,
+            })
+        );
+        assert_eq!(gate.last_released_sequence(), None);
+        assert_eq!(gate.last_released_nonce(), None);
+        assert_eq!(gate.latest_perception_frame(), None);
+
+        // Non-vacuity: the same gate admits its own epoch right after.
+        let own = v3(EPOCH);
+        assert!(gate
+            .release_v3(&own.encode(), Some(&signed_v3(&own)), 10_050)
+            .is_ok());
+    }
+
+    #[test]
+    fn armed_gate_refuses_every_v2_frame_even_validly_signed() {
+        let mut gate = armed_gate(EPOCH);
+        let p = payload();
+        assert_eq!(
+            gate.release(&p.encode(), Some(&signed(&p)), 10_050),
+            Err(RosBoundCommandRefusal::EpochBindingRequired)
+        );
+        assert_eq!(
+            gate.release(&p.encode(), None, 10_050),
+            Err(RosBoundCommandRefusal::NoToken)
+        );
+        assert_eq!(gate.last_released_sequence(), None);
+    }
+
+    #[test]
+    fn unarmed_gate_admits_no_v3_frame() {
+        let mut gate = gate();
+        assert_eq!(gate.consumer_epoch(), None);
+        let p = v3(EPOCH);
+        assert_eq!(
+            gate.release_v3(&p.encode(), Some(&signed_v3(&p)), 10_050),
+            Err(RosBoundCommandRefusal::TokenEpochMismatch {
+                presented_epoch: EPOCH,
+                consumer_epoch: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_tampered_epoch_byte_breaks_the_signature_binding() {
+        let mut gate = armed_gate(EPOCH);
+        let signed_for = v3(EPOCH + 1);
+        let token = signed_v3(&signed_for);
+        // Rewrite the epoch to the consumer's own: the token no longer covers it.
+        let mut bytes = signed_for.encode();
+        bytes[176..].copy_from_slice(&EPOCH.to_le_bytes());
+        assert_eq!(
+            gate.release_v3(&bytes, Some(&token), 10_050),
+            Err(RosBoundCommandRefusal::Denied(
+                ReleaseDenied::DigestMismatch
+            ))
+        );
+    }
+
+    #[test]
+    fn v2_and_v3_tokens_cannot_cross_verify() {
+        let sk = signing_key();
+        let p3 = v3(EPOCH);
+        let v2_token = issue_ros_bound_command_release(&p3.bound, &sk);
+        let v3_token = issue_ros_bound_command_v3_release(&p3, &sk);
+
+        // A V2 token over the V3 prefix does not cover the V3 image.
+        assert_eq!(
+            verify_ros_bound_command_v3_release(&v2_token, &p3.encode(), &sk.verifying_key()),
+            Err(ReleaseDenied::DigestMismatch)
+        );
+        // A V3 token does not verify as V2 over the prefix.
+        assert_eq!(
+            verify_ros_bound_command_release(&v3_token, &p3.bound.encode(), &sk.verifying_key()),
+            Err(ReleaseDenied::DigestMismatch)
+        );
+        // The signature domain is separate too: the correct V3 digest signed
+        // under the V2 RELEASE domain is refused.
+        let wrong_domain = ReleaseToken {
+            digest: v3_token.digest,
+            signature: sk
+                .sign(&release_signing_payload(&v3_token.digest))
+                .to_bytes(),
+        };
+        assert_eq!(
+            verify_ros_bound_command_v3_release(&wrong_domain, &p3.encode(), &sk.verifying_key()),
+            Err(ReleaseDenied::SignatureInvalid)
+        );
+    }
+
+    #[test]
+    fn v3_enforces_every_v2_watermark_within_an_epoch() {
+        let mut gate = armed_gate(EPOCH);
+        let p = v3(EPOCH);
+        let token = signed_v3(&p);
+        assert!(gate.release_v3(&p.encode(), Some(&token), 10_050).is_ok());
+        assert!(matches!(
+            gate.release_v3(&p.encode(), Some(&token), 10_060),
+            Err(RosBoundCommandRefusal::SequenceNotAdvanced { .. })
+        ));
+
+        let mut expired = v3(EPOCH);
+        expired.bound.sequence = 11;
+        expired.bound.nonce = 9002;
+        assert!(matches!(
+            gate.release_v3(&expired.encode(), Some(&signed_v3(&expired)), 10_200),
+            Err(RosBoundCommandRefusal::Expired { .. })
+        ));
     }
 }

@@ -130,6 +130,14 @@ class ReleaseDecoder(unittest.TestCase):
         self.assertEqual(ev['evidence_digest'], 'aa' * 32)
         self.assertEqual(ev['proposal_digest'], 'bb' * 32)
 
+    def test_the_v3_payload_decodes_the_same_fields_from_its_v2_prefix(self):
+        # #1230 Part A: the live V3 payload is the 176-byte V2 image + an
+        # 8-byte consumer epoch; every recorded field lives in the prefix.
+        v3 = encode_payload() + (0x1234).to_bytes(8, 'little').hex()
+        self.assertEqual(release_event_from_payload_hex(v3, 1047, 8),
+                         release_event_from_payload_hex(encode_payload(), 1047, 8))
+        self.assertIsNone(release_event_from_payload_hex(v3 + 'ff', 0, 0))
+
     def test_anything_but_exactly_176_valid_hex_bytes_decodes_to_nothing(self):
         # A best-effort decode of a truncated payload would attest fields
         # that were never signed.

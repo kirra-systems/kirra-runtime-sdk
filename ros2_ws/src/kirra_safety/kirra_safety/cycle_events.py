@@ -47,6 +47,10 @@ import json
 import struct
 
 RELEASE_PAYLOAD_LEN = 176
+# #1230 Part A: the live path carries the epoch-bound V3 payload — the same
+# 176-byte V2 image followed by the 8-byte consumer epoch. Every field decoded
+# below lives in the shared 176-byte prefix, so both lengths decode the same.
+RELEASE_V3_PAYLOAD_LEN = 184
 
 
 def perception_event(taj, scan_sequence, t_wall_ms, stage_duration_ms):
@@ -133,7 +137,7 @@ def release_event_from_payload_hex(payload_hex, t_wall_ms, stage_duration_ms):
         payload = bytes.fromhex(payload_hex)
     except ValueError:
         return None
-    if len(payload) != RELEASE_PAYLOAD_LEN:
+    if len(payload) not in (RELEASE_PAYLOAD_LEN, RELEASE_V3_PAYLOAD_LEN):
         return None
     (sequence, nonce, _issued_at_ms, expires_at_ms) = struct.unpack_from('<4Q', payload, 0)
     (linear_mps, angular_rad_s) = struct.unpack_from('<2d', payload, 32)
