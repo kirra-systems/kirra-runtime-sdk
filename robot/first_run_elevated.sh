@@ -17,7 +17,7 @@
 #
 # (b) and (b2) are both refusals but prove DIFFERENT gates: (b) never reaches the
 # verify core (evidence-bound V2 has no unsigned wire form, so a token-less
-# payload dies at the strict 272-byte parse), while (b2) is well-formed and is
+# payload dies at the strict 280-byte parse), while (b2) is well-formed and is
 # refused by the Ed25519 check itself.
 #
 # This is a GUIDED script: it drives the publisher and prompts YOU to observe the
@@ -82,16 +82,16 @@ confirm "Did the wheels SPIN (slowly, at the clamped demo speed)?"
 echo
 echo "── Phase (b): UNSIGNED command (expect ZERO motion + REFUSED in the consumer log) ──"
 echo "Publishing UNSIGNED frames for 5 s... watch the consumer terminal for"
-echo "'REFUSED (MALFORMED_FRAME_176B)'. Evidence-bound V2 has no unsigned wire"
-echo "form, so a token-less payload is refused at the strict 272-byte parse and"
+echo "'REFUSED (MALFORMED_FRAME_184B)'. Epoch-bound V3 has no unsigned wire"
+echo "form, so a token-less payload is refused at the strict 280-byte parse and"
 echo "never even reaches the verify core (stricter than V1's NO_TOKEN)."
 timeout 5s ${PUB} --unsigned || true
 confirm "Did the wheels stay COMPLETELY STILL?"
-confirm "Did the consumer log 'REFUSED (MALFORMED_FRAME_176B)' (no motor write)?"
+confirm "Did the consumer log 'REFUSED (MALFORMED_FRAME_184B)' (no motor write)?"
 
 echo
 echo "── Phase (b2): CORRUPT SIGNATURE (expect ZERO motion + the crypto gate) ──"
-echo "Publishing well-formed 272-byte frames with a flipped signature bit for 5 s."
+echo "Publishing well-formed 280-byte frames with a flipped signature bit for 5 s."
 echo "These DO reach the verify core, so this proves the Ed25519 check itself —"
 echo "watch for 'REFUSED (SIGNATURE_INVALID)'."
 timeout 5s ${PUB} --corrupt-sig || true
