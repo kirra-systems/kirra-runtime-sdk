@@ -29,12 +29,12 @@ fn build_state(initial: Option<CachedFleetPosture>) -> Arc<ServiceState> {
     let store = VerifierStore::new(":memory:").expect("in-memory store");
     let app = Arc::new(AppState::new(store, VerifierOperationMode::Active));
     let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
-        crate::posture_feed::with_test_ttl(initial),
+        crate::test_posture::with_test_ttl(initial),
     ));
     Arc::new(ServiceState {
         app,
         posture_cache,
-        posture_cache_ttl_ms: crate::posture_feed::TEST_POSTURE_TTL_MS,
+        posture_cache_ttl_ms: crate::test_posture::TEST_POSTURE_TTL_MS,
         started_at_ms: now_ms(),
         audit_verifying_key: None,
         fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),
