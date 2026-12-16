@@ -1351,7 +1351,7 @@ jobs:
     runs-on: ubuntu-latest
     # This job is SPLIT into two test steps (see below), BOTH gating:
     #   1. OpenVINO-only tests — exercise OvBackend through the pip OpenVINO
-    #      2025.1 wheel (#143 resolved by the wheel + bare-symlink install).
+    #      wheel, now 2025.4.1 (#143 resolved by the wheel + bare-symlink install).
     #   2. Cross-backend equivalence test — exercises OrtBackend + OvBackend
     #      together. Was briefly non-gating while the apparent ort "init
     #      deadlock" (#144) was diagnosed as the empty-$HOME ORT_DYLIB_PATH
@@ -1417,7 +1417,12 @@ jobs:
           set -euo pipefail
           python3 -m venv "$HOME/ovenv"
           "$HOME/ovenv/bin/pip" install --quiet --upgrade pip
-          "$HOME/ovenv/bin/pip" install "openvino==2025.1.0"
+          # Pinned to 2025.4.1: PyPI yanked/removed the 2025.1.x wheels (the
+          # oldest published wheel is now 2025.4.0), so the old exact pin no
+          # longer resolves. 2025.4.1 still satisfies openvino-rs's >= 2025.1
+          # gate and keeps the same C API line (verified locally against the
+          # parko-openvino suite). Bump deliberately; never loosen to a range.
+          "$HOME/ovenv/bin/pip" install "openvino==2025.4.1"
           OV_PKG="$("$HOME/ovenv/bin/python" -c 'import openvino, os; print(os.path.dirname(openvino.__file__))')"
           echo "openvino package dir: ${OV_PKG}"
           # The wheel bundles native libs under openvino/libs (or a sibling
@@ -1449,7 +1454,7 @@ jobs:
           echo "LD_LIBRARY_PATH=${OV_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
       - name: parko-openvino OpenVINO-only tests (GATING)
         # The OpenVINO backend tests proper — they exercise OvBackend through
-        # the pip-installed OpenVINO 2025.1 runtime and do NOT touch ort:
+        # the pip-installed OpenVINO 2025.4.1 runtime and do NOT touch ort:
         #   - openvino_smoke_mnist_inference_runs_and_outputs_finite
         #   - openvino_descriptor_is_intel_openvino
         #   - openvino_capabilities_match_cpu_baseline
