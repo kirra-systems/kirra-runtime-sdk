@@ -130,12 +130,18 @@ class ReleaseDecoder(unittest.TestCase):
         self.assertEqual(ev['evidence_digest'], 'aa' * 32)
         self.assertEqual(ev['proposal_digest'], 'bb' * 32)
 
-    def test_the_v3_payload_decodes_the_same_fields_from_its_v2_prefix(self):
+    def test_the_v3_payload_decodes_its_v2_prefix_and_retains_the_epoch(self):
         # #1230 Part A: the live V3 payload is the 176-byte V2 image + an
-        # 8-byte consumer epoch; every recorded field lives in the prefix.
+        # 8-byte consumer epoch. The prefix fields decode identically, and the
+        # signed epoch is RETAINED so an audit can tell which boot it bound.
         v3 = encode_payload() + (0x1234).to_bytes(8, 'little').hex()
-        self.assertEqual(release_event_from_payload_hex(v3, 1047, 8),
-                         release_event_from_payload_hex(encode_payload(), 1047, 8))
+        v2_ev = release_event_from_payload_hex(encode_payload(), 1047, 8)
+        v3_ev = release_event_from_payload_hex(v3, 1047, 8)
+        self.assertNotIn('consumer_epoch', v2_ev)
+        self.assertEqual(v3_ev.pop('consumer_epoch'), 0x1234)
+        self.assertEqual(v3_ev, v2_ev)
+        other = encode_payload() + (0x5678).to_bytes(8, 'little').hex()
+        self.assertEqual(release_event_from_payload_hex(other, 1047, 8)['consumer_epoch'], 0x5678)
         self.assertIsNone(release_event_from_payload_hex(v3 + 'ff', 0, 0))
 
     def test_anything_but_exactly_176_valid_hex_bytes_decodes_to_nothing(self):

@@ -124,11 +124,11 @@ def proposal_event(plan, t_wall_ms, stage_duration_ms):
 
 
 def release_event_from_payload_hex(payload_hex, t_wall_ms, stage_duration_ms):
-    """Decode a release stage event from the V2 payload hex the verifier's 200
-    carries (the same bytes `release_frame` relays verbatim).
+    """Decode a release stage event from the V2 or V3 payload hex the
+    verifier's 200 carries (the same bytes `release_frame` relays verbatim).
 
-    Read-only observability; None on anything other than exactly 176 bytes of
-    valid hex — a truncated payload decoded "best effort" would attest fields
+    Read-only observability; None on anything other than exactly 176 or 184
+    bytes of valid hex — a truncated payload decoded "best effort" would attest fields
     that were never signed.
     """
     if not isinstance(payload_hex, str):
@@ -144,7 +144,7 @@ def release_event_from_payload_hex(payload_hex, t_wall_ms, stage_duration_ms):
     (scan_sequence,) = struct.unpack_from('<Q', payload, 48)
     evidence_digest = payload[112:144].hex()
     proposal_digest = payload[144:176].hex()
-    return {
+    event = {
         'stage': 'release',
         'scan_sequence': scan_sequence,
         'proposal_digest': proposal_digest,
@@ -157,6 +157,11 @@ def release_event_from_payload_hex(payload_hex, t_wall_ms, stage_duration_ms):
         't_wall_ms': int(t_wall_ms),
         'stage_duration_ms': int(stage_duration_ms),
     }
+    # #1230 Part A: a V3 payload's signed consumer epoch is recorded so an
+    # audit can tell which consumer boot a release was bound to. Absent on V2.
+    if len(payload) == RELEASE_V3_PAYLOAD_LEN:
+        (event['consumer_epoch'],) = struct.unpack_from('<Q', payload, RELEASE_PAYLOAD_LEN)
+    return event
 
 
 class CycleEventWriter:
