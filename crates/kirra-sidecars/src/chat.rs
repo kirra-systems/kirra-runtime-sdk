@@ -332,7 +332,7 @@ const EXPLAIN_SUBJECT_MAX: usize = 60;
 
 #[must_use]
 pub fn explain_route(text: &str) -> Option<ExplainRequest> {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     let bare = [
         "why",
         "why is that",
@@ -388,14 +388,14 @@ const FRESHNESS_SUBJECT_MAX: usize = 60;
 
 #[must_use]
 pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     // Bare forms that need a subject
     if n == "is it current" || n == "is that current" || n == "is it fresh" {
         return Some(FreshnessRequest { subject: None });
     }
     // "is <subject> current" / "is <subject> fresh"
     for prefix in ["is ", "when was "] {
-        if let Some(rest) = n.strip_prefix(prefix) {
+        if let Some(_rest) = n.strip_prefix(prefix) {
             let lower = text.to_lowercase();
             let Some(prefix_end) = lower.find(prefix) else {
                 continue;
@@ -425,6 +425,11 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
             {
                 continue;
             }
+            // Pronoun-only subjects need clarification
+            let subj_lower = subject.to_lowercase();
+            if subj_lower == "it" || subj_lower == "that" || subj_lower == "this" {
+                return Some(FreshnessRequest { subject: None });
+            }
             return Some(FreshnessRequest {
                 subject: Some(subject.to_string()),
             });
@@ -439,6 +444,10 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
         let subject = text[prefix_end + "how fresh is ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
             return None;
+        }
+        let subj_lower = subject.to_lowercase();
+        if subj_lower == "it" || subj_lower == "that" || subj_lower == "this" {
+            return Some(FreshnessRequest { subject: None });
         }
         return Some(FreshnessRequest {
             subject: Some(subject.to_string()),
@@ -670,7 +679,7 @@ fn is_external_identity_challenge(norm: &str) -> bool {
 /// table states a falsehood it can never correct.
 #[must_use]
 pub fn identity_route(text: &str, retains_history: bool) -> Option<&'static str> {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     if n.is_empty() {
         return None;
     }
@@ -823,7 +832,7 @@ const MOTION_LEADS: &[&str] = &[
 
 #[must_use]
 pub fn is_explicit_motion_request(text: &str) -> bool {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     MOTION_LEADS
         .iter()
         .any(|lead| n == *lead || n.starts_with(&format!("{lead} ")))
