@@ -320,6 +320,62 @@ pub fn fast_route(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Closed-set explanation request. Subject is extracted only for the
+/// explicit "explain <subject>" prefix; bare "why" / "explain that"
+/// return None subject so the caller can ask for clarification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplainRequest {
+    pub subject: Option<String>,
+}
+
+const EXPLAIN_SUBJECT_MAX: usize = 60;
+
+#[must_use]
+pub fn explain_route(text: &str) -> Option<ExplainRequest> {
+    let n = light_normalize(text);
+    let bare = [
+        "why",
+        "why is that",
+        "why do you believe that",
+        "explain that",
+    ];
+    if bare.contains(&n.as_str()) {
+        return Some(ExplainRequest { subject: None });
+    }
+    // Only the explicit "explain <subject>" form extracts a subject.
+    // "why is ..." is intentionally not treated as an explanation request
+    // so ordinary questions ("why is the sky blue") stay with the model.
+    //
+    // Subject IDs are preserved exactly (underscores, case, hyphens).
+    // light_normalize is used only to recognize the routing prefix; the
+    // subject itself is taken from the original text after the prefix so
+    // lineage lookups that require exact match continue to work.
+    if let Some(_rest) = n.strip_prefix("explain ") {
+        // Locate the same prefix in the original (case-insensitive) and
+        // take the remainder as the raw subject.
+        let lower = text.to_lowercase();
+        let Some(prefix_end) = lower.find("explain ") else {
+            return None;
+        };
+        let subject = text[prefix_end + "explain ".len()..].trim();
+        if subject.is_empty() || subject.chars().count() > EXPLAIN_SUBJECT_MAX {
+            return None;
+        }
+        // Reject if any whitespace-delimited token is exactly "how"
+        // (covers leading, middle, trailing, and standalone).
+        if subject
+            .split_whitespace()
+            .any(|tok| tok.eq_ignore_ascii_case("how"))
+        {
+            return None;
+        }
+        return Some(ExplainRequest {
+            subject: Some(subject.to_string()),
+        });
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic identity + memory routes
 // ---------------------------------------------------------------------------
@@ -979,15 +1035,15 @@ impl<M: ChatModelClient> ChatService<M> {
         }
 
         // Deterministic fast paths: zero model calls, ~zero latency.
-        let deterministic_reply = if let Some(fixed) = fast_route(text) {
+        let deterministic_reply: Option<String> = if let Some(fixed) = fast_route(text) {
             self.fast_routed += 1;
-            Some(fixed)
+            Some(fixed.to_string())
         } else if let Some(fixed) = identity_route(text, self.cfg.history_turns > 0) {
             // Identity and memory are answered from the fixed table, never by
             // the model — see the identity-route section for why.
             self.fast_routed += 1;
             self.identity_routed += 1;
-            Some(fixed)
+            Some(fixed.to_string())
         } else if is_explicit_motion_request(text) {
             self.motion_refused += 1;
             eprintln!(
@@ -995,7 +1051,16 @@ impl<M: ChatModelClient> ChatService<M> {
                  (refused={}) — chat never forwards to the motion door",
                 self.motion_refused
             );
-            Some(MOTION_ROUTE_REPLY)
+            Some(MOTION_ROUTE_REPLY.to_string())
+        } else if let Some(er) = explain_route(text) {
+            self.fast_routed += 1;
+            Some(match er.subject {
+                Some(subject) => match kirra_mick::explain_client::ExplainClient::from_env() {
+                    Some(client) => client.narrate(&subject).text(),
+                    None => "Explanation is not available on this robot.".to_string(),
+                },
+                None => "Which thing should I explain?".to_string(),
+            })
         } else {
             None
         };
@@ -1008,13 +1073,13 @@ impl<M: ChatModelClient> ChatService<M> {
                 deterministic: true,
             };
             emit(&StreamEvent::Sentence {
-                text: reply.to_string(),
+                text: reply.clone(),
             });
             emit(&StreamEvent::Done {
-                reply: reply.to_string(),
+                reply: reply.clone(),
                 timing,
             });
-            self.record_turn(&session_id, text, reply, t0);
+            self.record_turn(&session_id, text, &reply, t0);
             return Ok(timing);
         }
 
@@ -2674,5 +2739,32 @@ mod tests {
             }
         }
         assert!(shed >= 6, "burst bound must shed: {shed}");
+    }
+    #[test]
+    fn explain_route_closed_set() {
+        assert!(explain_route("why").unwrap().subject.is_none());
+        assert!(explain_route("why is that").unwrap().subject.is_none());
+        assert_eq!(
+            explain_route("explain package_17")
+                .unwrap()
+                .subject
+                .as_deref(),
+            Some("package_17")
+        );
+        assert_eq!(
+            explain_route("Explain Package_17")
+                .unwrap()
+                .subject
+                .as_deref(),
+            Some("Package_17")
+        );
+        assert!(explain_route("explain how").is_none());
+        assert!(explain_route("explain navigation how").is_none());
+        assert!(explain_route("explain how navigation").is_none());
+        assert!(explain_route("why is the sky blue").is_none());
+        assert!(explain_route("why is the red cup").is_none());
+        assert!(explain_route("explain how navigation works").is_none());
+        assert!(explain_route("what is package_17").is_none());
+        assert!(explain_route("explain").is_none());
     }
 }
