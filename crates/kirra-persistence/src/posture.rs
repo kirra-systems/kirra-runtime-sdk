@@ -101,7 +101,10 @@ impl VerifierStore {
             "SELECT COUNT(*) FROM posture_events
              WHERE node_id = ?1 AND created_at_ms >= ?2",
             params![node_id, since_ms as i64],
-            |row| row.get(0),
+            |row| {
+                let n: i64 = row.get(0)?;
+                Ok(n as u64)
+            },
         )
     }
 

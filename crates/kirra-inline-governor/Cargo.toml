@@ -42,4 +42,4 @@ kirra-release-token = { path = "../kirra-release-token" }
 # carrier the QNX target binding mirrors, ADR-0030). The LIB stays
 # carrier-agnostic (any ContractReader); only the bin/tests bind POSIX SHM.
 kirra-hv-carrier = { path = "../kirra-hv-carrier" }
-ed25519-dalek = "2"
+ed25519-dalek = "3"

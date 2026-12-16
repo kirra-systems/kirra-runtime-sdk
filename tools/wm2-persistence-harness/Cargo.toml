@@ -51,7 +51,7 @@ description = "ADR-0041 (WM-2) measurement harness — NOT the Kirra World store
 # the target image happens to ship. The version tracks the root workspace's
 # pin: benchmarking a different SQLite than production would run is a way to
 # produce a real number that answers the wrong question.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Release profile matters here: a debug-build benchmark measures rustc, not
 # SQLite. The drill doc requires --release and the harness records the profile

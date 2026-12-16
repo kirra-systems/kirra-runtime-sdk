@@ -51,7 +51,7 @@ kirra-world-store = { path = "../../crates/kirra-world-store" }
 # public API deliberately exposes no connection, and it should not grow one
 # for a benchmark's convenience — so the instrument opens its own read-side
 # connection to the same file. Bundled to match the store's own SQLite build.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [profile.release]
 debug = true

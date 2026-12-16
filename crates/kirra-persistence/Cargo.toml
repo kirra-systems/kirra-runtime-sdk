@@ -54,11 +54,11 @@ kirra-fabric-types = { path = "../kirra-fabric-types" }
 # terminating TLS binds their own connector).
 postgres = { version = "0.19", optional = true }
 # Storage + crypto externals (same specs as the root crate).
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # Lightweight logging facade (not a runtime): the relocated `KeyRegistry` warns on a
 # malformed/wrong-length stored key. Compiles to near-nothing without a subscriber.
 tracing = "0.1"
