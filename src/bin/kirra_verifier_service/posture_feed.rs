@@ -490,7 +490,7 @@ pub(crate) fn sync_local_asset_posture(svc: &ServiceState, asset_id: &str) {
             }
         };
         match guard.as_ref() {
-            Some(c) if !c.is_stale(now) => c.posture,
+            Some(c) if !c.is_stale_with_ttl(now, svc.posture_cache_ttl_ms) => c.posture,
             Some(_) => return, // stale → do not propagate a stale posture
             None => return,    // not yet computed
         }

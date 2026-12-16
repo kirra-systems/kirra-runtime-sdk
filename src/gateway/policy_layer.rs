@@ -48,7 +48,7 @@ fn now_ms() -> u64 {
 /// actuator-envelope gate.
 ///
 /// Auth-M1: this delegates to `resolve_posture_with_reason` at the single TTL
-/// authority (`POSTURE_CACHE_TTL_MS`), so a STALE cache fails closed to LockedOut
+/// authority (`svc.posture_cache_ttl_ms` = `POSTURE_CACHE_TTL_MS` in production, #1226), so a STALE cache fails closed to LockedOut
 /// here too — not just empty/poisoned. Previously the inner gate served a stale
 /// `Nominal`/`Degraded` as current and relied entirely on the outer
 /// `enforce_posture_routing` gate to catch staleness; now the inner safety gate is
@@ -60,7 +60,7 @@ fn now_ms() -> u64 {
 fn resolve_posture(svc: &ServiceState) -> FleetPosture {
     let (posture, _reason) = crate::posture_engine_v2::resolve_posture_with_reason(
         &svc.posture_cache,
-        crate::posture_cache::POSTURE_CACHE_TTL_MS,
+        svc.posture_cache_ttl_ms,
     );
     posture
 }
