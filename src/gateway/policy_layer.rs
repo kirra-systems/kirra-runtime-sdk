@@ -48,7 +48,8 @@ fn now_ms() -> u64 {
 /// actuator-envelope gate.
 ///
 /// Auth-M1: this delegates to `resolve_posture_with_reason` at the single TTL
-/// authority (`POSTURE_CACHE_TTL_MS`), so a STALE cache fails closed to LockedOut
+/// authority (the state's `posture_cache_ttl_ms`, which every production
+/// construction site sets to `POSTURE_CACHE_TTL_MS`), so a STALE cache fails closed to LockedOut
 /// here too — not just empty/poisoned. Previously the inner gate served a stale
 /// `Nominal`/`Degraded` as current and relied entirely on the outer
 /// `enforce_posture_routing` gate to catch staleness; now the inner safety gate is
@@ -58,9 +59,13 @@ fn now_ms() -> u64 {
 // (Stale, missing, and poisoned-lock all map to LockedOut; SG8 = correct
 //  MRC selection on degraded, SG9 = fail-closed on staleness/lock/cache anomaly.)
 fn resolve_posture(svc: &ServiceState) -> FleetPosture {
+    // #1226: read the TTL from the STATE, like `gate_posture`, not the global
+    // constant. Production behaviour is unchanged (the field IS the constant at
+    // every production construction site); the constant left tests no way to
+    // hold a seeded entry fresh except by racing the wall clock.
     let (posture, _reason) = crate::posture_engine_v2::resolve_posture_with_reason(
         &svc.posture_cache,
-        crate::posture_cache::POSTURE_CACHE_TTL_MS,
+        svc.posture_cache_ttl_ms,
     );
     posture
 }

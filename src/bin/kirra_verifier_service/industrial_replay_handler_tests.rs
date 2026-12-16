@@ -22,13 +22,13 @@ use std::sync::Arc;
 fn svc() -> Arc<ServiceState> {
     let store = VerifierStore::new(":memory:").expect("in-memory store");
     let app = Arc::new(AppState::new(store, VerifierOperationMode::Active));
-    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(Some(
-        CachedFleetPosture::new(FleetPosture::Nominal),
-    )));
+    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
+        crate::posture_feed::with_test_ttl(Some(CachedFleetPosture::new(FleetPosture::Nominal))),
+    ));
     Arc::new(ServiceState {
         app,
         posture_cache,
-        posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+        posture_cache_ttl_ms: crate::posture_feed::TEST_POSTURE_TTL_MS,
         started_at_ms: now_ms(),
         audit_verifying_key: None,
         fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),
@@ -79,21 +79,22 @@ async fn post(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fresh_in_order_admitted_then_replay_and_regress_rejected() {
     let svc = svc();
-    let now = now_ms();
-    let v1 = post(svc.clone(), read_msg("plc-1"), 10, now).await;
+    // #1226: stamp each message at send time — a shared `now` captured up front
+    // ages across the whole test and reads STALE after a >= 5 s host stall.
+    let v1 = post(svc.clone(), read_msg("plc-1"), 10, now_ms()).await;
     assert_eq!(v1["allowed"], true, "fresh in-order read admitted: {v1}");
-    let v2 = post(svc.clone(), read_msg("plc-1"), 10, now).await;
+    let v2 = post(svc.clone(), read_msg("plc-1"), 10, now_ms()).await;
     assert_eq!(v2["allowed"], false);
     assert_eq!(
         v2["denial_reason"], "INDUSTRIAL_MESSAGE_REPLAY",
         "replay rejected: {v2}"
     );
-    let v3 = post(svc.clone(), read_msg("plc-1"), 5, now).await;
+    let v3 = post(svc.clone(), read_msg("plc-1"), 5, now_ms()).await;
     assert_eq!(
         v3["denial_reason"], "INDUSTRIAL_MESSAGE_REPLAY",
         "regress rejected: {v3}"
     );
-    let v4 = post(svc.clone(), read_msg("plc-1"), 11, now).await;
+    let v4 = post(svc.clone(), read_msg("plc-1"), 11, now_ms()).await;
     assert_eq!(v4["allowed"], true, "higher seq admitted again: {v4}");
 }
 
@@ -119,7 +120,7 @@ async fn stale_and_future_rejected_and_stale_does_not_burn_sequence() {
     );
     // The stale message (freshness-checked BEFORE the sequence advance) must NOT
     // have burned the sequence: a later in-window seq-1 from plc-2 is admitted.
-    let ok = post(svc.clone(), read_msg("plc-2"), 1, now).await;
+    let ok = post(svc.clone(), read_msg("plc-2"), 1, now_ms()).await;
     assert_eq!(
         ok["allowed"], true,
         "a stale message must not advance the sequence: {ok}"
@@ -129,14 +130,13 @@ async fn stale_and_future_rejected_and_stale_does_not_burn_sequence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn distinct_sources_have_independent_sequences() {
     let svc = svc();
-    let now = now_ms();
     assert_eq!(
-        post(svc.clone(), read_msg("plc-a"), 100, now).await["allowed"],
+        post(svc.clone(), read_msg("plc-a"), 100, now_ms()).await["allowed"],
         true
     );
     // plc-b starts fresh; its seq 1 is admitted despite plc-a sitting at 100.
     assert_eq!(
-        post(svc.clone(), read_msg("plc-b"), 1, now).await["allowed"],
+        post(svc.clone(), read_msg("plc-b"), 1, now_ms()).await["allowed"],
         true
     );
 }
@@ -201,12 +201,15 @@ fn cip_set_attr(class: u16, instance: u16, attr: u16, value: &[u8]) -> EtherNetI
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canopen_dedicated_handler_admits_write_and_reaches_bound_branch() {
+    // #1226: build the state BEFORE stamping the message, so the freshness
+    // window spans only the request, not the fixture construction.
+    let svc = svc();
     let g = ReplayGuarded {
         sequence: 1,
         timestamp_ms: now_ms(),
         message: sdo_download(5, 0x6042, 0, &100i16.to_le_bytes()),
     };
-    let resp = evaluate_canopen_adapter(State(svc()), Ok(Json(g)))
+    let resp = evaluate_canopen_adapter(State(svc), Ok(Json(g)))
         .await
         .into_response();
     let v = body_json(resp).await;
@@ -219,12 +222,13 @@ async fn canopen_dedicated_handler_admits_write_and_reaches_bound_branch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ethernet_ip_dedicated_handler_admits_write_and_reaches_bound_branch() {
+    let svc = svc(); // #1226: state before stamp (see the CANopen sibling)
     let g = ReplayGuarded {
         sequence: 1,
         timestamp_ms: now_ms(),
         message: cip_set_attr(0x0A, 1, 3, &100i16.to_le_bytes()),
     };
-    let resp = evaluate_ethernet_ip_adapter(State(svc()), Ok(Json(g)))
+    let resp = evaluate_ethernet_ip_adapter(State(svc), Ok(Json(g)))
         .await
         .into_response();
     let v = body_json(resp).await;

@@ -55,6 +55,29 @@ pub(crate) fn enqueue_downgrade_recalc(
     }
 }
 
+/// #1226 — staleness window for test fixtures that seed a FRESH posture and then
+/// drive handlers against it. The production 5 s TTL is a wall-clock window: a
+/// test that seeds at `now_ms()` and is descheduled for >= 5 s (a loaded host, a
+/// VM stall, a forward clock step) reads its own seed as stale and fails closed,
+/// which is correct gate behaviour but a false test failure. 30 s keeps every
+/// deliberately-stale fixture (all aged 60 s) stale. Tests that exercise the TTL
+/// boundary itself must keep setting it explicitly.
+#[cfg(test)]
+pub(crate) const TEST_POSTURE_TTL_MS: u64 = 30_000;
+
+/// Applies [`TEST_POSTURE_TTL_MS`] to a seeded entry's OWN `ttl_ms` (read by the
+/// outer routing gate) — pair with `ServiceState::with_posture_cache_ttl_ms`
+/// (read by `gate_posture`, the actuator envelope, `/metrics` and the feed).
+#[cfg(test)]
+pub(crate) fn with_test_ttl(
+    entry: Option<kirra_verifier::posture_cache::CachedFleetPosture>,
+) -> Option<kirra_verifier::posture_cache::CachedFleetPosture> {
+    entry.map(|mut c| {
+        c.ttl_ms = TEST_POSTURE_TTL_MS;
+        c
+    })
+}
+
 /// Fail-closed posture read for action/actuator gating sites.
 ///
 /// Delegates to `resolve_posture_with_reason` so the cache-staleness check
@@ -490,7 +513,8 @@ pub(crate) fn sync_local_asset_posture(svc: &ServiceState, asset_id: &str) {
             }
         };
         match guard.as_ref() {
-            Some(c) if !c.is_stale(now) => c.posture,
+            // #1226: the state's TTL, like `gate_posture` (production: the constant).
+            Some(c) if !c.is_stale_with_ttl(now, svc.posture_cache_ttl_ms) => c.posture,
             Some(_) => return, // stale → do not propagate a stale posture
             None => return,    // not yet computed
         }

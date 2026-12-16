@@ -30,13 +30,13 @@ use kirra_verifier::verifier::{AppState, FleetPosture, VerifierOperationMode};
 fn nominal_state() -> Arc<ServiceState> {
     let store = VerifierStore::new(":memory:").expect("in-memory store");
     let app = Arc::new(AppState::new(store, VerifierOperationMode::Active));
-    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(Some(
-        CachedFleetPosture::new(FleetPosture::Nominal),
-    )));
+    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
+        crate::posture_feed::with_test_ttl(Some(CachedFleetPosture::new(FleetPosture::Nominal))),
+    ));
     Arc::new(ServiceState {
         app,
         posture_cache,
-        posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+        posture_cache_ttl_ms: crate::posture_feed::TEST_POSTURE_TTL_MS,
         started_at_ms: now_ms(),
         audit_verifying_key: None,
         fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),

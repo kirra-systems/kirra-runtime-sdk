@@ -175,11 +175,13 @@ mod verdict_handler_tests {
         let cached = kirra_verifier::posture_cache::CachedFleetPosture::new(
             kirra_verifier::verifier::FleetPosture::Nominal,
         );
-        let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(Some(cached)));
+        let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
+            crate::posture_feed::with_test_ttl(Some(cached)),
+        ));
         Arc::new(ServiceState {
             app,
             posture_cache,
-            posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+            posture_cache_ttl_ms: crate::posture_feed::TEST_POSTURE_TTL_MS,
             started_at_ms: now_ms(),
             audit_verifying_key: None,
             fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),
