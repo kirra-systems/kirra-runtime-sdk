@@ -38,7 +38,7 @@ kirra-release-token = { path = "../kirra-release-token" }
 # Only to reconstruct a VerifyingKey from the 32 pinned public-key bytes handed
 # across the boundary. No signing happens here — this is the actuation path,
 # past the verdict (ADR-0031 separation is upheld: the checker signed upstream).
-ed25519-dalek = { version = "2" }
+ed25519-dalek = { version = "3" }
 # The R2CP host codec + link. Framing, nonce handling, ACK interpretation and
 # transport state stay HERE, in Rust, for the same reason the crypto does: a
 # Python re-implementation would be a third dialect that nothing differentially
