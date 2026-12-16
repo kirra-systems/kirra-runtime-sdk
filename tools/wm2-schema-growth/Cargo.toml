@@ -35,7 +35,7 @@
 name = "wm2-schema-growth"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 description = "WM-2 bytes/event against the ratified schema — NOT a second store"
 

@@ -62,6 +62,7 @@ allow = [
     # notice burden when embedding in binaries). Enters the full-feature
     # graph via target-lexicon (tss-esapi-sys/bindgen build chain, #797 F3).
     "Apache-2.0 WITH LLVM-exception",
+    "Zlib",
 ]
 confidence-threshold = 0.8
 

@@ -30,7 +30,7 @@ resolver = "2"
 # mid-compile. Bump in lock-step with parko/Cargo.toml [workspace.package]
 # and the ci.yml `msrv` lane toolchain pin.
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [package]
 name = "kirra-verifier"

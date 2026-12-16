@@ -37,7 +37,7 @@
 name = "wm2-persistence-harness"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 description = "ADR-0041 (WM-2) measurement harness — NOT the Kirra World store"
 
