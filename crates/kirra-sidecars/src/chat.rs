@@ -376,6 +376,77 @@ pub fn explain_route(text: &str) -> Option<ExplainRequest> {
     None
 }
 
+/// Closed-set freshness / currency request.
+/// Matches "is <subject> current", "when was <subject> last updated",
+/// "is <subject> fresh", "how fresh is <subject>".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshnessRequest {
+    pub subject: Option<String>,
+}
+
+const FRESHNESS_SUBJECT_MAX: usize = 60;
+
+#[must_use]
+pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
+    let n = light_normalize(text);
+    // Bare forms that need a subject
+    if n == "is it current" || n == "is that current" || n == "is it fresh" {
+        return Some(FreshnessRequest { subject: None });
+    }
+    // "is <subject> current" / "is <subject> fresh"
+    for prefix in ["is ", "when was "] {
+        if let Some(rest) = n.strip_prefix(prefix) {
+            let lower = text.to_lowercase();
+            let Some(prefix_end) = lower.find(prefix) else {
+                continue;
+            };
+            let subject_raw = text[prefix_end + prefix.len()..].trim();
+            // Detect trailing currency words
+            let lower_subj = subject_raw.to_lowercase();
+            let (subject, is_currency) = if lower_subj.ends_with(" current") {
+                (
+                    subject_raw[..subject_raw.len() - " current".len()].trim(),
+                    true,
+                )
+            } else if lower_subj.ends_with(" fresh") {
+                (
+                    subject_raw[..subject_raw.len() - " fresh".len()].trim(),
+                    true,
+                )
+            } else if lower_subj.ends_with(" last updated") {
+                (
+                    subject_raw[..subject_raw.len() - " last updated".len()].trim(),
+                    true,
+                )
+            } else {
+                (subject_raw, false)
+            };
+            if !is_currency || subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX
+            {
+                continue;
+            }
+            return Some(FreshnessRequest {
+                subject: Some(subject.to_string()),
+            });
+        }
+    }
+    // "how fresh is <subject>"
+    if let Some(_rest) = n.strip_prefix("how fresh is ") {
+        let lower = text.to_lowercase();
+        let Some(prefix_end) = lower.find("how fresh is ") else {
+            return None;
+        };
+        let subject = text[prefix_end + "how fresh is ".len()..].trim();
+        if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
+            return None;
+        }
+        return Some(FreshnessRequest {
+            subject: Some(subject.to_string()),
+        });
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic identity + memory routes
 // ---------------------------------------------------------------------------
@@ -1060,6 +1131,12 @@ impl<M: ChatModelClient> ChatService<M> {
                     None => "Explanation is not available on this robot.".to_string(),
                 },
                 None => "Which thing should I explain?".to_string(),
+            })
+        } else if let Some(fr) = freshness_route(text) {
+            self.fast_routed += 1;
+            Some(match fr.subject {
+                Some(subject) => format!("Checking freshness of {subject}..."),
+                None => "Which thing should I check?".to_string(),
             })
         } else {
             None
@@ -2766,5 +2843,40 @@ mod tests {
         assert!(explain_route("explain how navigation works").is_none());
         assert!(explain_route("what is package_17").is_none());
         assert!(explain_route("explain").is_none());
+    }
+
+    #[test]
+    fn freshness_route_closed_set() {
+        assert!(freshness_route("is it current").unwrap().subject.is_none());
+        assert!(
+            freshness_route("is package_17 current")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(
+            freshness_route("is Package_17 fresh")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("Package_17")
+        );
+        assert!(
+            freshness_route("when was package_17 last updated")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(
+            freshness_route("how fresh is package_17")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(freshness_route("is the sky blue").is_none());
+        assert!(freshness_route("what is package_17").is_none());
     }
 }
