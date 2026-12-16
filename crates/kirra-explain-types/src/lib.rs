@@ -685,3 +685,38 @@ pub enum RelationsOutcome {
         reason: String,
     },
 }
+
+/// Freshness outcome for a single subject.
+///
+/// Resolved presentation data only.
+///
+/// Resolved presentation data only — no query handles, no store identifiers
+/// that would let the client ask a follow-up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum FreshnessOutcome {
+    /// The subject was found and its freshness classified.
+    /// The subject was found and classified.
+    Fresh {
+        /// Subject identifier.
+        subject_id: String,
+        /// Freshness classification.
+        validity: String,
+        /// Age in milliseconds.
+        age_ms: u64,
+        /// Policy that ruled the classification.
+        policy: String,
+    },
+    /// Nothing is recorded for this subject.
+    /// Nothing is recorded for this subject.
+    NothingRecorded,
+    /// The service could not answer (unreachable, error, etc.).
+    /// The service could not answer.
+    Unavailable {
+        /// Why the service could not answer.
+        reason: String,
+    },
+}
+
+/// Path for the freshness endpoint.
+pub const FRESHNESS_PATH: &str = "/freshness/current";
