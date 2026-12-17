@@ -18,7 +18,6 @@ on this trip, and a thing it never looked at is "not seen", never a guess.
 """
 import contextlib
 import json
-import math
 import os
 import subprocess
 import time
@@ -27,18 +26,12 @@ from unittest.mock import patch
 
 import pytest
 
+from workbench_camera import camera_sightings
 from workbench_sim import MAP, POINT, ROOT, run_trip, sidecar
 
 BIN = Path(os.environ.get('KIRRA_SIM_BIN_DIR', ROOT / 'target/debug'))
 DRAIN = ROOT / 'deploy/systemd/world_sighting_drain.sh'
 
-# The simulated camera: forward-facing, the same +/- 0.6 rad as the lidar.
-CAMERA_HALF_FOV_RAD = .6
-CAMERA_RANGE_M = 3.
-# Ground truth, in the map frame. The cup sits just past the workbench, so it
-# is in view for the whole trip; the box is behind the robot's left shoulder
-# and never in view.
-OBJECTS = {'red cup': (POINT[0] + .5, POINT[1]), 'blue box': (.3, 6.)}
 PLACES = [{'key': 'workbench', 'x_m': POINT[0], 'y_m': POINT[1]},
           {'key': 'door', 'x_m': 0., 'y_m': 4.}]
 
@@ -50,25 +43,6 @@ def built_world():
     missing = [n for n in needed if not (BIN / n).is_file()]
     if missing:
         pytest.skip(f'build the simulator + Kirra World binaries first (missing {missing})')
-
-
-def camera_sightings(x, y, yaw, now_ms):
-    """What the simulated camera sees from (x, y, yaw): one record per object in view,
-    in the ego frame (x forward, y left), stamped with the pose it was seen from."""
-    records = []
-    for label, (ox, oy) in OBJECTS.items():
-        dx, dy = ox - x, oy - y
-        ex = math.cos(yaw) * dx + math.sin(yaw) * dy
-        ey = -math.sin(yaw) * dx + math.cos(yaw) * dy
-        if ex <= 0 or math.hypot(ex, ey) > CAMERA_RANGE_M:
-            continue
-        if abs(math.atan2(ey, ex)) > CAMERA_HALF_FOV_RAD:
-            continue
-        records.append({
-            'label': label, 'x_m': ex, 'y_m': ey, 'score': .9, 'seen_at_ms': now_ms,
-            'pose': {'x_m': x, 'y_m': y, 'heading_rad': yaw, 'at_ms': now_ms, 'map': MAP,
-                     'frame': 'map', 'localization': 'map_localized'}})
-    return records
 
 
 def drain(world, writer_config):

@@ -298,7 +298,7 @@ checker → release token → verifying consumer) has been observed end to end.
 ## Speak to the workbench simulator
 
 On a Linux machine with Python 3.10+ (including venv), Cargo/rustup, a C build toolchain,
-and curl, run this from the repository root:
+curl, and FFmpeg with the Flite filter, run this from the repository root:
 
 ```sh
 ./robot/run_workbench_voice_sim.sh
@@ -318,8 +318,16 @@ clear and R2 will hold its position. Try **“go to the charger”** and watch t
 speed stay at zero. Then say **“Mick, go to the charger.”** The map highlights
 the charger and shows the distance from R2 to it. R2 drives from its held pose
 and stops within 25 cm of the charger. Either place is available from the start.
-The microphone switches off on arrival. Choose **End session** to switch it off
-earlier. Ctrl+C closes the simulator.
+After arrival, keep the microphone on and ask **“Mick, where did you see the red cup?”**
+Mick replies aloud and on screen. Try asking before the drive, or ask about the
+blue box behind R2. Mick reports when it has no sighting. R2 stays parked while
+answering. Choose **End session** to switch off the microphone.
+
+The simulated forward camera records visible labels on unblocked trip frames.
+The Kirra World sighting writer saves those observations with the robot's pose
+in a temporary store. Mick reads that store for each question. Memory survives
+stops, redirects, and browser reloads for the lifetime of the simulator process.
+Ctrl+C closes the simulator and clears its temporary store.
 
 For a phone, you can run the launcher in a GitHub Codespace on this branch and
 open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the

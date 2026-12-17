@@ -549,7 +549,7 @@ const WHERE_NOT_A_THING: &[&str] = &[
 /// model.** Where something is is robot state the model was never given; an
 /// answer from the model would be invented.
 ///
-/// Matches `where is`, `where's` and `have you seen`, then strips leading
+/// Matches `where is`, `where's`, `where did you see` and `have you seen`, then strips leading
 /// determiners. Refuses (→ the model path) a name over
 /// [`WHERE_NAME_MAX_WORDS`] words or one carrying a [`WHERE_NOT_A_THING`]
 /// word, so a question about where something is implemented is not answered
@@ -558,9 +558,14 @@ const WHERE_NOT_A_THING: &[&str] = &[
 pub fn where_route(text: &str) -> Option<WhereRequest> {
     let normalized = light_normalize(text);
     let n = strip_address(&normalized);
-    let rest = ["where is ", "where's ", "have you seen "]
-        .iter()
-        .find_map(|p| n.strip_prefix(p))?;
+    let rest = [
+        "where is ",
+        "where's ",
+        "where did you see ",
+        "have you seen ",
+    ]
+    .iter()
+    .find_map(|p| n.strip_prefix(p))?;
     let mut words: Vec<&str> = rest.split_whitespace().collect();
     while let Some(first) = words.first() {
         if ["the", "my", "a", "an", "our", "your", "that", "this"].contains(first) {
@@ -2962,6 +2967,10 @@ mod tests {
     #[test]
     fn where_route_takes_things_and_leaves_code_questions_to_the_model() {
         let name = |t: &str| where_route(t).and_then(|w| w.name);
+        assert_eq!(
+            name("Mick, where did you see the red cup?").as_deref(),
+            Some("red cup")
+        );
         assert_eq!(name("Where is the red cup?").as_deref(), Some("red cup"));
         assert_eq!(name("where's my blue box").as_deref(), Some("blue box"));
         assert_eq!(name("Have you seen the keys?").as_deref(), Some("keys"));
