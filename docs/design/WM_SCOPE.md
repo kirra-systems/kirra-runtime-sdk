@@ -6207,11 +6207,26 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
        row's transaction time (`SightingAfterTransaction`). Kind `sighting` is
        reserved: the raw `append` refuses it (`SightingKindReserved`). Orphan
        baseline entry healed.
-3. [ ] Writer process with a JSONL replay source. **Precondition:** show
-       retention stays bounded under continuous recording. Sightings are
-       `raw`, but a never-re-sighted label keeps its last sighting as a
-       projection head (never compacted), and nothing protects a sighting an
-       incident cites (`sighting_record` § "Retention").
+3. [x] Writer process with a JSONL replay source —
+       `crates/kirra-world-sighting-writer` (`world_sighting_writer`, env
+       `KIRRA_WORLD_DB` + `KIRRA_SIGHTING_CONFIG`, both required, no
+       defaults; no odometry drift-budget key until that number is ruled).
+       Idempotent per (source, line); every line ends in one tallied outcome;
+       folds after each batch so heads exist. **Precondition met, with a
+       finding:** the oldest-prefix rule stopped at the first projection
+       head, so ONE never-re-sighted label pinned the whole log and retention
+       grew without bound. Fixed under §11.3's pre-agreed escalation:
+       `run_retention_pass` now compacts *around* heads when the blocker is
+       `may_compact_around()` (ProjectionHead only; still stops at the first
+       protected class; at most `MAX_AROUND_HEAD_SPANS_PER_PASS` = 64 spans a
+       pass). Doing so exposed a latent `compact_range` bug: `chain_before`
+       ignored an earlier compaction summary between the last survivor and
+       `lo`, which broke `verify_chain`; it now takes the later of the two.
+       Proof: `kirra-world-service/tests/sighting_retention_bound.rs` — 90
+       days of hourly sightings plus a ghost label seen once, daily fold +
+       pass: peak 721 rows against a bound of 746, never pinned, chain
+       verifies, ghost still answers (Stale). Still open: nothing protects a
+       sighting an incident cites (`sighting_record` § "Retention").
 4. [ ] Mick "where is X?" route plus the `Resolve` query.
 5. [ ] R2 install units for the writer, explain and retention services.
 
