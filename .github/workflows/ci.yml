@@ -2153,7 +2153,10 @@ jobs:
           # fail-closed "a frame I could not see is not `clear`" stamp rule).
           python3 -m pip install --quiet pytest requests 'cryptography>=40'
           # Build the services and signed consumer required by the headless R2 trip.
-          cargo build --locked -p kirra-sidecars --bin mick_service --bin planner_service --bin taj_service
+          cargo build --locked -p kirra-sidecars --bin mick_service --bin planner_service --bin taj_service --bin mick_chat_service
+          # Kirra World on the simulated trip (test_workbench_memory.py): the
+          # sighting writer + explain producer the R2 install units run.
+          cargo build --locked -p kirra-world-sighting-writer -p kirra-world-explain-service
           cargo build --locked -p kirra-verifier --bin kirra_verifier_service
           cargo build --locked -p kirra-consumer-ffi
           KIRRA_SIM_BIN_DIR="$PWD/target/debug" python3 -m pytest ros2_ws/src/kirra_safety/test/ -q
