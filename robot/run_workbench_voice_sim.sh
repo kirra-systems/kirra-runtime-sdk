@@ -22,8 +22,8 @@ if ! printf '%s  %s\n' "$digest" "$model" | sha256sum --check --status 2>/dev/nu
     printf '%s  %s\n' "$digest" "$temp" | sha256sum --check --status
     mv "$temp" "$model"
 fi
-cargo build --locked -p kirra-sidecars --bin mick_service --bin taj_service --bin mick_chat_service
-cargo build --locked -p kirra-world-sighting-writer -p kirra-world-explain-service --bin planner_service
+cargo build --locked -p kirra-sidecars --bin mick_service --bin taj_service --bin mick_chat_service --bin planner_service
+cargo build --locked -p kirra-world-sighting-writer -p kirra-world-explain-service
 cargo build --locked -p kirra-verifier --bin kirra_verifier_service
 cargo build --locked -p kirra-consumer-ffi
 export KIRRA_SIM_BIN_DIR="$cache/debug"
