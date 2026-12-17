@@ -190,7 +190,7 @@ per file, so a lookup can never be ambiguous by construction.
 `map_id: "example-uncalibrated"` and all-zero poses; they are templates to
 copy, not defaults to install. Nothing in the repo's installers writes a
 registry file — creating one means measuring the real pose (e.g. from the
-consumer's `/odom` at the spot), editing the JSON by hand, and re-running
+localizer's pose in the registry map at the spot), editing the JSON by hand, and re-running
 `validate`. The CLI below is read-only on purpose.
 
 ## Tracked-object policy
@@ -283,26 +283,71 @@ python3 robot/location_registry.py lookup "the dock" --places places.json
 Read-only; validation mirrors the resolver's rules (the Rust resolver
 remains authoritative — it re-validates at load).
 
-## Verification discipline
+## Parked hardware verification
 
 **Keep the planner parked for initial verification.** With
 `kirra-planner.service` stopped, every step below exercises voice → typed
 destination → trusted resolver → refusal-or-admission and the robot cannot
 move. That is deliberate: the resolver round trip is what this integration
-adds, and it is verifiable without motion.
+adds, and it is verifiable without motion. The headless trip below exercises the driving path independently.
 
 Do **not** claim voice-to-destination navigation works on hardware until a
 real calibrated destination resolves *and* the full governed chain (Occy →
 checker → release token → verifying consumer) has been observed end to end.
 
-## Deferred (documented, not wired in this slice)
+## Headless workbench trip
 
-* **Doer-bridge consumption of the grounded latch** — `occy_doer` polls
-  `GET /intent/last` (ego-frame) and does not yet read
-  `GET /destination/last`. Consuming it requires honouring the explicit
-  `frame`: a `map` pose is usable only by a consumer localized against that
-  `map_id`. Until then a grounded destination is resolved, latched and
-  auditable, but is not yet picked up by the ROS doer.
+From the repository root on Linux, run:
+
+```sh
+python3 -m pip install pytest requests 'cryptography>=40'
+cargo build --locked -p kirra-sidecars --bin mick_service --bin taj_service --bin planner_service
+cargo build --locked -p kirra-verifier --bin kirra_verifier_service
+cargo build --locked -p kirra-consumer-ffi
+KIRRA_SIM_BIN_DIR="$PWD/target/debug" python3 -m pytest -qs ros2_ws/src/kirra_safety/test/test_workbench_navigation.py
+```
+
+The test starts at the transcript “Mick, go to the workbench.” Mick resolves the
+name from a temporary registry. The doer polls `GET /motion/last`, which orders
+ordinary intents and destinations by acceptance across both doors. For a named
+place it projects the map point into the robot frame on each tick. Occy proposes
+a curved forward approach. The checker evaluates that proposal against the
+original lidar corridor. The interceptor forwards the signed release, and the
+simulated chassis integrates only writes accepted by the verifying motor
+consumer, including its watchdog stop.
+
+The fixture replaces ROS transport, localization, lidar and chassis dynamics.
+It uses loopback services, a temporary database and disposable attestation and
+signing keys. It covers a local forward approach. Final orientation, multi-room
+routing, a live microphone, and physical R2 measurements remain separate work.
+The existing hands-free wake listener and subsequent command capture are separate
+stages. A single utterance is tested here from the listening/transcript stage.
+
+### Localization contract
+
+Named navigation is off until the doer has an explicit configuration. A
+simulation can supply the following settings through the doer's ROS parameters:
+
+| Parameter | Value used in the simulation |
+|---|---|
+| `mick_url` | The test's local Mick HTTP service |
+| `destination_map_id` | `workbench-sim`, exactly matching the registry |
+| `destination_pose_topic` | Supply localized `nav_msgs/Odometry` on the chosen topic. The headless test delivers the same message fields directly. |
+| `destination_base_frame` | `base_link`, matching the message child frame |
+| `destination_pose_max_age_s` | 0.5 |
+| `destination_command_max_age_s` | 2.0, applied at admission |
+| `destination_lookahead_m` | 0.12 |
+| `goal_tolerance_m` | 0.25, measured as planar distance to the registry point |
+
+The odometry header must identify the registry's map and carry a fresh timestamp
+in the doer's ROS clock. Wheel odometry with an arbitrary starting origin cannot
+supply that map identity. Loss of localization cancels the trip and invalidates
+outstanding plans. Recovery requires a new command. A newer hold cancels the trip.
+Arrival means reaching the position tolerance and holding. The test also waits
+for the simulated chassis to come to rest.
+
+## Remaining destination work
+
 * **Live target relay for object destinations** — the voice path supplies no
   `targets`, so spoken object destinations resolve `DEST_STALE`. A
   perception-aware caller (the doer bridge) supplying `targets` +

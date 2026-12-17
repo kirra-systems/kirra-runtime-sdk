@@ -29,8 +29,8 @@
 //! ego-relative and aim the robot at the wrong place — so grounded
 //! destinations ride their own `GET /destination/last` channel carrying an
 //! explicit [`GroundedFrame`], and a consumer must understand the frame
-//! before it can use the pose. Wiring that consumption into the doer bridge
-//! is the remaining deferred step (see `docs/hardware/R2_DESTINATIONS.md`).
+//! before it can use the pose. The localized doer reads named places from
+//! the ordered `/motion/last` view (see `docs/hardware/R2_DESTINATIONS.md`).
 //!
 //! 🔴 **No perception is invented here.** Tracked-object destinations resolve
 //! against the targets the CALLER supplies (a perception-aware bridge). The

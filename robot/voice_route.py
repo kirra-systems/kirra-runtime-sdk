@@ -80,7 +80,7 @@ class RouteDecision:
 _WAKE_PREFIXES = (
     "hey parker", "hello parker", "hey rabbit", "hello rabbit",
     "okay parker", "ok parker", "okay rabbit", "ok rabbit",
-    "parker", "rabbit",
+    "hey mick", "hello mick", "mick", "parker", "rabbit",
 )
 
 # Leading courtesy that must not hide the imperative underneath.

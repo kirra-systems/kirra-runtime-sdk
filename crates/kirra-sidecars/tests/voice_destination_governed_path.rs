@@ -63,6 +63,7 @@ fn voice_says(kind: &str, query: &str) -> DestinationRequest {
 
 fn plan_request(destination: Option<serde_json::Value>) -> PlanRequest {
     PlanRequest {
+        approach_place: false,
         perception_frame_id: Some(PerceptionFrameIdReq {
             scan_sequence: 7,
             camera_sequence: Some(11),
