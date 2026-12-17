@@ -74,6 +74,7 @@ install -d -m 0750 -o kirra -g kirra "$WORLD" "$WORLD/done" "$WORLD/failed"
 install -d -m 2770 -o kirra -g kirra "$WORLD/inbox"
 install -d -m 0750 -o kirra -g kirra /etc/kirra "$CONFDIR"
 install -m 0644 "$UNITS/world-sighting-config.example.json" "$CONFDIR/sighting_config.example.json"
+install -m 0644 "$UNITS/world-camera-params.example.yaml" "$CONFDIR/camera_params.example.yaml"
 echo "  $WORLD (inbox/, done/, failed/) and $CONFDIR"
 
 echo "== 4. unit files + Mick drop-ins =="
@@ -119,3 +120,4 @@ else
   echo "  (place keys + map-frame coordinates + thresholds), then"
   echo "    sudo systemctl start kirra-world-sighting-writer.path"
 fi
+echo "  camera memory (detector + recorder): docs/hardware/KIRRA_WORLD_BRINGUP.md"
