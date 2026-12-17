@@ -1,4 +1,5 @@
 const listen = document.querySelector('#listen');
+const micState = document.querySelector('#mic-state');
 const status = document.querySelector('#status');
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
@@ -71,14 +72,15 @@ async function withMicrophone(signal, useMic) {
     audio.createMediaStreamSource(stream).connect(node);
     // The worklet emits microphone data to the page and silence to the output.
     node.connect(audio.destination);
+    listen.textContent = 'End session';
+    micState.textContent = 'Mic on';
     status.textContent = 'Listening. Say the full phrase.';
     // Keep this same device open across the trip so the user can interrupt it.
-    const nextClip = (clipSignal, initial) => new Promise((resolve, reject) => {
+    const nextClip = clipSignal => new Promise((resolve, reject) => {
       clipSignal.throwIfAborted();
       const pre = [], chunks = [];
-      let started=false, quiet=0, frames=0, timer;
+      let started=false, quiet=0, frames=0, oversized=false;
       const finish = (value, error) => {
-        clearTimeout(timer);
         node.port.onmessage = null;
         clipSignal.removeEventListener('abort', cancel);
         track.removeEventListener('ended', disconnected);
@@ -90,17 +92,20 @@ async function withMicrophone(signal, useMic) {
       if (track.readyState === 'ended') return disconnected();
       clipSignal.addEventListener('abort', cancel, {once:true});
       track.addEventListener('ended', disconnected, {once:true});
-      if (initial) timer = setTimeout(() => finish(null, Error('No complete phrase heard. Try again.')), 14000);
       node.port.onmessage = ({data}) => {
         let energy=0;
         for (const s of data) energy += s*s;
         const voiced = Math.sqrt(energy/data.length) >= .009;
         if (!started && !voiced) { pre.push(data); if(pre.length>4)pre.shift(); return; }
         if (!started) { started=true; chunks.push(...pre); frames=pre.length*1024; }
-        chunks.push(data); frames+=data.length;
+        frames+=data.length;
         quiet = voiced ? 0 : quiet+data.length;
-        if (frames > 8*16000) { finish(null, initial ? Error('Phrase was too long. Try one short command.') : null); return; }
+        if (frames > 8*16000) oversized=true;
+        if (!oversized) chunks.push(data);
         if (quiet >= .9*16000) {
+          // Discard a long utterance through its trailing silence. A suffix
+          // of that same utterance must never become a fresh command.
+          if (oversized) { finish(null); return; }
           const pcm = new DataView(new ArrayBuffer(frames*2));
           let i=0;
           for(const chunk of chunks) for(const s of chunk) pcm.setInt16(2*i++,Math.round(Math.max(-1,Math.min(1,s))*32767),true);
@@ -118,7 +123,7 @@ async function withMicrophone(signal, useMic) {
 
 async function listenForStop(trip, nextClip, signal) {
   while (!signal.aborted) {
-    const pcm = await nextClip(signal, false);
+    const pcm = await nextClip(signal);
     if (!pcm) continue;
     const res = await fetch('/stop', {method:'POST', signal, body:pcm, headers:{
       'Content-Type':'application/octet-stream', 'X-Kirra-Session':token, 'X-Kirra-Trip':trip}});
@@ -126,7 +131,7 @@ async function listenForStop(trip, nextClip, signal) {
     if (res.status === 409) return; // Trip finished during recognition.
     if (!res.ok) throw Error('Stop listener lost the simulator connection.');
     if ((await res.json()).matched) return;
-    listen.textContent='Stop not recognized. Say “Mick, stop” again.';
+    micState.textContent='Mic on. Stop not recognized. Say “Mick, stop” again.';
   }
 }
 
@@ -136,7 +141,7 @@ async function drive(pcm, signal, onAccepted) {
   if (!res.ok) throw Error(res.status===409?'Trip state changed. Reload to see the current position.':
     res.status===403?'Open the complete link printed by the simulator.':'Simulator unavailable. Try again.');
   const reader = res.body.getReader(), decoder = new TextDecoder();
-  let buffer='', finished=false;
+  let buffer='', outcome;
   for (;;) {
     const {value,done} = await reader.read();
     if(done) break;
@@ -145,7 +150,7 @@ async function drive(pcm, signal, onAccepted) {
     while((cut=buffer.indexOf('\n'))>=0) {
       const e=JSON.parse(buffer.slice(0,cut)); buffer=buffer.slice(cut+1);
       if(e.state==='recognizing') status.textContent='Recognizing speech…';
-      if(e.state==='unmatched') {status.textContent='Wake word and command didn’t match. R2 stayed parked.'; finished=true;}
+      if(e.state==='unmatched') {status.textContent='Wake word and command didn’t match. R2 stayed parked.'; outcome=e.state;}
       if(e.state==='accepted') {
         if (!e.held) trail=[];
         destination=e.destination;
@@ -159,14 +164,14 @@ async function drive(pcm, signal, onAccepted) {
         status.textContent=e.stopping?'Stopping. Holding position…':e.blocked?'Waiting for the barrier to clear…':'Approaching the '+destination+'…';
       }
       if(e.state==='stopped') {
-        startKey=e.key; finished=true;
-        status.textContent='Stopped. Turn on the microphone to give a new command.';
+        startKey=e.key; outcome=e.state;
       }
-      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the '+destination+'.'; finished=true;}
+      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the '+destination+'.'; outcome=e.state;}
       if(e.state==='failed') throw Error('Simulation stopped before arrival. Try again.');
     }
   }
-  if(!finished) throw Error('Lost the simulator connection before the trip finished.');
+  if(!outcome) throw Error('Lost the simulator connection before the trip finished.');
+  return outcome;
 }
 
 listen.onclick=async()=>{
@@ -175,37 +180,58 @@ listen.onclick=async()=>{
   listen.textContent='Cancel'; status.textContent='Opening microphone…';
   try {
     await withMicrophone(control.signal, async nextClip => {
-      const pcm=await nextClip(control.signal, true);
-      control.signal.throwIfAborted();
-      listen.disabled=true; listen.textContent='Listening for “Mick, stop”';
-      status.textContent='Recognizing speech…';
-      const stopListener = new AbortController();
-      let listenerError, listening;
-      try {
-        await drive(pcm, control.signal, trip => {
-          listening = listenForStop(trip, nextClip, stopListener.signal).catch(error => {
-            if (!stopListener.signal.aborted) { listenerError=error; control.abort(error); }
+      for (;;) {
+        const pcm=await nextClip(control.signal);
+        if (!pcm) continue;
+        const stopListener = new AbortController();
+        let listening, outcome, listenerError;
+        try {
+          outcome=await drive(pcm, control.signal, trip => {
+            micState.textContent='Mic on. Listening for “Mick, stop”';
+            listening=listenForStop(trip, nextClip, stopListener.signal).catch(error => {
+              if (!stopListener.signal.aborted) { listenerError=error; control.abort(error); }
+            });
           });
-        });
-      } finally {
-        stopListener.abort();
-        await listening;
-        if (listenerError) throw listenerError;
+        } finally {
+          stopListener.abort();
+          await listening;
+          if (listenerError) throw listenerError;
+        }
+        if (outcome==='arrived') return;
+        micState.textContent='Mic on';
+        // The trip response is closed and its stop listener has released the worklet.
+        // Only now capture a new utterance using the post-stop start key.
+        if (outcome==='stopped') status.textContent='Stopped. Listening for a new Mick command.';
       }
     });
   } catch(e) {
-    status.textContent=control.signal.aborted && control.signal.reason !== e?'Canceled.':e.name==='NotAllowedError'?
+    status.textContent=control.signal.aborted && control.signal.reason?.name==='AbortError'?'Canceled.':e.name==='NotAllowedError'?
       'Microphone permission was denied. Allow it in your browser and try again.':
       e.name==='NotFoundError'?'No microphone found. Connect one and try again.':e.message;
-  } finally {active=null;listen.disabled=false;listen.textContent='Turn on microphone';}
+  } finally {
+    micState.textContent='Mic off';
+    listen.disabled=true;
+    listen.textContent='Turn on microphone';
+    // Closing an in-flight stream retires its trip and rotates the start key.
+    if (control.signal.aborted) await loadParkedState(true);
+    else listen.disabled=false;
+    active=null;
+  }
 };
-async function loadParkedState() {
+async function loadParkedState(afterCancel=false) {
   listen.disabled=true;
   if (!token) { status.textContent='Open the complete link printed by the simulator.'; return; }
   try {
-    const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
-    if (!res.ok) throw Error();
-    const state=await res.json();
+    let state;
+    const deadline=performance.now()+10000;
+    do {
+      const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
+      if (!res.ok) throw Error();
+      state=await res.json();
+      if (!afterCancel || !state.busy) break;
+      if (performance.now()>deadline) throw Error();
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (true);
     const {key,pose,held}=state;
     places=state.places; destination=state.destination;
     startKey=key; render(...pose,0,false);

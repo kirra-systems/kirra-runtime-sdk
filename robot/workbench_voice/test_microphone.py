@@ -46,6 +46,15 @@ def demo(tmp_path_factory):
         yield url
 
 
+def file_mic_args(tmp_path, phrase):
+    wav = tmp_path/'microphone.wav'
+    subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
+                    f"flite=text='{phrase}':voice=slt",'-af','adelay=1200,apad=pad_dur=1.5',
+                    '-ar','48000','-ac','1',str(wav)], check=True)
+    return ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
+            f'--use-file-for-fake-audio-capture={wav}']
+
+
 @pytest.mark.parametrize(('phrase', 'expected'), [
     ('Mick, go to the workbench.', 'Arrived and stopped'),
     ('Go to the workbench.', 'R2 stayed parked'),
@@ -56,12 +65,7 @@ def demo(tmp_path_factory):
 ])
 def test_microphone_trip(demo, tmp_path, phrase, expected):
     from playwright.sync_api import sync_playwright
-    wav = tmp_path/'microphone.wav'
-    subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
-                    f"flite=text='{phrase}':voice=slt",'-af','adelay=1200,apad=pad_dur=1.5',
-                    '-ar','48000','-ac','1',str(wav)], check=True)
-    args = ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
-            f'--use-file-for-fake-audio-capture={wav}']
+    args = file_mic_args(tmp_path, phrase)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
         try:
@@ -79,12 +83,39 @@ def test_microphone_trip(demo, tmp_path, phrase, expected):
                 page.get_by_text('Waiting for the barrier to clear…').wait_for(timeout=40000)
                 page.get_by_text('Approaching the workbench…').wait_for()
             page.get_by_text(expected,exact=False).wait_for(timeout=70000)
-            assert page.evaluate('window.micTrack.readyState') == 'ended'
+            if not expected.startswith('Arrived'):
+                assert page.evaluate('window.micTrack.readyState') == 'live'
+                page.get_by_role('button', name='End session').click()
+            page.wait_for_function("window.micTrack.readyState === 'ended'")
             if expected.startswith('Arrived'):
                 assert float(page.locator('#distance').inner_text().split()[0]) <= .25
                 assert page.locator('#speed').inner_text() == '0.00 m/s'
             else:
                 assert page.locator('#distance').inner_text() == '3.00 m to workbench'
+        finally:
+            browser.close()
+
+
+def test_end_session_while_driving(tmp_path):
+    from playwright.sync_api import sync_playwright
+    args = file_mic_args(tmp_path, 'Mick, go to the workbench.')
+    with running_demo(tmp_path/'end.log') as (_, url), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
+        try:
+            page = browser.new_page(permissions=['microphone'])
+            page.goto(url)
+            mic = page.get_by_role('button', name='Turn on microphone')
+            mic.click()
+            page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
+            page.get_by_role('button', name='End session').click()
+            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
+            assert page.locator('#mic-state').inner_text() == 'Mic off'
+            distance = page.locator('#distance').inner_text()
+            assert .25 < float(distance.split()[0]) < 3.
+            page.reload()
+            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            assert page.locator('#distance').inner_text() == distance
         finally:
             browser.close()
 
@@ -124,7 +155,7 @@ def test_recognition_spelling_variants(demo):
     assert spoken_command('Mick, go to workbench2') is None
     assert spoken_command('Mick, go to the charger.') == 'mick go to the charger'
     for phrase in ('Mick, go to the charger 2', 'Nick, go to the charger',
-                   'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
+                   'go to the charger', 'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
         assert spoken_command(phrase) is None
     assert spoken_command('Mick, stop!') == 'mick stop'
     for phrase in ('stop', 'Nick, stop', 'Mick, do not stop', 'Mick, stop then go'):
@@ -193,6 +224,8 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                 const source = ctx.createBufferSource();
                 source.buffer=clip; source.connect(dest); source.start(ctx.currentTime+.3);
               };
+              window.micTrack = dest.stream.getAudioTracks()[0];
+              window.micOpens = (window.micOpens || 0) + 1;
               return dest.stream;
             };""")
             stops = []
@@ -217,7 +250,7 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                 # and braking can finish around the middle of the 3 m route.
                 page.wait_for_function("parseFloat(document.querySelector('#distance').textContent) <= 2.23")
             page.evaluate('encoded => window.say(encoded)', stop)
-            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            page.get_by_text('Stopped. Listening for a new Mick command.').wait_for()
             assert stops and stops[-1].json()['matched']
             events = [json.loads(line) for line in trips[0].body().splitlines()]
             poses = [e for e in events if e['state'] == 'pose']
@@ -254,13 +287,28 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                     urlopen(replay)
                 assert refused.value.code == 409
             assert_replay_refused(clips[0], '')
-            if when != 'halfway':
+            if when == 'halfway':
+                page.evaluate('encoded => window.say(encoded)', speech('Go to the charger.', 'slt'))
+                page.get_by_text('R2 stayed parked', exact=False).wait_for()
+                rejected = [json.loads(line)['state'] for line in trips[-1].body().splitlines()]
+                assert rejected == ['recognizing', 'unmatched']
+                assert state() == held
+                # Leave the very same mic open in silence. No motion, auto-resume
+                # or new capture request may occur without another utterance.
+                page.wait_for_timeout(10000)
+                assert len(trips) == 2
+                assert page.evaluate("window.micOpens === 1 && window.micTrack.readyState === 'live'")
+            else:
+                if when == 'blocked':
+                    page.get_by_role('button', name='End session').click()
+                    page.wait_for_function("window.micTrack.readyState === 'ended'")
                 page.reload()
-            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+                page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+                mic.click()
+                page.get_by_text('Listening. Say the full phrase.').wait_for()
             assert state() == held
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
             assert float(page.locator('#distance').inner_text().split()[0]) == distance
-            mic.click()
-            page.get_by_text('Listening. Say the full phrase.').wait_for()
             page.evaluate('encoded => window.say(encoded)', resume)
             page.get_by_text(f'Approaching the {destination}…').wait_for()
             assert page.locator('#distance').inner_text().endswith(' m to '+destination)
@@ -279,11 +327,14 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                       f'charger arrival: {resumed[-1]["distance"]:.3f} m from goal')
 
             assert page.locator('#speed').inner_text() == '0.00 m/s'
+            page.wait_for_function("window.micTrack.readyState === 'ended'")
+            if when == 'halfway':
+                assert page.evaluate('window.micOpens') == 1
             arrived = state()
             assert resumed[-1]['key'] == arrived['key']
             assert arrived['key'] not in ('', held['key']) and not arrived['held']
             assert_replay_refused(clips[0], '')
-            assert_replay_refused(clips[1], held['key'])
+            assert_replay_refused(clips[-1], held['key'])
             assert state() == arrived
             # The open tab can send the next utterance with its new key.
             mic.click()
