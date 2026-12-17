@@ -46,7 +46,7 @@ def test_microphone_trip(demo, tmp_path, phrase, expected):
     from playwright.sync_api import sync_playwright
     wav = tmp_path/'microphone.wav'
     subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
-                    f"flite=text='{phrase}':voice=slt",'-af','adelay=500,apad=pad_dur=1.5',
+                    f"flite=text='{phrase}':voice=slt",'-af','adelay=1200,apad=pad_dur=1.5',
                     '-ar','48000','-ac','1',str(wav)], check=True)
     args = ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
             f'--use-file-for-fake-audio-capture={wav}']

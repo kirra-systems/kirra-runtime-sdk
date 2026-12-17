@@ -39,6 +39,9 @@ async function record(signal) {
     await audio.resume();
     if (audio.sampleRate !== 16000) throw Error('This browser could not open a 16 kHz audio stream.');
     signal.throwIfAborted();
+    await audio.audioWorklet.addModule('/capture.js');
+    signal.throwIfAborted();
+    node = new AudioWorkletNode(audio,'kirra-capture');
     stream = await new Promise((resolve, reject) => {
       const cancel = () => reject(Error('Canceled.'));
       signal.addEventListener('abort', cancel, {once:true});
@@ -50,9 +53,6 @@ async function record(signal) {
         .finally(() => signal.removeEventListener('abort', cancel));
     });
     signal.throwIfAborted();
-    await audio.audioWorklet.addModule('/capture.js');
-    signal.throwIfAborted();
-    node = new AudioWorkletNode(audio,'kirra-capture');
     audio.createMediaStreamSource(stream).connect(node);
     // The worklet emits microphone data to the page and silence to the output.
     node.connect(audio.destination);
