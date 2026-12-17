@@ -105,14 +105,16 @@ def simulated_verifier(stack, tmp_path):
     return url, admin, consumer
 
 
-def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False):
+def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
+             stop_requested=None, on_stopped=None, barrier_ticks=12):
     registry = dict(version=1, map_id=MAP, places=[dict(id='bench', name='Workbench',
                     aliases=['the workbench'], x_m=POINT[0], y_m=POINT[1], heading_rad=0.)])
     path = tmp_path / 'places.json'
     path.write_text(json.dumps(registry))
     with contextlib.ExitStack() as stack:
         mick = stack.enter_context(sidecar('mick_service', 'KIRRA_MICK_ADDR',
-                                           {'KIRRA_DEST_PLACES_PATH': str(path)}))
+                                           {'KIRRA_DEST_PLACES_PATH': str(path),
+                                            'KIRRA_SIM_LITERAL_STOP': '1'}))
         taj = stack.enter_context(sidecar('taj_service', 'KIRRA_TAJ_ADDR', {}))
         planner = stack.enter_context(sidecar('planner_service', 'KIRRA_PLANNER_ADDR', {}))
         import requests
@@ -165,8 +167,20 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False):
         x, y, yaw = start
         speed = 0.
         proposals = 0
+        at_target = math.dist(start[:2], POINT) <= n._goal_tol
+        destination_identity = (latch['at_ms'], 'destination', latch['seq'])
+        holding = False
+        rest_pose = None
+        clear_rest_ticks = 0
         for tick in range(320):
             time.sleep(.10)
+            if not holding and stop_requested is not None and stop_requested.is_set():
+                with patch.dict(os.environ, {'KIRRA_MICK_INTENT_URL': mick}):
+                    handle_turn('mick stop', 3, None)
+                latest = requests.get(mick+'/motion/last', timeout=1).json()
+                if latest.get('intent') != {'intent': 'hold'}:
+                    raise RuntimeError('Mick did not admit the hold')
+                holding = True
             now = 10**9 + tick * 100_000_000
             n.get_clock = lambda: NS(now=lambda: NS(nanoseconds=now))
             n._on_localization(localization(x, y, yaw, speed, now))
@@ -181,7 +195,7 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False):
                          ((8.-x, dx), (-6.-x, dx), (9.-y, dy), (-6.-y, dy))
                          if abs(d) > 1e-8 and distance/d > 0]
                 ranges.append(min(walls) + .001 * math.sin(tick + i))
-            if tick < 12:
+            if tick < barrier_ticks:
                 # A temporary barrier fills the forward lidar at 22 cm.
                 ranges = [.22 + .001 * math.sin(tick + i) for i in range(121)]
             scan = LaserScan(stamp_ms=now//10**6, ranges=ranges)
@@ -213,13 +227,29 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False):
                     yaw += stopped.angular * .1
             x += speed * math.cos(yaw) * .1
             y += speed * math.sin(yaw) * .1
-            observe(x, y, yaw, speed, tick < 12)
-            if tick < 12:
+            if holding:
+                if proposal is not None or n._place is not None:
+                    raise RuntimeError('stopped mission retained a motion proposal or goal')
+                if rest_pose is not None and (speed != 0. or (x, y, yaw) != rest_pose):
+                    raise RuntimeError('chassis moved after coming to rest')
+                if speed == 0.:
+                    rest_pose = (x, y, yaw)
+                    if tick >= barrier_ticks:
+                        clear_rest_ticks += 1
+            observe(x, y, yaw, speed, tick < barrier_ticks)
+            if tick < barrier_ticks:
                 assert (x, y) == start[:2] and speed == 0.
-            if n._place is None and proposals > 0 and speed == 0.:
+            if holding and clear_rest_ticks >= 6:
+                if on_stopped is not None:
+                    on_stopped(rest_pose)
+                return x, y, math.hypot(x - POINT[0], y - POINT[1]), proposals
+            destination_used = n._last_motion == destination_identity
+            if (not holding and n._place is None and speed == 0. and destination_used
+                    and (proposals or at_target)):
                 break
         error = math.hypot(x - POINT[0], y - POINT[1])
-        if not (proposals and error <= n._goal_tol and speed == 0.
+        if holding or not (destination_used and (proposals or at_target)
+                and error <= n._goal_tol and speed == 0.
                 and n._place is None and n._pub.published[-1] == ''):
             raise RuntimeError(f'trip did not finish at rest within tolerance ({error:.3f} m)')
         n._tick()

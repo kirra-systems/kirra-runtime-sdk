@@ -1,4 +1,4 @@
-"""Local microphone-to-R2 simulator. One bounded audio clip, one isolated trip."""
+"""Local microphone-to-R2 simulator with interruptible, isolated workbench trips."""
 import argparse
 import contextlib
 import json
@@ -10,7 +10,7 @@ import signal
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -30,7 +30,7 @@ ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascri
           '/capture.js': ('capture.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
 
 
-def workbench_command(text):
+def spoken_command(text):
     # ASR can spell the same spoken destination as either one word or two.
     # Normalize only that trailing compound, keeping every other token intact.
     if any(mark in text for mark in '()[]'):
@@ -44,20 +44,28 @@ def workbench_command(text):
     # in this utterance. A suffix, negation or extra instruction cannot drive.
     if not tokens or wake_hit(tokens[:1], [['mick']]) is None:
         return None
+    if tokens[1:] == ['stop']:
+        return 'mick stop'
     if tokens[1:] not in (['go', 'to', 'the', 'workbench'], ['go', 'to', 'workbench']):
         return None
     return ' '.join(tokens)
 
 
-def recognize(pcm, model):
+def recognize(pcm, model, *, interrupt=False):
     # The AudioWorklet supplies signed little-endian mono PCM at exactly 16 kHz.
     if len(pcm) < RATE // 2 or len(pcm) > MAX_BYTES or len(pcm) % 2:
         return None
     audio = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.
     if np.max(np.abs(audio)) < .01:
         return None
+    if interrupt:
+        # Align short stop clips consistently despite the audio worklet's
+        # arbitrary block boundaries. Keep the entire interval between the
+        # first and last audible samples, including pauses between words.
+        audible = np.flatnonzero(np.abs(audio) > .002)
+        audio = np.pad(audio[audible[0]:audible[-1]+1], (RATE//4, 9*RATE//10))
     segments = model.transcribe(audio)
-    return workbench_command(' '.join(s.text for s in segments))
+    return spoken_command(' '.join(s.text for s in segments))
 
 
 class MicrophoneDemo(BaseHTTPRequestHandler):
@@ -67,6 +75,11 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         pass  # microphone requests and utterances stay out of access logs
 
     def do_GET(self):
+        if self.path == '/state':
+            if not self.authorized():
+                return self.send_error(403)
+            key, pose, _ = self.server.parked
+            return self.json_reply(dict(key=key, pose=pose))
         asset = ASSETS.get(urlsplit(self.path).path)
         if not asset:
             return self.send_error(404)
@@ -79,10 +92,22 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def authorized(self):
+        return secrets.compare_digest(self.headers.get('X-Kirra-Session', ''), self.server.token)
+
+    def json_reply(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
-        if self.path != '/listen':
+        if self.path not in ('/listen', '/stop'):
             return self.send_error(404)
-        if not secrets.compare_digest(self.headers.get('X-Kirra-Session', ''), self.server.token):
+        if not self.authorized():
             return self.send_error(403)
         if self.headers.get('Content-Type') != 'application/octet-stream':
             return self.send_error(415)
@@ -92,9 +117,15 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             return self.send_error(411)
         if not 0 < size <= MAX_BYTES or size % 2:
             return self.send_error(400)
+        if self.path == '/stop':
+            return self.stop_trip(size)
         if not self.server.busy.acquire(blocking=False):
             return self.send_error(409)
+        interrupted = False
         try:
+            key, pose, barrier_ticks = self.server.parked
+            if self.headers.get('X-Kirra-Start', '') != key:
+                return self.send_error(409)
             pcm = self.rfile.read(size)
             if len(pcm) != size:
                 return self.send_error(400)
@@ -103,27 +134,77 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store, no-transform')
             self.send_header('X-Accel-Buffering', 'no')
             self.end_headers()
-            # Acknowledging the clip gives immediate feedback during inference.
             self.event('recognizing')
-            command = recognize(pcm, self.server.model)
+            with self.server.decoder:
+                command = recognize(pcm, self.server.model)
             del pcm
-            if command is None:
+            if command is None or command == 'mick stop':
                 self.event('unmatched')
                 return
-            self.event('accepted')
+            trip_key, stop = secrets.token_urlsafe(18), Event()
+            interrupted = True
+            last_pose = pose
+            barrier_present = bool(barrier_ticks)
+            self.server.active_trip = (trip_key, stop)
+            self.event('accepted', trip=trip_key, pose=pose)
+            held = False
+
             def observe(x, y, yaw, speed, blocked):
-                self.event('pose', x=x, y=y, yaw=yaw, speed=speed, blocked=blocked)
+                nonlocal last_pose, barrier_present
+                last_pose, barrier_present = (x, y, yaw), blocked
+                self.event('pose', x=x, y=y, yaw=yaw, speed=speed, blocked=blocked,
+                           stopping=stop.is_set())
+
+            def stopped(final_pose):
+                nonlocal held, interrupted
+                held, interrupted = True, False
+                # Only a new capture bearing this post-stop key may start again.
+                resume_key = secrets.token_urlsafe(18)
+                self.server.parked = (resume_key, final_pose, 0)
+                self.event('stopped', key=resume_key, pose=final_pose)
+
             with TemporaryDirectory(prefix='kirra-voice-sim-') as tmp:
-                _, _, error, _ = run_trip(Path(tmp), command, START, observe)
-            self.event('arrived', distance=error)
+                _, _, error, _ = run_trip(Path(tmp), command, pose, observe, stop_requested=stop,
+                                          on_stopped=stopped, barrier_ticks=barrier_ticks)
+            if not held:
+                interrupted = False
+                self.server.parked = ('', START, 50)
+                self.event('arrived', distance=error)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
-            pass  # leaving the page unwinds the fixture and tears down all sidecars
+            pass
         except Exception as exc:
             logging.error('Simulator stopped (%s)', type(exc).__name__)
             with contextlib.suppress(OSError):
                 self.event('failed')
         finally:
+            if interrupted:
+                # The isolated chassis is gone. Invalidate the old start clip
+                # and preserve its last sampled position for an explicit retry.
+                self.server.parked = (secrets.token_urlsafe(18), last_pose,
+                                      barrier_ticks if barrier_present else 0)
+            self.server.active_trip = None
             self.server.busy.release()
+
+    def stop_trip(self, size):
+        trip = self.server.active_trip
+        if trip is None or self.headers.get('X-Kirra-Trip') != trip[0]:
+            return self.send_error(409)
+        pcm = self.rfile.read(size)
+        if len(pcm) != size:
+            return self.send_error(400)
+        if not self.server.decoder.acquire(blocking=False):
+            return self.send_error(429)
+        try:
+            if self.server.active_trip is not trip:
+                return self.send_error(409)
+            matched = recognize(pcm, self.server.model, interrupt=True) == 'mick stop'
+        finally:
+            self.server.decoder.release()
+        if self.server.active_trip is not trip:
+            return self.send_error(409)
+        if matched:
+            trip[1].set()
+        self.json_reply(dict(matched=matched))
 
     def event(self, state, **data):
         if self.server.stopping:
@@ -161,6 +242,9 @@ def main():
         http.token = secrets.token_urlsafe(24)
         http.model = model
         http.busy = Lock()
+        http.decoder = Lock()
+        http.parked = ('', START, 50)
+        http.active_trip = None
         port = http.server_port
         print(f'Open http://localhost:{port}/#{http.token}', flush=True)
         if os.environ.get('CODESPACES') == 'true':
