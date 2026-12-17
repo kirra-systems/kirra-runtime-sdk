@@ -69,8 +69,9 @@ echo "  installed $OPT/world_sighting_drain.sh"
 echo "== 3. store + config directories =="
 install -d -m 0750 -o kirra -g kirra /var/lib/kirra
 install -d -m 0750 -o kirra -g kirra "$WORLD" "$WORLD/done" "$WORLD/failed"
-# The inbox is group-writable so a producer in the kirra group can drop files.
-install -d -m 0770 -o kirra -g kirra "$WORLD/inbox"
+# The inbox is group-writable so a producer in the kirra group can drop files;
+# setgid so every file dropped there belongs to the kirra group the writer reads as.
+install -d -m 2770 -o kirra -g kirra "$WORLD/inbox"
 install -d -m 0750 -o kirra -g kirra /etc/kirra "$CONFDIR"
 install -m 0644 "$UNITS/world-sighting-config.example.json" "$CONFDIR/sighting_config.example.json"
 echo "  $WORLD (inbox/, done/, failed/) and $CONFDIR"
