@@ -4,8 +4,9 @@
 //! and the write door (`RecordSighting`). This is the process that feeds them:
 //! it reads detection+pose records, one JSON object per line, lets the domain
 //! judge each one, and records the admitted ones. A replay source first, so the
-//! whole path can be exercised and measured before a live detector exists on
-//! the R2 (nothing there produces labelled detections today).
+//! whole path can be exercised and measured. The live producer on the R2 is
+//! `world_sightings` (`ros2_ws/src/kirra_safety`), which records
+//! `camera_detect`'s colour-labelled targets into the inbox.
 //!
 //! # What it decides: nothing
 //!

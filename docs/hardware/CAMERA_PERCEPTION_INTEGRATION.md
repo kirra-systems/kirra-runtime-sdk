@@ -202,6 +202,47 @@ Object-goal flow, all fail-closed:
   target reappears, the robot nudges. Arrival is a *positive* claim — not-seen
   falls through to the planner's refusal rather than reporting "we are there".
 
+## Remembering what the camera saw (Kirra World)
+
+`world_sightings` (`ros2_ws/src/kirra_safety/kirra_safety/world_sightings.py`,
+pure core `world_sightings_core.py`) records the detector's `targets` into the
+Kirra World sighting inbox, so "where is the red …?" can be answered later from
+memory (`KIRRA-WM-SIGHTING-001`). It reads perception and writes files only. It
+has no publisher, and memory is never an input to motion.
+
+```bash
+ros2 run kirra_safety world_sightings --ros-args \
+  -p map_id:=r2-lab-v1 -p pose_topic:=/localization/odometry \
+  -p inbox_dir:=/var/lib/kirra/world/inbox
+```
+
+* **Pose.** It uses the same contract as `occy_doer`'s destination pose: a
+  `nav_msgs/Odometry` whose header names `map_id` and whose child frame is
+  `base_frame` (`base_link`). Wheel odometry in `odom` is refused. `map_id` and
+  `pose_frame` (default `map`) must equal the `map` and `frame` in
+  `/etc/kirra/world/sighting_config.json`.
+* **Pairing, not judging.** Each detection frame is paired with the localized
+  pose closest in time (within `max_pose_skew_ms`, default 100, the writer's
+  example value). No pose that close means nothing is recorded. The map, skew,
+  score floor and place snap are all judged again by the writer.
+* **Refused, never guessed.** It refuses unusable or unstamped frames,
+  malformed targets, and poses outside the map. Drops are counted by reason and
+  logged every minute.
+* **Throttled.** It records at most one sighting per label per
+  `min_interval_ms` (default 1000) of seen time.
+* **Atomic.** Records are batched into `camera-<pid>-<ms>-<n>.jsonl.part` and
+  renamed to `.jsonl` when `batch_max_lines` (200) or `batch_max_age_s` (10) is
+  reached, or on shutdown. Names are unique, because the writer's replay
+  identity includes the path.
+* **Permissions.** The node's user must be in the `kirra` group. The inbox is
+  `0770 kirra:kirra` (`deploy/systemd/install_world.sh`).
+
+🔴 **Labels are colour terms.** The classical tier records `"red"`, not
+`"red cup"` (see the honest-scope note above). So until the ML tier verifies
+nouns, memory answers "where is the red?" but not "where is the red cup?".
+Reducing a spoken name to its colour term at question time is a separate
+decision about what Mick may say. It is not made here.
+
 ## What is NOT wired yet
 
 - Camera frames into rabbit/mick for conversation (Channel A). Still a doer-side
