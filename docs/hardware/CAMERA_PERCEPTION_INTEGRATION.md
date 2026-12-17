@@ -302,8 +302,10 @@ needs.
 - Camera frames into rabbit/mick for conversation (Channel A). Still a doer-side
   UX addition with no safety surface, but it now requires pulling a multimodal
   model alongside the text-only doer default — see the VLM tier above.
-- A launch file wiring `camera_detect` into the R2 stack (run it standalone for
-  bring-up; the vendor camera node comes up separately either way).
+- `camera_detect` in the DRIVING stack (`kirra_with_robot.launch.py`). For
+  memory, `kirra_world.launch.py` starts a detector plus the recorder
+  (`KIRRA_WORLD_BRINGUP.md`). The vendor camera node comes up separately
+  either way.
 
 ## The object-goal call site (`POST /plan`, planner_service)
 

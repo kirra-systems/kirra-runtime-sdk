@@ -1,0 +1,37 @@
+# /etc/kirra/world/camera_params.yaml — parameters for
+#   ros2 launch kirra_safety kirra_world.launch.py
+# (object_detect / camera_detect + world_sightings). Installed as
+# camera_params.example.yaml by deploy/systemd/install_world.sh; copy it to
+# camera_params.yaml and fill it in. Check it with:
+#   robot/kirra_doctor.py --module world
+# Runbook: docs/hardware/KIRRA_WORLD_BRINGUP.md
+#
+# detections_topic is NOT set here: the launch file wires each node's topic.
+/**:
+  ros__parameters:
+    # --- the ML detector (object_detect) -------------------------------------
+    # RF-DETR Nano exported to ONNX on a workstation, and its sha256sum.
+    model_path: /opt/kirra/models/rf-detr-nano.onnx
+    model_sha256: "replace-with-sha256sum-of-the-model"
+    providers: ['CUDAExecutionProvider']
+    min_score: 0.5
+
+    # --- where the camera is on the robot (both detectors) -------------------
+    # Ego frame: +X forward, +Y left, +Z up; pitch is the DOWNWARD tilt.
+    # Measure them; validate with one object at a known offset.
+    mount_x_m: 0.10
+    mount_y_m: 0.0
+    mount_z_m: 0.20
+    mount_pitch_deg: 15.0
+    max_range_m: 6.0
+
+    # --- the recorder (world_sightings) --------------------------------------
+    # Must equal "map" and "frame" in /etc/kirra/world/sighting_config.json.
+    map_id: r2-lab-v1
+    pose_frame: map
+    # A localized nav_msgs/Odometry: header.frame_id == map_id,
+    # child_frame_id == base_link (the same topic occy_doer's destinations use).
+    pose_topic: /localization/odometry
+    inbox_dir: /var/lib/kirra/world/inbox
+    max_pose_skew_ms: 100
+    min_interval_ms: 1000
