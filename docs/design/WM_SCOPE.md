@@ -6247,7 +6247,31 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
        seen`, ≤4-word names, code-question words excluded) answers from
        Kirra World with zero model calls — where a thing is is robot state
        the model was never given.
-5. [ ] R2 install units for the writer, explain and retention services.
+5. [x] R2 install units for the writer, explain and retention services.
+       `deploy/systemd/kirra-world-{explain,retention,sighting-writer}.service`
+       + `kirra-world-sighting-writer.path`, installed by the OPT-IN
+       `deploy/systemd/install_world.sh` (never by `install.sh`) and removed
+       by `uninstall.sh`. All run as `kirra` under the sidecar hardening, load
+       no secrets file, and share ONE store (`/var/lib/kirra/world/world.sqlite`);
+       retention and the writer have no network; explain binds
+       `127.0.0.1:8120`. The writer drains `inbox/*.jsonl` (producers rename
+       from `.part`) to `done/<stamp>/` or `failed/<stamp>/` under its own
+       name — moved, never retried in place, so a bad file cannot spin the
+       trigger; replay identity includes the inbox path, so moving a fixed
+       file back to `inbox/<name>` skips its committed lines. Archives age
+       out (7 days done, 30 failed); the per-batch oneshot has no start-rate
+       limit. The `.path` watch waits for
+       `/etc/kirra/world/sighting_config.json`, which the installer never
+       writes: the place set is this robot's calibration, with no default. A
+       drop-in sets `KIRRA_WORLD_EXPLAIN_URL` on `kirra-mick` and
+       `kirra-mick-chat` only (Fence B: no safety unit). The fence now scans
+       `.path` units and treats `Unit=` as a dependency. Three processes on one
+       file: `WorldStore::open` sets an explicit bounded lock wait
+       (`BUSY_TIMEOUT`, 5 s) rather than riding the driver default.
+       Tests: `deploy/systemd/world_units_test.py` (static agreement + the
+       drain run against a stub and the real writer),
+       `kirra-world-store/tests/shared_file_writers.rs`,
+       `kirra-world-sighting-writer/tests/deploy_example_config.rs`, fence t43.
 
 **Finding (slice 2): ruling 1 cannot be stored as written.** Schema v2 makes
 `claim_status` derived from a stored adjudication (`confirmed` exactly when
