@@ -56,6 +56,10 @@
       "class": "operational",
       "why": "A write, classified with append and append_adjudication for the same reason: it is not a query and answers no domain question. One row per call, so there is nothing to bound -- the size of the write does not vary with the size of the store."
     },
+    "event_recorded": {
+      "class": "operational",
+      "why": "The sighting writer's idempotence point-read (KIRRA-WM-SIGHTING-001 slice 3). One lookup on the UNIQUE event_id index, returning at most one row; a producer asking 'have I already written this', not a consumer asking what is true."
+    },
     "append_sighting": {
       "class": "operational",
       "why": "A write (KIRRA-WM-SIGHTING-001 slice 2), classified with append and append_same_as_candidate: it answers no domain question and writes exactly one row with no citations, so its cost does not vary with the size of the store."

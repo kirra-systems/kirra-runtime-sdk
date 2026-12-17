@@ -410,6 +410,13 @@ pub enum StoreError {
         /// The subject whose current claim it defines.
         subject: String,
     },
+    /// A compaction window overlapped an existing citation. A second citation
+    /// over the same generations would leave the first unreachable and break
+    /// `verify_chain`; the caller must compact either side of it instead.
+    CitationInRange {
+        /// The overlapped citation's first generation.
+        lo_generation: i64,
+    },
     /// Generations are missing with no citation explaining them. This is what
     /// stops a span being deleted quietly.
     UncitedGap {
@@ -569,6 +576,11 @@ impl std::fmt::Display for StoreError {
                 "generation {generation} defines the current claim for `{subject}`; \
                  compacting it would make a projection rebuild diverge from the \
                  incremental fold"
+            ),
+            Self::CitationInRange { lo_generation } => write!(
+                f,
+                "the window overlaps the compaction citation starting at generation \
+                 {lo_generation}; compact either side of it, never across it"
             ),
             Self::UncitedGap { generation } => write!(
                 f,
@@ -2413,6 +2425,29 @@ impl WorldStore {
             // sighting from every read.
             trust: None,
         })
+    }
+
+    /// Whether an event with this id is already in the log.
+    ///
+    /// The sighting writer's idempotence point-read (`KIRRA-WM-SIGHTING-001`
+    /// slice 3): it derives each row's `event_id` from the input line, so a
+    /// replayed source finds its rows already recorded and skips them instead
+    /// of failing on the `UNIQUE` constraint. A compacted event reads as absent
+    /// — its id is gone with its row, and the citation keeps only a digest.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Sqlite`] if the log cannot be read.
+    pub fn event_recorded(&self, event_id: &EventId) -> Result<bool, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM world_events WHERE event_id = ?1",
+                params![event_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// The event half of [`Self::append_adjudication`], split out so the
@@ -5317,6 +5352,23 @@ impl WorldStore {
             }
         }
 
+        // --- refusal 3: an existing citation ------------------------------
+        if self.has_table("compaction_citations")? {
+            let overlapped: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT lo_generation FROM compaction_citations
+                     WHERE lo_generation <= ?2 AND hi_generation >= ?1
+                     ORDER BY lo_generation ASC LIMIT 1",
+                    params![lo, hi],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(lo_generation) = overlapped {
+                return Err(StoreError::CitationInRange { lo_generation });
+            }
+        }
+
         // --- the span itself ----------------------------------------------
         let (event_count, range_digest, chain_after) = self.summarize_range(lo, hi)?;
         if event_count == 0 {
@@ -5324,33 +5376,52 @@ impl WorldStore {
         }
 
         // `chain_before` is the digest the verifier will have computed when it
-        // arrives at the hole: the last surviving row below `lo`, or GENESIS.
-        // Taking the row below `lo` rather than `lo - 1` is deliberate — an
-        // earlier compaction may already have removed `lo - 1`.
-        let surviving_below: Option<String> = self
+        // arrives at the hole: whatever stands immediately below `lo` — the
+        // last surviving row, or the `chain_after` of a citation, whichever is
+        // LATER in the log. Taking the row below `lo` rather than `lo - 1` is
+        // deliberate (an earlier compaction may already have removed `lo - 1`),
+        // but a surviving row is not enough on its own: when spans are
+        // compacted around a projection head, the head survives with an
+        // earlier citation between it and `lo`, and the chain at `lo` stands
+        // at that citation's `chain_after`, not at the head's digest. Found by
+        // the slice-3 retention-bound test (`KIRRA-WM-SIGHTING-001`).
+        let surviving_below: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT chain_digest FROM world_events
+                "SELECT generation, chain_digest FROM world_events
                  WHERE generation < ?1 ORDER BY generation DESC LIMIT 1",
                 params![lo],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let chain_before: String = match surviving_below {
-            Some(d) => d,
-            None => {
-                // Nothing survives below the hole. If an earlier compaction
-                // already covers that region, its `chain_after` is where the
-                // chain stands; otherwise we are at the head of the log.
-                //
-                // Note the `?`: a failure to read the citations must surface,
-                // not silently fall through to GENESIS and mint a citation
-                // that claims the chain starts here.
-                self.load_citations()?
-                    .values()
-                    .rfind(|c| c.hi_generation < lo)
-                    .map_or_else(|| GENESIS.to_string(), |c| c.chain_after.clone())
+        // Note the `?`: a failure to read the citations must surface, not
+        // silently fall through to GENESIS and mint a citation that claims the
+        // chain starts here.
+        // The nearest one only: an ordered point lookup, not the whole
+        // compaction history.
+        let citation_below: Option<(i64, String)> = if self.has_table("compaction_citations")? {
+            self.conn
+                .query_row(
+                    "SELECT hi_generation, chain_after FROM compaction_citations
+                     WHERE hi_generation < ?1 ORDER BY hi_generation DESC LIMIT 1",
+                    params![lo],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let chain_before: String = match (surviving_below, citation_below) {
+            (Some((row, d)), Some((cited, after))) => {
+                if cited > row {
+                    after
+                } else {
+                    d
+                }
             }
+            (Some((_, d)), None) => d,
+            (None, Some((_, after))) => after,
+            (None, None) => GENESIS.to_string(),
         };
 
         // Built BEFORE the delete, and committed in the same transaction as
