@@ -8,9 +8,10 @@ let active;
 let startKey = '';
 let trail = [];
 let places, destination;
-const scale = 155;
-const mapX = x => 100 + x * scale;
-const mapY = y => 223 - (y - 4) * scale;
+let wideView = false;
+const scale = () => wideView ? 76 : 155;
+const mapX = x => (wideView ? 255 : 100) + x * scale();
+const mapY = y => (wideView ? 308 : 223) - (y - 4) * scale();
 
 function render(x, y, yaw, speed, blocked) {
   const px = mapX(x), py = mapY(y);
@@ -25,10 +26,10 @@ function render(x, y, yaw, speed, blocked) {
     ctx.strokeStyle = selected ? '#80efb8' : '#8ba79c';
     ctx.fillStyle = selected ? '#325948' : '#233b34';
     ctx.lineWidth = selected ? 3 : 1;
-    ctx.beginPath(); ctx.arc(gx, gy, .25 * scale, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(gx, gy, .25 * scale(), 0, Math.PI*2); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#dce9e1'; ctx.beginPath(); ctx.arc(gx, gy, 4, 0, Math.PI*2); ctx.fill();
     ctx.textAlign = 'center';
-    ctx.fillText(place.name, gx, gy - .25 * scale - 12);
+    ctx.fillText(place.name, gx, gy - .25 * scale() - 12);
   }
   ctx.textAlign = 'start';
   if (blocked) { ctx.fillStyle = '#e6aa63'; ctx.fillRect(mapX(.22), mapY(4)-26, 8, 54); }
@@ -168,7 +169,7 @@ async function listenForStop(trip, nextClip, signal) {
   }
 }
 
-async function drive(pcm, signal, onAccepted, playReply) {
+async function drive(pcm, signal, onAccepted, onParked, playReply) {
   const res = await fetch('/listen',{method:'POST',headers:{'Content-Type':'application/octet-stream',
     'X-Kirra-Session':token,'X-Kirra-Start':startKey},body:pcm,signal});
   if (!res.ok) throw Error(res.status===409?'Trip state changed. Reload to see the current position.':
@@ -199,7 +200,13 @@ async function drive(pcm, signal, onAccepted, playReply) {
         outcome=e.state;
       }
       if(e.state==='accepted') {
-        if (!e.held) trail=[];
+        if (e.inspecting || !e.held) {
+          trail=[]; wideView=Boolean(e.inspecting);
+        }
+        if (e.inspecting) {
+          document.querySelector('#answer').textContent='';
+          document.querySelector('#camera').textContent='Returning to check the '+e.inspecting+'.';
+        }
         destination=e.destination;
         trail.push([mapX(e.pose[0]), mapY(e.pose[1])]);
         render(...e.pose,0,false); onAccepted(e.trip);
@@ -210,6 +217,9 @@ async function drive(pcm, signal, onAccepted, playReply) {
         render(e.x,e.y,e.yaw,e.speed,e.blocked);
         status.textContent=e.stopping?'Stopping. Holding position…':e.blocked?'Waiting for the barrier to clear…':'Approaching the '+destination+'…';
       }
+      if(e.state==='arrived' || e.state==='stopped') onParked();
+      if(e.state==='inspection') document.querySelector('#camera').textContent=
+        e.visible ? 'Camera confirms the '+e.label+'.' : 'The '+e.label+' is out of view here.';
       if(e.state==='stopped') {
         startKey=e.key; outcome=e.state;
       }
@@ -238,7 +248,7 @@ listen.onclick=async()=>{
             listening=listenForStop(trip, nextClip, stopListener.signal).catch(error => {
               if (!stopListener.signal.aborted) { listenerError=error; control.abort(error); }
             });
-          }, playReply);
+          }, () => stopListener.abort(), playReply);
         } finally {
           stopListener.abort();
           await listening;
@@ -282,6 +292,7 @@ async function loadParkedState({waitForIdle=false, failureMessage=''}={}) {
     } while (true);
     const {key,pose,held}=state;
     places=state.places; destination=state.destination;
+    if (mapY(pose[1]) < 45 || mapX(pose[0]) > 840) wideView=true;
     startKey=key; render(...pose,0,false);
     if (state.arrived && !failureMessage) status.textContent='Parked at the '+destination+'.';
     if (held && !failureMessage) status.textContent='Stopped. Turn on the microphone to give a new command.';

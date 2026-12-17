@@ -25,12 +25,13 @@ def open_memory(directory, binaries):
         chat = stack.enter_context(sidecar('mick_chat_service', 'KIRRA_MICK_CHAT_ADDR', {
             'KIRRA_WORLD_EXPLAIN_URL': explain, 'KIRRA_MICK_CHAT_WARMUP': '0',
             'KIRRA_OLLAMA_URL': 'http://127.0.0.1:9'}))
-        yield TripMemory(binaries/'world_sighting_writer', {**db, 'KIRRA_SIGHTING_CONFIG': str(config)}, chat)
+        yield TripMemory(binaries/'world_sighting_writer', {**db, 'KIRRA_SIGHTING_CONFIG': str(config)}, chat, explain)
 
 
 class TripMemory:
-    def __init__(self, writer, env, chat):
+    def __init__(self, writer, env, chat, explain):
         self.writer, self.env, self.chat = writer, env, chat
+        self.explain = explain
         self.incomplete = False
 
     def record(self, directory, sightings):
@@ -45,6 +46,22 @@ class TripMemory:
         except (OSError, subprocess.SubprocessError):
             self.incomplete = True
             raise
+
+    def last_place(self, label):
+        """Return a registered landmark or a spoken refusal. World supplies no coordinates."""
+        if not self.incomplete:
+            try:
+                response = requests.post(self.explain+'/where-is/current', json={'name': label}, timeout=5)
+                response.raise_for_status()
+                body = response.json()
+                if body['outcome'] == 'not_seen':
+                    return None, f"I haven't seen the {label}."
+                if (body['outcome'] == 'located' and body['subject'] == label
+                        and body['recency'] in ('recent', 'stale') and body['place'] in PLACES):
+                    return body['place'], None
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                pass
+        return None, f"I couldn't verify where I last saw the {label}."
 
     def answer(self, question):
         if self.incomplete:

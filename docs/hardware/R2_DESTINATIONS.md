@@ -323,6 +323,19 @@ Mick replies aloud and on screen. Try asking before the drive, or ask about the
 blue box behind R2. Mick reports when it has no sighting. R2 stays parked while
 answering. Choose **End session** to switch off the microphone.
 
+At the charger, say **“Mick, take me to the red cup.”** Mick looks up the last
+recorded landmark. If the cup was seen at the workbench, R2 follows the
+simulated room’s turn lane back to the bench and checks a fresh camera frame
+at rest. Mick says **“I see the red cup”** if the cup is visible at the bench.
+You can say **“Mick, stop”** anywhere along the return. R2 stays put until
+you give another command.
+
+To try moving the cup, start the launcher with `--cup-scene moved`. The cup
+moves to the far side of the turn lane once R2 parks at the charger. At the
+bench, Mick says **“I saw it here earlier, but I don’t see it now.”** With
+`--cup-scene unseen`, the cup starts out of view and Mick declines the trip.
+The default scene keeps the cup at the workbench.
+
 The simulated forward camera records visible labels on unblocked trip frames.
 The Kirra World sighting writer saves those observations with the robot's pose
 in a temporary store. Mick reads that store for each question. Memory survives

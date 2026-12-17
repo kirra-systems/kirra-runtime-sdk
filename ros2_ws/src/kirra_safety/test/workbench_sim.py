@@ -24,6 +24,8 @@ from voice_turn_router import handle_turn  # noqa: E402
 
 MAP = 'workbench-sim'
 BASE = 'base_link'
+# Bench, charger and turn lane are inside this 10 m by 9 m simulated room.
+WEST, EAST, SOUTH, NORTH = -2., 8., 0., 9.
 POINT = (3., 4.)  # Shared workbench landmark for navigation and memory tests.
 PLACES = {
     'workbench': dict(id='bench', name='Workbench', aliases=['the workbench'],
@@ -112,16 +114,20 @@ def simulated_verifier(stack, tmp_path):
 
 
 def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
-             stop_requested=None, on_stopped=None, barrier_ticks=12):
+             stop_requested=None, on_stopped=None, barrier_ticks=12, waypoint=None):
     from voice_route import RouteKind, classify_transcript
     decision = classify_transcript(transcript)
     if decision.kind is not RouteKind.DESTINATION or decision.destination.kind != 'named_place':
         raise ValueError('expected a named simulator destination')
-    place = PLACES.get(decision.destination.query)
+    places = PLACES
+    if waypoint is not None:
+        places = {**PLACES, 'return waypoint': dict(id='return-waypoint', name='Return waypoint',
+                  aliases=[], x_m=waypoint[0], y_m=waypoint[1], heading_rad=0.)}
+    place = places.get(decision.destination.query)
     if place is None:
         raise ValueError('unknown simulator destination')
     target = (place['x_m'], place['y_m'])
-    registry = dict(version=1, map_id=MAP, places=list(PLACES.values()))
+    registry = dict(version=1, map_id=MAP, places=list(places.values()))
     path = tmp_path / 'places.json'
     path.write_text(json.dumps(registry))
     with contextlib.ExitStack() as stack:
@@ -200,7 +206,7 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
                 angle = yaw - .6 + i * .01
                 dx, dy = math.cos(angle), math.sin(angle)
                 walls = [distance/d for distance, d in
-                         ((8.-x, dx), (-6.-x, dx), (9.-y, dy), (-6.-y, dy))
+                         ((EAST-x, dx), (WEST-x, dx), (NORTH-y, dy), (SOUTH-y, dy))
                          if abs(d) > 1e-8 and distance/d > 0]
                 ranges.append(min(walls) + .001 * math.sin(tick + i))
             if tick < barrier_ticks:
