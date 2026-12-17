@@ -1,37 +1,46 @@
 """Opt-in browser + real Whisper + governed R2 integration tests (Linux)."""
+from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
+from urllib.request import Request, urlopen
 
 import pytest
 
 HERE = Path(__file__).resolve().parent
 
 
-@pytest.fixture(scope='module')
-def demo(tmp_path_factory):
+@contextmanager
+def running_demo(log):
     model = os.environ.get('KIRRA_SIM_WHISPER_MODEL')
     if not model:
         pytest.skip('set KIRRA_SIM_WHISPER_MODEL to run the browser microphone tests')
-    log = tmp_path_factory.mktemp('mic') / 'sim.log'
     with log.open('w') as output, subprocess.Popen(
             [sys.executable, str(HERE/'server.py'), '--port', '0', '--model', model],
-            stdout=output, stderr=output) as proc:
+            stdout=output, stderr=output, start_new_session=True) as proc:
         try:
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
                 match = re.search(r'Open (http://localhost:\d+/#\S+)', log.read_text())
                 if match:
-                    yield match[1]
+                    yield proc, match[1]
                     return
                 assert proc.poll() is None, log.read_text()
                 time.sleep(.1)
             pytest.fail('simulator did not start')
         finally:
             proc.terminate()
+
+
+@pytest.fixture(scope='module')
+def demo(tmp_path_factory):
+    with running_demo(tmp_path_factory.mktemp('mic') / 'sim.log') as (_, url):
+        yield url
 
 
 @pytest.mark.parametrize(('phrase', 'expected'), [
@@ -107,3 +116,33 @@ def test_recognition_spelling_variants(demo):
     assert workbench_command('Mick, do not go to the work bench.') is None
     assert workbench_command('Mick, go to the work bench then turn.') is None
     assert workbench_command('Mick, [do not] go to the work bench.') is None
+
+    assert workbench_command('Mick, go to the workbench 2') is None
+    assert workbench_command('Mick, go to workbench2') is None
+
+
+@pytest.mark.parametrize('stop_signal', [signal.SIGINT, signal.SIGTERM])
+def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
+    with running_demo(tmp_path / 'shutdown.log') as (proc, url):
+        pcm = subprocess.check_output([
+            'ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+            "flite=text='Mick, go to the workbench.':voice=slt",
+            '-af', 'adelay=250,apad=pad_dur=0.9', '-ar', '16000', '-ac', '1',
+            '-f', 's16le', 'pipe:1'])
+        base, token = url.split('/#')
+        request = Request(base + '/listen', data=pcm, headers={
+            'Content-Type': 'application/octet-stream', 'X-Kirra-Session': token})
+        with urlopen(request, timeout=30) as response:
+            for line in response:
+                if json.loads(line)['state'] == 'pose':
+                    break
+            else:
+                pytest.fail('did not start a trip')
+            # The dedicated process group contains the server and its four Rust
+            # services. Signal just the server and verify the entire group exits.
+            processes = subprocess.check_output(['ps', '-eo', 'pgid='], text=True)
+            assert processes.split().count(str(proc.pid)) == 5
+            proc.send_signal(stop_signal)
+            assert proc.wait(timeout=8) == 0
+            with pytest.raises(ProcessLookupError):
+                os.killpg(proc.pid, 0)

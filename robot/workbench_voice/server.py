@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import signal
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import TemporaryDirectory
@@ -34,6 +35,8 @@ def workbench_command(text):
     # Normalize only that trailing compound, keeping every other token intact.
     if any(mark in text for mark in '()[]'):
         return None  # Keep uncertain/annotated speech out of motion commands.
+    if any(char.isnumeric() for char in text):
+        return None  # The wake tokenizer strips numbers from destination names.
     tokens = transcript_tokens(text)
     if tokens[-2:] == ['work', 'bench']:
         tokens[-2:] = ['workbench']
@@ -58,6 +61,8 @@ def recognize(pcm, model):
 
 
 class MicrophoneDemo(BaseHTTPRequestHandler):
+    timeout = 10  # Bound idle connections, including while joining on shutdown.
+
     def log_message(self, *args):
         pass  # microphone requests and utterances stay out of access logs
 
@@ -90,7 +95,6 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         if not self.server.busy.acquire(blocking=False):
             return self.send_error(409)
         try:
-            self.connection.settimeout(10)
             pcm = self.rfile.read(size)
             if len(pcm) != size:
                 return self.send_error(400)
@@ -112,7 +116,7 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             with TemporaryDirectory(prefix='kirra-voice-sim-') as tmp:
                 _, _, error, _ = run_trip(Path(tmp), command, START, observe)
             self.event('arrived', distance=error)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             pass  # leaving the page unwinds the fixture and tears down all sidecars
         except Exception as exc:
             logging.error('Simulator stopped (%s)', type(exc).__name__)
@@ -122,6 +126,8 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             self.server.busy.release()
 
     def event(self, state, **data):
+        if self.server.stopping:
+            raise ConnectionAbortedError('simulator is shutting down')
         line = json.dumps(dict(state=state, **data), allow_nan=False) + '\n'
         self.wfile.write(line.encode())
         self.wfile.flush()
@@ -142,6 +148,16 @@ def main():
     model = Model(str(args.model.resolve()), language='en', n_threads=4, no_context=True,
                   print_progress=False, print_timestamps=False, redirect_whispercpp_logs_to=None)
     with ThreadingHTTPServer(('127.0.0.1', args.port), MicrophoneDemo) as http:
+        # server_close joins non-daemon workers after each trip has unwound.
+        http.daemon_threads = False
+        http.timeout = .25
+        http.stopping = False
+
+        def stop(signum, frame):
+            http.stopping = True
+
+        signal.signal(signal.SIGINT, stop)
+        signal.signal(signal.SIGTERM, stop)
         http.token = secrets.token_urlsafe(24)
         http.model = model
         http.busy = Lock()
@@ -150,10 +166,8 @@ def main():
         if os.environ.get('CODESPACES') == 'true':
             print(f"Codespaces: https://{os.environ['CODESPACE_NAME']}-{port}."
                   f"{os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']}/#{http.token}", flush=True)
-        try:
-            http.serve_forever()
-        except KeyboardInterrupt:
-            pass
+        while not http.stopping:
+            http.handle_request()
 
 
 if __name__ == '__main__':
