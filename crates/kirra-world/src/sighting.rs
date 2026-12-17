@@ -33,7 +33,18 @@
 //! 5. **Frame.** Points are placed in the map frame of the calibrated place set,
 //!    and a sighting is refused when localization is not trusted. Odometry-only
 //!    localization is admitted only under an explicit drift budget; **the budget
-//!    is unset by default, so odometry-only refuses** until a number is ruled.
+//!    is unset by default, so odometry-only refuses** unless a caller applies
+//!    one. The ruled budget (`KIRRA-WM-SIGHTING-001`, drift ruling 2026-12-17)
+//!    is [`SightingPolicy::with_drift_rate`]: the worst-case dead-reckoning
+//!    error since the last map fix, `travelled × drift_rate`, may use at most
+//!    a QUARTER of the snap radius ([`ODOMETRY_SNAP_SHARE`]). This bounds the
+//!    ASSUMED odometry error; it is not a guarantee about true proximity — a
+//!    point really up to `snap_radius + drift` from a place can be estimated
+//!    inside the radius and snap there (1.25 m for a 1 m radius at full
+//!    budget), and the bound holds only if the drift rate does. At the ruled
+//!    [`RULED_ODOMETRY_DRIFT_RATE`] (5 %, a conservative placeholder until the
+//!    rate is measured on the robot) and a 1 m snap radius that is the ruled
+//!    5 m of travel.
 //!
 //! # Fail-closed, and every refusal is named
 //!
@@ -223,6 +234,43 @@ pub enum PolicyError {
     TieEpsilon,
     /// `max_odometry_travel_m` was present but not finite and non-negative.
     OdometryBudget,
+    /// The odometry drift rate was not finite and in `(0, 1]`.
+    DriftRate,
+}
+
+/// The ruled odometry drift rate: dead-reckoning position error as a fraction
+/// of distance travelled since the last map fix (`KIRRA-WM-SIGHTING-001`, drift
+/// ruling 2026-12-17). Five percent is a conservative figure for wheeled
+/// odometry on an uncalibrated platform; a rate measured on the robot (e.g. a
+/// UMBmark square run) replaces it. A larger rate is stricter.
+pub const RULED_ODOMETRY_DRIFT_RATE: f64 = 0.05;
+
+/// The share of the snap radius dead-reckoning error may consume. A quarter
+/// keeps the ASSUMED drift small next to the radius; it bounds how far a
+/// placement can be off by drift (at most this share of the radius, if the
+/// drift rate holds), not whether the object was truly within the radius —
+/// a true distance up to `(1 + share) × snap_radius` can still snap. It is the
+/// share that yields the ruled 5 m at 5 % drift and a 1 m snap radius (the
+/// ruling was stated as "half"; half gives 10 m, and the stricter reading was
+/// taken — see `KIRRA-WM-SIGHTING-001` drift ruling).
+pub const ODOMETRY_SNAP_SHARE: f64 = 0.25;
+
+/// How far an odometry-only pose may have travelled since the last map fix
+/// before its worst-case drift (`travelled × drift_rate`) exceeds
+/// [`ODOMETRY_SNAP_SHARE`] of `snap_radius_m`.
+///
+/// # Errors
+///
+/// [`PolicyError::DriftRate`] unless `drift_rate` is finite and in `(0, 1]`;
+/// [`PolicyError::SnapRadius`] unless `snap_radius_m` is finite and positive.
+pub fn odometry_travel_budget_m(snap_radius_m: f64, drift_rate: f64) -> Result<f64, PolicyError> {
+    if !(drift_rate.is_finite() && drift_rate > 0.0 && drift_rate <= 1.0) {
+        return Err(PolicyError::DriftRate);
+    }
+    if !(snap_radius_m.is_finite() && snap_radius_m > 0.0) {
+        return Err(PolicyError::SnapRadius);
+    }
+    Ok(ODOMETRY_SNAP_SHARE * snap_radius_m / drift_rate)
 }
 
 /// The numbers a sighting is judged against. Validated at construction, so a
@@ -285,6 +333,18 @@ impl SightingPolicy {
         }
         self.max_odometry_travel_m = Some(budget_m);
         Ok(self)
+    }
+
+    /// Admit odometry-only poses under the RULED budget for this policy's own
+    /// snap radius and `drift_rate` ([`odometry_travel_budget_m`]). Pass
+    /// [`RULED_ODOMETRY_DRIFT_RATE`] unless the rate was measured on the robot.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::DriftRate`] unless `drift_rate` is finite and in `(0, 1]`.
+    pub fn with_drift_rate(self, drift_rate: f64) -> Result<Self, PolicyError> {
+        let budget = odometry_travel_budget_m(self.snap_radius_m, drift_rate)?;
+        self.with_odometry_budget(budget)
     }
 
     /// The odometry drift budget, if one is set. `None` means odometry-only refuses.
@@ -864,6 +924,54 @@ mod tests {
             refusal(&det("cup", 2.0, 0.0, 0.9), &p),
             SightingRefusal::OdometryNotAdmitted
         );
+    }
+
+    #[test]
+    fn the_ruled_budget_is_a_share_of_the_snap_radius_over_the_drift_rate() {
+        // The ruling's worked number: 5 % drift, 1 m snap radius -> 5 m.
+        let one_metre = SightingPolicy::new(0.5, 1.0, 0.1, 100).unwrap();
+        let ruled = one_metre
+            .with_drift_rate(RULED_ODOMETRY_DRIFT_RATE)
+            .unwrap();
+        assert!((ruled.max_odometry_travel_m().unwrap() - 5.0).abs() < 1e-9);
+        // The budget follows the policy's own snap radius (2 m here -> 10 m).
+        let wide = policy().with_drift_rate(RULED_ODOMETRY_DRIFT_RATE).unwrap();
+        assert!((wide.max_odometry_travel_m().unwrap() - 10.0).abs() < 1e-9);
+        // At the budget the worst-case drift is exactly the snap share.
+        let b = odometry_travel_budget_m(2.0, 0.04).unwrap();
+        assert!((b * 0.04 - ODOMETRY_SNAP_SHARE * 2.0).abs() < 1e-12);
+        // A larger (worse) rate is stricter.
+        assert!(
+            odometry_travel_budget_m(1.0, 0.10).unwrap()
+                < odometry_travel_budget_m(1.0, 0.05).unwrap()
+        );
+        // Admitted at the budget, refused just past it.
+        let d = det("cup", 2.0, 0.0, 0.9);
+        let at_travel = |travelled_m| EgoPose {
+            localization: Localization::OdometryOnly { travelled_m },
+            ..pose()
+        };
+        assert!(decide_sighting(&d, &at_travel(5.0), &places(), &ruled).is_ok());
+        assert_eq!(
+            decide_sighting(&d, &at_travel(5.01), &places(), &ruled).unwrap_err(),
+            SightingRefusal::OdometryDriftExceeded
+        );
+    }
+
+    #[test]
+    fn a_drift_rate_outside_zero_to_one_is_refused() {
+        for rate in [0.0, -0.05, 1.01, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                policy().with_drift_rate(rate),
+                Err(PolicyError::DriftRate),
+                "{rate}"
+            );
+            assert_eq!(
+                odometry_travel_budget_m(1.0, rate),
+                Err(PolicyError::DriftRate)
+            );
+        }
+        assert!(policy().with_drift_rate(1.0).is_ok());
     }
 
     #[test]

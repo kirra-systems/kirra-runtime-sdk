@@ -9,6 +9,7 @@
     "min_score": 0.5,
     "snap_radius_m": 1.0,
     "tie_epsilon_m": 0.05,
-    "max_pose_skew_ms": 100
+    "max_pose_skew_ms": 100,
+    "odometry_drift_rate": 0.05
   }
 }
