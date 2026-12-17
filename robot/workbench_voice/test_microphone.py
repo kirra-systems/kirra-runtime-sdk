@@ -46,6 +46,25 @@ def demo(tmp_path_factory):
         yield url
 
 
+def file_mic_args(tmp_path, phrase):
+    wav = tmp_path/'microphone.wav'
+    subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
+                    f"flite=text='{phrase}':voice=slt",'-af','adelay=1200,apad=pad_dur=1.5',
+                    '-ar','48000','-ac','1',str(wav)], check=True)
+    return ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
+            f'--use-file-for-fake-audio-capture={wav}']
+
+
+def expose_mic_track(page):
+    page.add_init_script("""const media = navigator.mediaDevices;
+        const capture = media.getUserMedia.bind(media);
+        media.getUserMedia = async options => {
+            const stream = await capture(options);
+            window.micTrack = stream.getAudioTracks()[0];
+            return stream;
+        };""")
+
+
 @pytest.mark.parametrize(('phrase', 'expected'), [
     ('Mick, go to the workbench.', 'Arrived and stopped'),
     ('Go to the workbench.', 'R2 stayed parked'),
@@ -56,35 +75,108 @@ def demo(tmp_path_factory):
 ])
 def test_microphone_trip(demo, tmp_path, phrase, expected):
     from playwright.sync_api import sync_playwright
-    wav = tmp_path/'microphone.wav'
-    subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
-                    f"flite=text='{phrase}':voice=slt",'-af','adelay=1200,apad=pad_dur=1.5',
-                    '-ar','48000','-ac','1',str(wav)], check=True)
-    args = ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
-            f'--use-file-for-fake-audio-capture={wav}']
+    args = file_mic_args(tmp_path, phrase)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
         try:
             page = browser.new_page(permissions=['microphone'])
-            page.add_init_script("""const media = navigator.mediaDevices;
-                const capture = media.getUserMedia.bind(media);
-                media.getUserMedia = async options => {
-                    const stream = await capture(options);
-                    window.micTrack = stream.getAudioTracks()[0];
-                    return stream;
-                };""")
+            expose_mic_track(page)
             page.goto(demo)
             page.get_by_role('button',name='Turn on microphone').click()
             if expected.startswith('Arrived'):
                 page.get_by_text('Waiting for the barrier to clear…').wait_for(timeout=40000)
                 page.get_by_text('Approaching the workbench…').wait_for()
             page.get_by_text(expected,exact=False).wait_for(timeout=70000)
-            assert page.evaluate('window.micTrack.readyState') == 'ended'
+            if not expected.startswith('Arrived'):
+                assert page.evaluate('window.micTrack.readyState') == 'live'
+                page.get_by_role('button', name='End session').click()
+            page.wait_for_function("window.micTrack.readyState === 'ended'")
             if expected.startswith('Arrived'):
                 assert float(page.locator('#distance').inner_text().split()[0]) <= .25
                 assert page.locator('#speed').inner_text() == '0.00 m/s'
             else:
                 assert page.locator('#distance').inner_text() == '3.00 m to workbench'
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('end_session', ['button', 'disconnect'])
+def test_end_session_while_driving(tmp_path, end_session):
+    from playwright.sync_api import sync_playwright
+    args = file_mic_args(tmp_path, 'Mick, go to the workbench.')
+    with running_demo(tmp_path/'end.log') as (_, url), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
+        try:
+            page = browser.new_page(permissions=['microphone'])
+            expose_mic_track(page)
+            page.goto(url)
+            mic = page.get_by_role('button', name='Turn on microphone')
+            mic.click()
+            page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
+            if end_session == 'disconnect':
+                page.evaluate("micTrack.stop(); micTrack.dispatchEvent(new Event('ended'))")
+                expected = 'Microphone disconnected.'
+            else:
+                page.get_by_role('button', name='End session').click()
+                expected = 'Stopped. Turn on the microphone to give a new command.'
+            # The button becomes available after the refreshed pose and key are applied.
+            page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
+            assert page.locator('#status').inner_text() == expected
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
+            assert page.locator('#mic-state').inner_text() == 'Mic off'
+            distance = page.locator('#distance').inner_text()
+            assert .25 < float(distance.split()[0]) < 3.
+            page.reload()
+            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            assert page.locator('#distance').inner_text() == distance
+        finally:
+            browser.close()
+
+
+def test_capture_discards_utterance_started_during_recognition(demo):
+    from playwright.sync_api import sync_playwright
+    args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
+        try:
+            page = browser.new_page(permissions=['microphone'])
+            # Deliver exact worklet blocks across a delayed recognition response.
+            # Different amplitudes let us identify which utterance was submitted.
+            page.add_init_script("""window.AudioWorkletNode = class {
+              constructor(context) {
+                const node = context.createGain();
+                node.gain.value = 0;
+                node.port = {};
+                window.blocks = (value, count) => {
+                  for (let i=0; i<count; i++)
+                    node.port.onmessage?.({data:new Float32Array(1024).fill(value)});
+                };
+                return node;
+              }
+            };
+            const originalFetch = window.fetch.bind(window);
+            window.clips = [];
+            window.fetch = async (url, options) => {
+              if (url !== '/listen') return originalFetch(url, options);
+              clips.push([...new Set(new Int16Array(options.body))]);
+              if (clips.length === 1) await new Promise(resolve => window.release = resolve);
+              return new Response(JSON.stringify({state:'unmatched'}) + '\\n');
+            };""")
+            page.goto(demo)
+            page.get_by_role('button', name='Turn on microphone').click()
+            page.get_by_text('Pause before speaking…').wait_for()
+            page.evaluate('blocks(0, 16)')
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('blocks(.1, 6); blocks(0, 16)')
+            page.wait_for_function('clips.length === 1')
+            # Speech begins while the previous command is still being decoded.
+            page.evaluate('blocks(.2, 8); release()')
+            page.get_by_text('R2 stayed parked', exact=False).wait_for()
+            # A short internal pause and a voiced suffix belong to that same
+            # utterance. Only the following complete utterance can be sent.
+            page.evaluate('blocks(0, 4); blocks(.3, 8); blocks(0, 16); blocks(.5, 8); blocks(0, 16)')
+            page.wait_for_function('clips.length >= 2')
+            assert page.evaluate('clips.slice(1)') == [[0, 16384]]
         finally:
             browser.close()
 
@@ -124,7 +216,7 @@ def test_recognition_spelling_variants(demo):
     assert spoken_command('Mick, go to workbench2') is None
     assert spoken_command('Mick, go to the charger.') == 'mick go to the charger'
     for phrase in ('Mick, go to the charger 2', 'Nick, go to the charger',
-                   'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
+                   'go to the charger', 'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
         assert spoken_command(phrase) is None
     assert spoken_command('Mick, stop!') == 'mick stop'
     for phrase in ('stop', 'Nick, stop', 'Mick, do not stop', 'Mick, stop then go'):
@@ -193,6 +285,8 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                 const source = ctx.createBufferSource();
                 source.buffer=clip; source.connect(dest); source.start(ctx.currentTime+.3);
               };
+              window.micTrack = dest.stream.getAudioTracks()[0];
+              window.micOpens = (window.micOpens || 0) + 1;
               return dest.stream;
             };""")
             stops = []
@@ -210,14 +304,14 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             if when == 'moving':
                 page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
                 page.evaluate('encoded => window.say(encoded)', wrong_name)
-                page.get_by_text('Stop not recognized.', exact=False).wait_for()
+                page.get_by_role('status').filter(has_text='Stop not recognized.').wait_for()
                 assert stops[-1].json() == {'matched': False}
             if when == 'halfway':
                 # Start speaking before the midpoint so capture, recognition
                 # and braking can finish around the middle of the 3 m route.
                 page.wait_for_function("parseFloat(document.querySelector('#distance').textContent) <= 2.23")
             page.evaluate('encoded => window.say(encoded)', stop)
-            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            page.get_by_text('Stopped. Listening for a new Mick command.').wait_for()
             assert stops and stops[-1].json()['matched']
             events = [json.loads(line) for line in trips[0].body().splitlines()]
             poses = [e for e in events if e['state'] == 'pose']
@@ -254,13 +348,28 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                     urlopen(replay)
                 assert refused.value.code == 409
             assert_replay_refused(clips[0], '')
-            if when != 'halfway':
+            if when == 'halfway':
+                page.evaluate('encoded => window.say(encoded)', speech('Go to the charger.', 'slt'))
+                page.get_by_text('R2 stayed parked', exact=False).wait_for()
+                rejected = [json.loads(line)['state'] for line in trips[-1].body().splitlines()]
+                assert rejected == ['recognizing', 'unmatched']
+                assert state() == held
+                # Leave the very same mic open in silence. No motion, auto-resume
+                # or new capture request may occur without another utterance.
+                page.wait_for_timeout(10000)
+                assert len(trips) == 2
+                assert page.evaluate("window.micOpens === 1 && window.micTrack.readyState === 'live'")
+            else:
+                if when == 'blocked':
+                    page.get_by_role('button', name='End session').click()
+                    page.wait_for_function("window.micTrack.readyState === 'ended'")
                 page.reload()
-            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+                page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+                mic.click()
+                page.get_by_text('Listening. Say the full phrase.').wait_for()
             assert state() == held
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
             assert float(page.locator('#distance').inner_text().split()[0]) == distance
-            mic.click()
-            page.get_by_text('Listening. Say the full phrase.').wait_for()
             page.evaluate('encoded => window.say(encoded)', resume)
             page.get_by_text(f'Approaching the {destination}…').wait_for()
             assert page.locator('#distance').inner_text().endswith(' m to '+destination)
@@ -279,11 +388,14 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                       f'charger arrival: {resumed[-1]["distance"]:.3f} m from goal')
 
             assert page.locator('#speed').inner_text() == '0.00 m/s'
+            page.wait_for_function("window.micTrack.readyState === 'ended'")
+            if when == 'halfway':
+                assert page.evaluate('window.micOpens') == 1
             arrived = state()
             assert resumed[-1]['key'] == arrived['key']
             assert arrived['key'] not in ('', held['key']) and not arrived['held']
             assert_replay_refused(clips[0], '')
-            assert_replay_refused(clips[1], held['key'])
+            assert_replay_refused(clips[-1], held['key'])
             assert state() == arrived
             # The open tab can send the next utterance with its new key.
             mic.click()

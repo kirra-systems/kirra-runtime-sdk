@@ -308,16 +308,18 @@ The launcher builds the R2 simulation components, creates a Python environment
 under Cargo's target directory, and downloads and verifies the 74 MiB English
 Whisper model on first use. Open the **complete URL printed in the terminal** in
 Chrome, including the fragment after the hash. Choose **Turn on microphone**,
-allow microphone access, then say **“Mick, go to the workbench”** in one breath.
+allow microphone access, and wait for **Listening** before saying
+**“Mick, go to the workbench”** in one breath.
 Pause briefly. The page keeps the microphone open while the trip runs.
 Say **“Mick, stop”** while the barrier is visible or while R2 is moving.
-Watch the speed fall to zero. When the page says **Stopped**, the microphone
-is off and the old destination has been canceled. The barrier can clear without
-restarting the chassis. To try a redirect, stop about halfway to the workbench, tap
-**Turn on microphone**, and say **“Mick, go to the charger.”** The map highlights
+Watch the speed fall to zero. When the page says **Stopped. Listening for a new Mick command**, the old
+destination has been canceled. The same microphone stays on. The barrier can
+clear and R2 will hold its position. Try **“go to the charger”** and watch the
+speed stay at zero. Then say **“Mick, go to the charger.”** The map highlights
 the charger and shows the distance from R2 to it. R2 drives from its held pose
 and stops within 25 cm of the charger. Either place is available from the start.
-Ctrl+C closes the simulator.
+The microphone switches off on arrival. Choose **End session** to switch it off
+earlier. Ctrl+C closes the simulator.
 
 For a phone, you can run the launcher in a GitHub Codespace on this branch and
 open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the

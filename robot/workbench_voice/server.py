@@ -61,19 +61,18 @@ def spoken_command(text):
     return ' '.join(tokens)
 
 
-def recognize(pcm, model, *, interrupt=False):
+def recognize(pcm, model):
     # The AudioWorklet supplies signed little-endian mono PCM at exactly 16 kHz.
     if len(pcm) < RATE // 2 or len(pcm) > MAX_BYTES or len(pcm) % 2:
         return None
     audio = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.
     if np.max(np.abs(audio)) < .01:
         return None
-    if interrupt:
-        # Align short stop clips consistently despite the audio worklet's
-        # arbitrary block boundaries. Keep the entire interval between the
-        # first and last audible samples, including pauses between words.
-        audible = np.flatnonzero(np.abs(audio) > .002)
-        audio = np.pad(audio[audible[0]:audible[-1]+1], (RATE//4, 9*RATE//10))
+    # Worklet block boundaries give the same phrase variable leading silence
+    # in a long-lived stream. Align every utterance the same way as a stop,
+    # keeping all speech and pauses between the first and last audible samples.
+    audible = np.flatnonzero(np.abs(audio) > .002)
+    audio = np.pad(audio[audible[0]:audible[-1]+1], (RATE//4, 9*RATE//10))
     segments = model.transcribe(audio)
     return spoken_command(' '.join(s.text for s in segments))
 
@@ -88,9 +87,10 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         if self.path == '/state':
             if not self.authorized():
                 return self.send_error(403)
+            busy = self.server.busy.locked()
             parked = self.server.parked
             return self.json_reply(dict(key=parked.key, pose=parked.pose, held=parked.held,
-                                        places=PLACES, destination=parked.destination))
+                                        places=PLACES, destination=parked.destination, busy=busy))
         asset = ASSETS.get(urlsplit(self.path).path)
         if not asset:
             return self.send_error(404)
@@ -210,7 +210,7 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         try:
             if self.server.active_trip is not trip:
                 return self.send_error(409)
-            matched = recognize(pcm, self.server.model, interrupt=True) == 'mick stop'
+            matched = recognize(pcm, self.server.model) == 'mick stop'
         finally:
             self.server.decoder.release()
         if self.server.active_trip is not trip:

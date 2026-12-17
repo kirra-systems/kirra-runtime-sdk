@@ -341,7 +341,7 @@ jobs:
         # --locked: build the committed Cargo.lock exactly; never re-resolve on
         # the runner (a fresh resolve pulls drifting transitives — see the
         # alloc-no-stdlib 2.x/3.x split that broke the brotli build).
-        run: cargo test --workspace --locked
+        run: bash ci/test_workspace.sh
       - name: Fault injection tests (ISO 26262 safe-state verification — CERT-004)
         run: cargo test --test fault_injection --locked
       - name: kirra-core capture-feature tests (review M2 — feature-gated module)
@@ -926,7 +926,7 @@ jobs:
         # "running 0 tests"; a genuine test failure still reds via the `||` arm.
         run: |
           set -uo pipefail
-          out=$(cargo test -p kirra-verifier --lib wcet_gate::ci_gate_tests --release 2>&1) \
+          out=$(cargo test -p kirra-verifier --lib wcet_gate::ci_gate_tests --release --locked -- --test-threads=1 --show-output 2>&1) \
             || { echo "$out"; exit 1; }
           echo "$out"
           if echo "$out" | grep -q 'running 0 tests'; then
