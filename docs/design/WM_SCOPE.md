@@ -6159,3 +6159,50 @@ bounded *by argument* with a SQL `LIMIT` and one extra probe row so truncation i
 reported rather than inferred, and is classified `bounded` today. A
 `ChangesSince` built that way, with a consumer, passes the same gate that refuses
 the wrapper.
+
+### KIRRA-WM-SIGHTING-001 — the first location writer, ruled before code — 2026-12-17
+
+**Ruled 2026-12-17 by Justin Looney, World Model owner**, accepting the five
+recommendations in the location-writer scope. Recorded before any write-path
+code, because each one decides something a writer would otherwise decide
+silently. The deciding half is `kirra_world::sighting`.
+
+Why now: the read side can explain a sighting, but no production writer has ever
+recorded one. Every `last_seen_at` fact in the tree is test-authored, and the
+only production writer (`kirra-world-ingest`) proposes `same_as`. A sighting
+writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
+
+1. **Trust.** A sensor sighting is written `confirmed` *as an observation*, with
+   origin Observed, Uncorroborated, adjudication Pending
+   (`TrustAxes::observed`). Only identity stays a candidate. The writer does not
+   choose the starting trust; `SightingClaim::trust` fixes it.
+2. **Freshness.** Sightings are their own semantic class, kind `sighting` with
+   predicate `last_seen_at`, bounded at **5 minutes** — the same bound as the
+   existing `mission` row. The row lands in `kirra-world-service`'s freshness
+   table with the write command, so an older sighting is answered with its age,
+   never as current.
+3. **ADR-0040's confidence/validity condition.** The detector's score is stored
+   with basis `ModelScore` and the detector's calibration reference when it has
+   one. Non-finite, out-of-range or below-floor scores refuse. Validity starts at
+   the capture instant and decays by rule 2's row; nothing is synthesized.
+4. **A label is not an entity.** A detector label is a subject reference. Two
+   sightings of one label become one entity only through the existing `same_as`
+   propose-then-adjudicate path (`KIRRA-WM-PROMOTION-001`).
+5. **Frame.** Sightings are placed in the calibrated place set's map frame and
+   refused when localization is not trusted. Odometry-only poses are admitted
+   only under an explicit drift budget. **No budget is ruled yet**, so the
+   policy's default refuses odometry-only; a number is an open question.
+
+#### Delivery
+
+1. [x] Pure sighting core — `kirra_world::sighting` (`decide_sighting`,
+       `PlaceSet`, `SightingPolicy`, `SightingRefusal`, `SightingTally`).
+       Baselined in `ci/orphan_cores_baseline.json` until slice 2 consumes it.
+2. [ ] `RecordSighting` on `CommandEngine` plus rule 2's freshness row.
+3. [ ] Writer process with a JSONL replay source.
+4. [ ] Mick "where is X?" route plus the `Resolve` query.
+5. [ ] R2 install units for the writer, explain and retention services.
+
+Open: which detector feeds the R2 (nothing produces labelled detections there
+today), whether map-frame localization exists or only odometry, and which named
+places the robot's calibrated registry holds.
