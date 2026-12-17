@@ -2138,6 +2138,9 @@ jobs:
           # check (resident-on-CPU → WARN, on-GPU → PASS, idle → UNKNOWN) — plus a
           # bounded, never-FAIL live run on a GPU-less host. See robot/doctor/modules/gpu.py.
           python3 robot/gpu_doctor_test.py
+          # Kirra World camera-memory pre-flight (pure checks + a bounded live run
+          # on a host with nothing installed). See robot/doctor/modules/world.py.
+          python3 robot/world_doctor_test.py
           # Detecting-installer contract (R2 golden build): detect/verify/install
           # are fail-closed (wrong car-type mode, unknown platform, missing
           # devices all refuse with remediation) and SELECT-NOT-INFER holds (the
