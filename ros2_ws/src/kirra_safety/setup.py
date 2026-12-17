@@ -37,6 +37,8 @@ setup(
             'doer_commander = kirra_safety.doer_commander:main',
             'occy_doer = kirra_safety.occy_doer:main',
             'camera_detect = kirra_safety.camera_detect:main',
+            'world_sightings = kirra_safety.world_sightings:main',
+            'object_detect = kirra_safety.object_detect:main',
         ],
     },
 )

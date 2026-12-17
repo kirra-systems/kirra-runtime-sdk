@@ -157,10 +157,8 @@ Its own fail-closed rules (each tested):
 
 Other detector tiers, when the classical one is not enough:
 
-- **ML detector (ADR-0015's plan).** An RGB detector through
-  `parko-onnx --features cuda` / `parko-tensorrt`. General labels — this is the
-  tier that can verify the noun; needs the CUDA path (see
-  `docs/hardware/JETSON_CUDA_SETUP.md`) and a model.
+- **ML detector (shipped: `object_detect`, RF-DETR Nano).** This tier verifies
+  the noun. See "The ML object detector" below.
 - **VLM (needs a MULTIMODAL model).** Good for *conversation* ("what do you
   see?") — Channel A. **Not** for the control loop: seconds-scale latency, not
   per-tick safe, and never a drivability authority. Note the doer default
@@ -201,6 +199,103 @@ Object-goal flow, all fail-closed:
   leaves the detector's usable band, the planner refuses, the doer holds, the
   target reappears, the robot nudges. Arrival is a *positive* claim — not-seen
   falls through to the planner's refusal rather than reporting "we are there".
+
+## The ML object detector (`object_detect`, RF-DETR Nano)
+
+`object_detect` (`ros2_ws/src/kirra_safety/kirra_safety/object_detect.py`) runs
+an RF-DETR Nano COCO model through ONNX Runtime and publishes targets labelled
+with a **noun the model saw**, plus a colour only when one colour clearly
+dominates the object's own pixels (`"red cup"`, otherwise `"cup"`). It uses
+`camera_detect`'s frame shape, but carries targets only. It emits no corridor
+`detections`, so it can never affect drivability.
+
+**Why RF-DETR Nano.** It's Apache-2.0, so it ships without a licence
+negotiation. It scores 48.4 COCO AP at 2.3 ms on a T4, against 40.3 AP at
+1.7 ms for Ultralytics YOLO26n, which is AGPL-3.0 or a quoted commercial
+licence (Justin, 2026-12-17). Measure it on the Orin before relying on these
+numbers.
+
+The split follows the house rule. Decisions live in the pure core
+`object_detect_core.py`: the COCO id map, the RF-DETR decode, depth placement,
+colour naming, model pinning and frame pairing, all stdlib-only and
+host-tested. The numpy, OpenCV and ONNX Runtime work is in
+`object_detect_tensor.py`, which is tested against a synthetic model with
+RF-DETR's interface.
+
+| Situation | Behaviour |
+|---|---|
+| No `model_path` / `model_sha256`, or the file's SHA-256 differs | refuses to start (a swapped model would mislabel with full confidence) |
+| A requested execution provider is missing (default `CUDAExecutionProvider`) | refuses to start, with no silent CPU fall-back. Set `providers:=['CPUExecutionProvider']` deliberately if you want CPU |
+| Model lacks the `dets` / `labels` outputs | refuses to start (not an RF-DETR export) |
+| Colour and depth frames more than `max_color_depth_skew_ms` (50) apart | frame unusable |
+| Box with too little valid depth in its central half | dropped, never placed at a guessed range |
+| Box behind the ego, below `min_score`, or a class id the map lacks | dropped |
+| `person` | not recorded unless `record_people:=true`. Where people were is not this detector's question |
+
+**Getting the model** (on a workstation, not the robot):
+
+```bash
+pip install "rfdetr[onnx]"
+python -c "from rfdetr import RFDETRNano; print(RFDETRNano().export(output_dir='rfdetr-nano'))"
+sha256sum rfdetr-nano/*.onnx          # this is model_sha256
+scp rfdetr-nano/*.onnx r2:/opt/kirra/models/rf-detr-nano.onnx
+```
+
+**On the R2.** You need `onnxruntime-gpu` built for JetPack (NVIDIA's Jetson
+wheel, not PyPI's x86 build), plus `python3-opencv` and `numpy`. Then run:
+
+```bash
+ros2 run kirra_safety object_detect --ros-args \
+  -p model_path:=/opt/kirra/models/rf-detr-nano.onnx -p model_sha256:=<digest> \
+  -p mount_x_m:=0.10 -p mount_z_m:=0.20 -p mount_pitch_deg:=15.0
+ros2 run kirra_safety world_sightings --ros-args \
+  -p detections_topic:=/object_detect/detections -p map_id:=<map> \
+  -p pose_topic:=<localized odometry> -p inbox_dir:=/var/lib/kirra/world/inbox
+```
+
+The mount parameters must match `camera_detect`'s and the physical camera.
+Validate them with a single object at a known offset before trusting a
+recorded position.
+
+## Remembering what the camera saw (Kirra World)
+
+`world_sightings` (`ros2_ws/src/kirra_safety/kirra_safety/world_sightings.py`,
+pure core `world_sightings_core.py`) records the detector's `targets` into the
+Kirra World sighting inbox, so "where is the red …?" can be answered later from
+memory (`KIRRA-WM-SIGHTING-001`). It reads perception and writes files only. It
+has no publisher, and memory is never an input to motion.
+
+```bash
+ros2 run kirra_safety world_sightings --ros-args \
+  -p map_id:=r2-lab-v1 -p pose_topic:=/localization/odometry \
+  -p inbox_dir:=/var/lib/kirra/world/inbox
+```
+
+* **Pose.** It uses the same contract as `occy_doer`'s destination pose: a
+  `nav_msgs/Odometry` whose header names `map_id` and whose child frame is
+  `base_frame` (`base_link`). Wheel odometry in `odom` is refused. `map_id` and
+  `pose_frame` (default `map`) must equal the `map` and `frame` in
+  `/etc/kirra/world/sighting_config.json`.
+* **Pairing, not judging.** Each detection frame is paired with the localized
+  pose closest in time (within `max_pose_skew_ms`, default 100, the writer's
+  example value). No pose that close means nothing is recorded. The map, skew,
+  score floor and place snap are all judged again by the writer.
+* **Refused, never guessed.** It refuses unusable or unstamped frames,
+  malformed targets, and poses outside the map. Drops are counted by reason and
+  logged every minute.
+* **Throttled.** It records at most one sighting per label per
+  `min_interval_ms` (default 1000) of seen time.
+* **Atomic.** Records are batched into `camera-<pid>-<ms>-<n>.jsonl.part` and
+  renamed to `.jsonl` when `batch_max_lines` (200) or `batch_max_age_s` (10) is
+  reached, or on shutdown. Names are unique, because the writer's replay
+  identity includes the path.
+* **Permissions.** The node's user must be in the `kirra` group. The inbox is
+  `0770 kirra:kirra` (`deploy/systemd/install_world.sh`).
+
+🔴 **Labels are what the detector verified.** Fed by `camera_detect`, labels
+are colour terms (`"red"`). Fed by `object_detect`, they are nouns, optionally
+with a seen colour (`"red cup"`), and that is what "where is the red cup?"
+needs.
 
 ## What is NOT wired yet
 
