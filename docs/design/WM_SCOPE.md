@@ -6227,7 +6227,26 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
        pass: peak 721 rows against a bound of 746, never pinned, chain
        verifies, ghost still answers (Stale). Still open: nothing protects a
        sighting an incident cites (`sighting_record` § "Retention").
-4. [ ] Mick "where is X?" route plus the `Resolve` query.
+4. [x] Mick "where is X?" route plus the `Resolve` query.
+       `Resolve { name }` (`kirra_world_service::resolve`): the destination
+       resolver's contract — `normalize_query` (copied as `normalize_name`,
+       pinned by tests) then EXACT match, over the subjects currently
+       holding a sighting. No fuzzy match ("cup" never resolves to "red
+       cup"); two labels with one name → `Ambiguous`; past
+       `RESOLVE_CANDIDATE_CEILING` (4096) the question is refused, never
+       answered against part of the set. New bounded store read
+       `sighting_subjects(limit)`. The producer serves
+       `POST /where-is/current {"name"}` → `WhereIsOutcome` (`Located`
+       with place + a `Recent`/`Stale` CATEGORY from the ruled 5-min row —
+       no number crosses the seam — / `Ambiguous` / `NotSeen` /
+       `Unavailable`), via `dispatch_at` (the clock is an argument; the
+       binary reads it once per request and refuses on an unusable clock).
+       Mick: `ExplainClient::where_is` / `say_where` render one sentence per
+       outcome, "unavailable" never phrased like "not seen". Chat:
+       deterministic `where_route` (`where is` / `where's` / `have you
+       seen`, ≤4-word names, code-question words excluded) answers from
+       Kirra World with zero model calls — where a thing is is robot state
+       the model was never given.
 5. [ ] R2 install units for the writer, explain and retention services.
 
 **Finding (slice 2): ruling 1 cannot be stored as written.** Schema v2 makes
