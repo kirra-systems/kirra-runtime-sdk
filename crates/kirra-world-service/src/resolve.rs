@@ -35,6 +35,7 @@
 //! not look"* are different sentences, and a caller handed one in place of
 //! another says something false.
 
+use kirra_world_store::snapshot::SnapshotCoordinate;
 use kirra_world_store::WorldStore;
 
 use crate::read_view::AskError;
@@ -96,28 +97,33 @@ pub enum ResolveLookup {
     TooManyCandidates,
 }
 
+/// Resolve `name`, returning the lookup and the snapshot coordinate it was
+/// resolved against — so a caller combining it with a second read can tell
+/// whether both saw the same state (see `where_is`).
 pub(crate) fn resolve_sighting_name(
     store: &WorldStore,
     name: &str,
-) -> Result<ResolveLookup, AskError> {
+) -> Result<(ResolveLookup, SnapshotCoordinate), AskError> {
+    let snapshot = store.read_snapshot().map_err(AskError::Store)?;
+    let coordinate = snapshot.coordinate().map_err(AskError::Store)?;
     if name.chars().count() > MAX_NAME_CHARS {
-        return Ok(ResolveLookup::NotAName);
+        return Ok((ResolveLookup::NotAName, coordinate));
     }
     let wanted = normalize_name(name);
     if wanted.is_empty() {
-        return Ok(ResolveLookup::NotAName);
+        return Ok((ResolveLookup::NotAName, coordinate));
     }
-    let subjects = store
+    let subjects = snapshot
         .sighting_subjects(RESOLVE_CANDIDATE_CEILING + 1)
         .map_err(AskError::Store)?;
     if subjects.len() > RESOLVE_CANDIDATE_CEILING {
-        return Ok(ResolveLookup::TooManyCandidates);
+        return Ok((ResolveLookup::TooManyCandidates, coordinate));
     }
     let mut matches: Vec<String> = subjects
         .into_iter()
         .filter(|s| normalize_name(s) == wanted)
         .collect();
-    Ok(match matches.len() {
+    let lookup = match matches.len() {
         0 => ResolveLookup::NotSeen,
         1 => ResolveLookup::Resolved {
             subject: matches.remove(0),
@@ -125,7 +131,8 @@ pub(crate) fn resolve_sighting_name(
         _ => ResolveLookup::Ambiguous {
             candidates: matches,
         },
-    })
+    };
+    Ok((lookup, coordinate))
 }
 
 #[cfg(test)]

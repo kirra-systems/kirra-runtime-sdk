@@ -375,10 +375,6 @@
     "verify_chain": {
       "class": "operational",
       "why": "The audit walk. WM_SCOPE names it explicitly as a legitimate reader below the engine."
-    },
-    "sighting_subjects": {
-      "class": "bounded",
-      "why": "Resolve's candidate list (KIRRA-WM-SIGHTING-001 slice 4). Bounded by the LIMIT argument; Resolve asks for its ceiling plus one and REFUSES a cut list rather than resolving a name against part of the set."
     }
   },
   "read_snapshot": {
@@ -417,6 +413,10 @@
     "read_composed_subject_at_generation": {
       "class": "bounded",
       "why": "Box 3d. Re-executes a recorded reference with the identity half bounded to the adjudications bearing on the objects that subject's claims name, cut at the pinned GENERATION rather than a transaction time. Still ONE composed read taken from this snapshot's transaction: splitting it into a bounded claims read plus a bounded identity read would bound the work and reintroduce the cross-read incoherence box 3h closed. The reproducibility refusal is delegated to read_at_generation, so one refusal still covers both halves."
+    },
+    "sighting_subjects": {
+      "class": "bounded",
+      "why": "Resolve's candidate list (KIRRA-WM-SIGHTING-001 slice 4), snapshot-scoped so the resolution can be pinned to the state the answer is read from. Bounded by the LIMIT argument; Resolve asks for its ceiling plus one and REFUSES a cut list rather than resolving a name against part of the set."
     }
   },
   "interactive_paths": {

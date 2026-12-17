@@ -347,7 +347,7 @@ impl WorldQuery for Resolve {
     type Output = crate::resolve::ResolveLookup;
 
     fn execute(self, engine: &QueryEngine<'_>) -> Result<Self::Output, AskError> {
-        crate::resolve::resolve_sighting_name(engine.store(), &self.name)
+        crate::resolve::resolve_sighting_name(engine.store(), &self.name).map(|(lookup, _)| lookup)
     }
 }
 

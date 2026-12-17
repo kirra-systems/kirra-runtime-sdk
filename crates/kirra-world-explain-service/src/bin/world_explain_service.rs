@@ -14,10 +14,11 @@
 
 use std::net::{TcpListener, TcpStream};
 
+use kirra_explain_types::WHERE_IS_PATH;
 use kirra_world_explain_service::http::{
     enforce_bind_policy, read_request, respond, respond_error,
 };
-use kirra_world_explain_service::service::dispatch_at;
+use kirra_world_explain_service::service::{dispatch, dispatch_at};
 use kirra_world_store::WorldStore;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:8120";
@@ -28,15 +29,24 @@ fn serve(mut stream: TcpStream, store: &WorldStore) {
         Err(status) => return respond_error(&mut stream, status),
     };
     // The one clock read in this process, taken per request and passed in, so
-    // the route table itself stays a pure function of its arguments.
-    let Some(now_ms) = wall_clock_ms() else {
-        return respond(
-            &mut stream,
-            "503 Service Unavailable",
-            "{\"outcome\":\"unavailable\",\"reason\":\"the system clock is unusable\"}",
-        );
+    // the route table itself stays a pure function of its arguments. Only the
+    // "where is" route needs it: an unusable clock refuses THAT route and
+    // nothing else, so liveness and the clock-free evidence reads survive a
+    // device that has not synchronized its time yet.
+    let res = if req.path == WHERE_IS_PATH {
+        match wall_clock_ms() {
+            Some(now_ms) => dispatch_at(store, &req.method, &req.path, &req.body, now_ms),
+            None => {
+                return respond(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "{\"outcome\":\"unavailable\",\"reason\":\"the system clock is unusable\"}",
+                )
+            }
+        }
+    } else {
+        dispatch(store, &req.method, &req.path, &req.body)
     };
-    let res = dispatch_at(store, &req.method, &req.path, &req.body, now_ms);
     respond(&mut stream, res.status, &res.body);
 }
 
