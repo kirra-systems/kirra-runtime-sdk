@@ -37,8 +37,11 @@
 //!    one. The ruled budget (`KIRRA-WM-SIGHTING-001`, drift ruling 2026-12-17)
 //!    is [`SightingPolicy::with_drift_rate`]: the worst-case dead-reckoning
 //!    error since the last map fix, `travelled × drift_rate`, may use at most
-//!    a QUARTER of the snap radius ([`ODOMETRY_SNAP_SHARE`]), so a drifted
-//!    point can still only snap to the place it was really near. At the ruled
+//!    a QUARTER of the snap radius ([`ODOMETRY_SNAP_SHARE`]). This bounds the
+//!    ASSUMED odometry error; it is not a guarantee about true proximity — a
+//!    point really up to `snap_radius + drift` from a place can be estimated
+//!    inside the radius and snap there (1.25 m for a 1 m radius at full
+//!    budget), and the bound holds only if the drift rate does. At the ruled
 //!    [`RULED_ODOMETRY_DRIFT_RATE`] (5 %, a conservative placeholder until the
 //!    rate is measured on the robot) and a 1 m snap radius that is the ruled
 //!    5 m of travel.
@@ -243,8 +246,10 @@ pub enum PolicyError {
 pub const RULED_ODOMETRY_DRIFT_RATE: f64 = 0.05;
 
 /// The share of the snap radius dead-reckoning error may consume. A quarter
-/// leaves the rest for the detection's own range and bearing error, so a
-/// drifted point cannot snap to a place it was not really near. It is the
+/// keeps the ASSUMED drift small next to the radius; it bounds how far a
+/// placement can be off by drift (at most this share of the radius, if the
+/// drift rate holds), not whether the object was truly within the radius —
+/// a true distance up to `(1 + share) × snap_radius` can still snap. It is the
 /// share that yields the ruled 5 m at 5 % drift and a 1 m snap radius (the
 /// ruling was stated as "half"; half gives 10 m, and the stricter reading was
 /// taken — see `KIRRA-WM-SIGHTING-001` drift ruling).
