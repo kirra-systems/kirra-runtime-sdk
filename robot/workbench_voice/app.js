@@ -40,7 +40,7 @@ function render(x, y, yaw, speed, blocked) {
   ctx.fillStyle = '#113428'; ctx.fillRect(10, -10, 7, 20);
   ctx.strokeStyle = '#a8cbb9'; ctx.lineWidth = 5;
   for (const wheel of [-19, 19]) { ctx.beginPath(); ctx.moveTo(-18,wheel); ctx.lineTo(16,wheel); ctx.stroke(); }
-  ctx.restore(); ctx.fillStyle = '#dbede2'; ctx.fillText('R2', px-16, py+54);
+  ctx.restore(); ctx.fillStyle = '#dbede2'; ctx.fillText('R2', px-16, Math.min(py+54, canvas.height-8));
   const goal = places[destination];
   document.querySelector('#distance').textContent = Math.hypot(goal.x_m-x, goal.y_m-y).toFixed(2)+' m to '+destination;
   document.querySelector('#speed').textContent = speed.toFixed(2)+' m/s';
