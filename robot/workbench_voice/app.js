@@ -213,12 +213,14 @@ listen.onclick=async()=>{
     listen.disabled=true;
     listen.textContent='Turn on microphone';
     // Closing an in-flight stream retires its trip and rotates the start key.
-    if (control.signal.aborted) await loadParkedState(true);
-    else listen.disabled=false;
+    if (control.signal.aborted) {
+      const failureMessage=control.signal.reason?.name==='AbortError' ? '' : status.textContent;
+      await loadParkedState({waitForIdle:true, failureMessage});
+    } else listen.disabled=false;
     active=null;
   }
 };
-async function loadParkedState(afterCancel=false) {
+async function loadParkedState({waitForIdle=false, failureMessage=''}={}) {
   listen.disabled=true;
   if (!token) { status.textContent='Open the complete link printed by the simulator.'; return; }
   try {
@@ -228,16 +230,19 @@ async function loadParkedState(afterCancel=false) {
       const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
       if (!res.ok) throw Error();
       state=await res.json();
-      if (!afterCancel || !state.busy) break;
+      if (!waitForIdle || !state.busy) break;
       if (performance.now()>deadline) throw Error();
       await new Promise(resolve => setTimeout(resolve, 150));
     } while (true);
     const {key,pose,held}=state;
     places=state.places; destination=state.destination;
     startKey=key; render(...pose,0,false);
-    if (held) status.textContent='Stopped. Turn on the microphone to give a new command.';
+    if (held && !failureMessage) status.textContent='Stopped. Turn on the microphone to give a new command.';
     listen.disabled=false;
-  } catch { status.textContent='Could not open the simulator. Use the full link and reload.'; }
+  } catch {
+    status.textContent=[failureMessage, 'Could not open the simulator. Use the full link and reload.']
+      .filter(Boolean).join(' ');
+  }
 }
 loadParkedState();
 window.addEventListener('pagehide',()=>active?.abort());

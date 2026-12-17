@@ -55,6 +55,16 @@ def file_mic_args(tmp_path, phrase):
             f'--use-file-for-fake-audio-capture={wav}']
 
 
+def expose_mic_track(page):
+    page.add_init_script("""const media = navigator.mediaDevices;
+        const capture = media.getUserMedia.bind(media);
+        media.getUserMedia = async options => {
+            const stream = await capture(options);
+            window.micTrack = stream.getAudioTracks()[0];
+            return stream;
+        };""")
+
+
 @pytest.mark.parametrize(('phrase', 'expected'), [
     ('Mick, go to the workbench.', 'Arrived and stopped'),
     ('Go to the workbench.', 'R2 stayed parked'),
@@ -70,13 +80,7 @@ def test_microphone_trip(demo, tmp_path, phrase, expected):
         browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
         try:
             page = browser.new_page(permissions=['microphone'])
-            page.add_init_script("""const media = navigator.mediaDevices;
-                const capture = media.getUserMedia.bind(media);
-                media.getUserMedia = async options => {
-                    const stream = await capture(options);
-                    window.micTrack = stream.getAudioTracks()[0];
-                    return stream;
-                };""")
+            expose_mic_track(page)
             page.goto(demo)
             page.get_by_role('button',name='Turn on microphone').click()
             if expected.startswith('Arrived'):
@@ -96,19 +100,28 @@ def test_microphone_trip(demo, tmp_path, phrase, expected):
             browser.close()
 
 
-def test_end_session_while_driving(tmp_path):
+@pytest.mark.parametrize('end_session', ['button', 'disconnect'])
+def test_end_session_while_driving(tmp_path, end_session):
     from playwright.sync_api import sync_playwright
     args = file_mic_args(tmp_path, 'Mick, go to the workbench.')
     with running_demo(tmp_path/'end.log') as (_, url), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
         try:
             page = browser.new_page(permissions=['microphone'])
+            expose_mic_track(page)
             page.goto(url)
             mic = page.get_by_role('button', name='Turn on microphone')
             mic.click()
             page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
-            page.get_by_role('button', name='End session').click()
-            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            if end_session == 'disconnect':
+                page.evaluate("micTrack.stop(); micTrack.dispatchEvent(new Event('ended'))")
+                expected = 'Microphone disconnected.'
+            else:
+                page.get_by_role('button', name='End session').click()
+                expected = 'Stopped. Turn on the microphone to give a new command.'
+            # The button becomes available after the refreshed pose and key are applied.
+            page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
+            assert page.locator('#status').inner_text() == expected
             assert page.locator('#speed').inner_text() == '0.00 m/s'
             assert page.locator('#mic-state').inner_text() == 'Mic off'
             distance = page.locator('#distance').inner_text()
