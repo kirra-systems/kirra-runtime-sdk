@@ -341,19 +341,7 @@ jobs:
         # --locked: build the committed Cargo.lock exactly; never re-resolve on
         # the runner (a fresh resolve pulls drifting transitives — see the
         # alloc-no-stdlib 2.x/3.x split that broke the brotli build).
-        # The next step runs every governor timing test in the same debug profile.
-        run: |
-          cargo test --workspace --locked -- --skip wcet_gate::ci_gate_tests::
-      - name: Run governor timing tests serially (debug)
-        shell: bash
-        run: |
-          # Instant measures elapsed time, including preemption by sibling tests.
-          # Keep workspace feature selection and report the measured percentiles.
-          cargo test --workspace --lib --locked wcet_gate::ci_gate_tests:: -- --test-threads=1 --show-output \
-            | tee "$RUNNER_TEMP/governor-timing-debug.log"
-          # A renamed filter can succeed with zero tests. Require the deployed path to pass.
-          grep -Fqx 'test wcet_gate::ci_gate_tests::regression_deployed_shape_serde_plus_verdict ... ok' \
-            "$RUNNER_TEMP/governor-timing-debug.log"
+        run: bash ci/test_workspace.sh
       - name: Fault injection tests (ISO 26262 safe-state verification — CERT-004)
         run: cargo test --test fault_injection --locked
       - name: kirra-core capture-feature tests (review M2 — feature-gated module)
