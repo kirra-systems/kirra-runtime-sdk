@@ -118,6 +118,46 @@ Use `start_sidecars:=false` (and the Gazebo demo's `start_verifier:=false`) when
 stack is already running under systemd — otherwise the launch's own sidecars would
 double-bind the ports.
 
+## Kirra World (opt-in) — "where is X?"
+
+Kirra World is the robot's memory of where things are: an append-only,
+hash-chained evidence store. It is **knowledge only** — none of these units
+can start, require or reach actuation, and no safety unit is given the store
+(ADR-0039; enforced by `ci/check_kirra_world_bidirectional_fence.py`). Install
+it after the stack:
+
+```bash
+cargo build --release -p kirra-world-explain-service \
+  -p kirra-world-retention-service -p kirra-world-sighting-writer
+sudo deploy/systemd/install_world.sh
+```
+
+| Unit | What it does |
+|------|--------------|
+| `kirra-world-explain` | read-only answers on `127.0.0.1:8120` (`POST /where-is/current`); Mick asks it |
+| `kirra-world-retention` | compacts aged evidence hourly so the store stays bounded |
+| `kirra-world-sighting-writer.path` / `.service` | drains `/var/lib/kirra/world/inbox/*.jsonl` into the store; each file moves to `done/` or `failed/` |
+
+The installer adds a drop-in to `kirra-mick` and `kirra-mick-chat` setting
+`KIRRA_WORLD_EXPLAIN_URL`, so "where is the red mug?" is answered from memory.
+Without it (or with the explain service down) Mick says its memory isn't
+available; it never guesses.
+
+**Before sightings are written** the writer needs this robot's place set and
+thresholds, which have no default:
+
+```bash
+sudo cp /etc/kirra/world/sighting_config.example.json /etc/kirra/world/sighting_config.json
+sudoedit /etc/kirra/world/sighting_config.json   # place keys + map-frame x/y, thresholds
+sudo systemctl start kirra-world-sighting-writer.path
+```
+
+Producers write `name.jsonl.part` and rename it to `name.jsonl` when complete.
+Replay is idempotent per record, so a file moved to `failed/` can be moved
+back into the inbox once the cause is fixed. The store lives at
+`/var/lib/kirra/world/world.sqlite`; `uninstall.sh` removes the units and keeps
+the store unless `--purge`.
+
 ## Uninstall
 
 ```bash

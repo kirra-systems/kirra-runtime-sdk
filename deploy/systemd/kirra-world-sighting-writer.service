@@ -1,0 +1,45 @@
+# deploy/systemd/kirra-world-sighting-writer.service
+#
+# One drain of the sighting INBOX into Kirra World: every
+# /var/lib/kirra/world/inbox/*.jsonl file (detection + pose records) is
+# replayed by the kirra-world-sighting-writer `world_sighting_writer` binary,
+# then moved to done/ (written) or failed/ (the store or the config refused
+# it). Started by kirra-world-sighting-writer.path whenever a file lands.
+#
+# Producers write `name.jsonl.part` and RENAME it to `name.jsonl` when
+# complete, so a half-written file is never read. Replay is idempotent per
+# record, so re-dropping a file from failed/ after a fix is safe.
+#
+# The writer only RECORDS where something was seen; it has no motion authority
+# and no network (Fence A, ci/check_kirra_world_bidirectional_fence.py). Does
+# not read /etc/kirra/kirra.env (no secrets needed).
+#
+# The place set and thresholds come from /etc/kirra/world/sighting_config.json
+# (no defaults: see deploy/systemd/world-sighting-config.example.json). The
+# .path unit does not start until that file exists.
+
+[Unit]
+Description=Kirra World sighting writer (drain the inbox into the store)
+Documentation=https://github.com/kirra-systems/kirra-runtime-sdk/blob/main/docs/design/WM_SCOPE.md
+ConditionPathExists=/etc/kirra/world/sighting_config.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kirra/world_sighting_drain.sh
+Environment=KIRRA_WORLD_DB=/var/lib/kirra/world/world.sqlite
+Environment=KIRRA_SIGHTING_CONFIG=/etc/kirra/world/sighting_config.json
+Environment=KIRRA_WORLD_INBOX=/var/lib/kirra/world/inbox
+Environment=KIRRA_SIGHTING_WRITER_BIN=/opt/kirra/world_sighting_writer
+User=kirra
+Group=kirra
+StateDirectory=kirra/world
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
