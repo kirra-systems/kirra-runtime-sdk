@@ -395,7 +395,11 @@ pub fn explain_route(text: &str) -> Option<ExplainRequest> {
     if let Some(_rest) = n.strip_prefix("explain ") {
         // Locate the same prefix in the original (case-insensitive) and
         // take the remainder as the raw subject.
-        let lower = text.to_lowercase();
+        // ASCII-only lowercasing keeps byte offsets identical to `text`
+        // (full Unicode lowercasing can change a char's byte length, e.g.
+        // the Kelvin sign), so the slice below always lands on the same
+        // boundary in the original.
+        let lower = text.to_ascii_lowercase();
         let prefix_end = lower.find("explain ")?;
         let subject = text[prefix_end + "explain ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > EXPLAIN_SUBJECT_MAX {
@@ -437,13 +441,13 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     // "is <subject> current" / "is <subject> fresh"
     for prefix in ["is ", "when was "] {
         if let Some(_rest) = n.strip_prefix(prefix) {
-            let lower = text.to_lowercase();
+            let lower = text.to_ascii_lowercase();
             let Some(prefix_end) = lower.find(prefix) else {
                 continue;
             };
             let subject_raw = text[prefix_end + prefix.len()..].trim();
             // Detect trailing currency words
-            let lower_subj = subject_raw.to_lowercase();
+            let lower_subj = subject_raw.to_ascii_lowercase();
             let (subject, is_currency) = if lower_subj.ends_with(" current") {
                 (
                     subject_raw[..subject_raw.len() - " current".len()].trim(),
@@ -478,7 +482,7 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     }
     // "how fresh is <subject>"
     if let Some(_rest) = n.strip_prefix("how fresh is ") {
-        let lower = text.to_lowercase();
+        let lower = text.to_ascii_lowercase();
         let prefix_end = lower.find("how fresh is ")?;
         let subject = text[prefix_end + "how fresh is ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
@@ -2982,6 +2986,39 @@ mod tests {
         );
         assert_eq!(where_route("where am I"), None);
         assert_eq!(where_route("tell me where the cup is"), None);
+    }
+
+    #[test]
+    fn unicode_address_keeps_exact_subjects_and_never_panics() {
+        // U+212A KELVIN SIGN lowercases to ASCII 'k' (3 bytes -> 1), so a
+        // full-Unicode lowercase shifts byte offsets. Repeated to push the
+        // shift past a char boundary.
+        let k = "par\u{212A}er ".repeat(6);
+        assert_eq!(
+            explain_route(&format!("{k}explain Cup_7")),
+            Some(ExplainRequest {
+                subject: Some("Cup_7".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}is Dock_A current")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}how fresh is Dock_A")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        // The subject itself may hold the Kelvin sign and is kept exactly.
+        assert_eq!(
+            explain_route("Mick, explain \u{212A}iln_2"),
+            Some(ExplainRequest {
+                subject: Some("\u{212A}iln_2".into())
+            })
+        );
     }
 
     #[test]
