@@ -30,7 +30,13 @@ ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascri
 
 
 def workbench_command(text):
+    # ASR can spell the same spoken destination as either one word or two.
+    # Normalize only that trailing compound, keeping every other token intact.
+    if any(mark in text for mark in '()[]'):
+        return None  # Keep uncertain/annotated speech out of motion commands.
     tokens = transcript_tokens(text)
+    if tokens[-2:] == ['work', 'bench']:
+        tokens[-2:] = ['workbench']
     # Require a leading, exact wake name and the complete destination command
     # in this utterance. A suffix, negation or extra instruction cannot drive.
     if not tokens or wake_hit(tokens[:1], [['mick']]) is None:

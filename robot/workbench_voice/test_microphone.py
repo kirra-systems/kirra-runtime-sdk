@@ -97,3 +97,13 @@ def test_cancel_pending_permission(demo):
             assert page.locator('#speed').inner_text() == '0.00 m/s'
         finally:
             browser.close()
+
+
+def test_recognition_spelling_variants(demo):
+    from server import workbench_command
+    assert workbench_command('Mick, go to the work bench.') == 'mick go to the workbench'
+    assert workbench_command('Mick, go to workbench!') == 'mick go to workbench'
+    assert workbench_command('Nick, go to the work bench.') is None
+    assert workbench_command('Mick, do not go to the work bench.') is None
+    assert workbench_command('Mick, go to the work bench then turn.') is None
+    assert workbench_command('Mick, [do not] go to the work bench.') is None
