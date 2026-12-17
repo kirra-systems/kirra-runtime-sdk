@@ -508,8 +508,10 @@ pub fn decide_sighting(
         Localization::OdometryOnly { travelled_m } => match policy.max_odometry_travel_m {
             None => return Err(SightingRefusal::OdometryNotAdmitted),
             Some(budget) => {
-                // Drift that cannot be measured (NaN) is not drift within budget.
-                if travelled_m.is_nan() || travelled_m > budget {
+                // Only a finite, non-negative distance within the budget is
+                // admitted: drift that is unmeasurable (NaN, infinite) or
+                // impossible (negative) is not drift within budget.
+                if !(travelled_m.is_finite() && (0.0..=budget).contains(&travelled_m)) {
                     return Err(SightingRefusal::OdometryDriftExceeded);
                 }
             }
@@ -873,7 +875,7 @@ mod tests {
             ..pose()
         };
         assert!(decide_sighting(&d, &within, &places(), &pol).is_ok());
-        for travelled_m in [5.01, f64::NAN] {
+        for travelled_m in [5.01, f64::NAN, f64::INFINITY, -0.1, f64::NEG_INFINITY] {
             let p = EgoPose {
                 localization: Localization::OdometryOnly { travelled_m },
                 ..pose()
