@@ -96,6 +96,7 @@ pub mod retention_sweeper;
 pub mod same_as_adjudication_record;
 pub mod schema;
 pub mod semantics;
+pub mod sighting_record;
 pub mod snapshot;
 pub mod subject_projection;
 
@@ -221,6 +222,17 @@ pub enum StoreError {
     DerivationCannotConfirm,
     /// SD-4, refused early for the same reason.
     SpatialClaimNeedsFrame,
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's valid time could not be written
+    /// on the store's System clock — it was seen on another clock domain, or
+    /// its instant does not fit the column. Refused rather than converted:
+    /// clock domains do not mix (`AOU-TIMESYNC-001`), so the conversion belongs
+    /// at the producing edge. See [`sighting_record`].
+    SightingClockDomain {
+        /// The clock the sighting was seen on.
+        domain: kirra_world::observation::ClockDomain,
+        /// The instant as seen, in that clock's milliseconds.
+        ms: u64,
+    },
     /// `KIRRA-WM-CLAIM-SHAPES-001` — an object-bearing claim requires a
     /// predicate.
     ///
@@ -460,6 +472,11 @@ impl std::fmt::Display for StoreError {
                 f,
                 "writer_class=derivation may not write claim_status=confirmed \
                  (KIRRA-WM-PROMOTION-001: clustering proposes, adjudication confirms)"
+            ),
+            Self::SightingClockDomain { domain, ms } => write!(
+                f,
+                "sighting seen at {ms} ms on the {domain:?} clock cannot be written on the \
+                 store's System clock (KIRRA-WM-SIGHTING-001; AOU-TIMESYNC-001)"
             ),
             Self::SpatialClaimNeedsFrame => write!(
                 f,
@@ -2271,6 +2288,72 @@ impl WorldStore {
             payload: payload.as_str(),
             payload_schema: candidate_record::CANDIDATE_PAYLOAD_SCHEMA,
             retention_class: candidate_record::CANDIDATE_RETENTION_CLASS,
+            trust: None,
+        })
+    }
+
+    /// Append one **sighting** — the sanctioned write door for
+    /// `KIRRA-WM-SIGHTING-001` slice 2.
+    ///
+    /// Takes an already-decided [`SightingClaim`](kirra_world::sighting::SightingClaim):
+    /// the only way to hold one is through `decide_sighting`, so a refused
+    /// detection cannot reach this method. Every field that carries meaning is
+    /// pinned here or read from the claim — see [`sighting_record`]:
+    ///
+    /// * `writer_class` [`WriterClass::Sensor`], `claim_status`
+    ///   [`ClaimStatus::Confirmed`] (ruling 1), trust axes unlabelled — the
+    ///   row's axes are a function of these pinned columns;
+    /// * `kind` `sighting`, `predicate` `last_seen_at` (ruling 2);
+    /// * `subject` the normalized label with no subject label (ruling 4);
+    /// * `map_id` / `frame_id` the place set's (ruling 5);
+    /// * `valid_from_ms` the claim's own `seen_at`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SightingClockDomain`] when the sighting was not seen on
+    /// the System clock; otherwise whatever [`Self::append`] raises.
+    pub fn append_sighting(
+        &mut self,
+        row: &sighting_record::SightingRow<'_>,
+        claim: &kirra_world::sighting::SightingClaim,
+    ) -> Result<i64, StoreError> {
+        let valid_from_ms = sighting_record::sighting_valid_from_ms(claim).ok_or(
+            StoreError::SightingClockDomain {
+                domain: claim.seen_at().domain,
+                ms: claim.seen_at().ms,
+            },
+        )?;
+        let payload = sighting_record::encode_sighting(claim);
+
+        self.append(&NewEvent {
+            event_id: row.event_id,
+            observation_id: row.observation_id,
+            txn_time_ms: row.txn_time_ms,
+            valid_from_ms,
+            valid_to_ms: None,
+            source: row.source,
+            source_version: row.source_version,
+            // The pinned fields. See this method's docs.
+            writer_class: WriterClass::Sensor,
+            claim_status: ClaimStatus::Confirmed,
+            // A direct observation rests on no earlier observation.
+            provenance: &[],
+            frame_id: Some(claim.frame()),
+            map_id: Some(claim.map()),
+            kind: sighting_record::SIGHTING_KIND,
+            subject: claim.label(),
+            // Ruling 4: a label is not an entity, and `Unbound` / `Candidate`
+            // are not storable, so the subject stays unlabelled.
+            subject_ref: None,
+            predicate: Some(sighting_record::SIGHTING_PREDICATE_TOKEN),
+            object: Some(claim.place()),
+            payload: payload.as_str(),
+            payload_schema: sighting_record::SIGHTING_PAYLOAD_SCHEMA,
+            retention_class: sighting_record::SIGHTING_RETENTION_CLASS,
+            // Unlabelled, deliberately — see `sighting_record` § "Trust axes".
+            // Storing `claim.trust()` (Pending) would force
+            // `claim_status = candidate` under the v2 CHECK and hide the
+            // sighting from every read.
             trust: None,
         })
     }
