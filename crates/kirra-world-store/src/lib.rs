@@ -96,6 +96,7 @@ pub mod retention_sweeper;
 pub mod same_as_adjudication_record;
 pub mod schema;
 pub mod semantics;
+pub mod sighting_record;
 pub mod snapshot;
 pub mod subject_projection;
 
@@ -221,6 +222,31 @@ pub enum StoreError {
     DerivationCannotConfirm,
     /// SD-4, refused early for the same reason.
     SpatialClaimNeedsFrame,
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's valid time could not be written
+    /// on the store's System clock — it was seen on another clock domain, or
+    /// its instant does not fit the column. Refused rather than converted:
+    /// clock domains do not mix (`AOU-TIMESYNC-001`), so the conversion belongs
+    /// at the producing edge. See [`sighting_record`].
+    SightingClockDomain {
+        /// The clock the sighting was seen on.
+        domain: kirra_world::observation::ClockDomain,
+        /// The instant as seen, in that clock's milliseconds.
+        ms: u64,
+    },
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's capture instant is later than the
+    /// transaction time of the row recording it. Refused: the store cannot have
+    /// learned of a sighting before it happened, and a future-dated head would
+    /// hide the label's previous sighting until its capture time arrived.
+    SightingAfterTransaction {
+        /// When the thing was seen (System-clock ms).
+        seen_ms: i64,
+        /// When the row says the store learned of it.
+        txn_time_ms: i64,
+    },
+    /// `KIRRA-WM-SIGHTING-001`: [`WorldStore::append`] was asked to write a
+    /// row of kind `sighting`. Only [`WorldStore::append_sighting`] may, so
+    /// every stored sighting passed `decide_sighting`.
+    SightingKindReserved,
     /// `KIRRA-WM-CLAIM-SHAPES-001` — an object-bearing claim requires a
     /// predicate.
     ///
@@ -460,6 +486,24 @@ impl std::fmt::Display for StoreError {
                 f,
                 "writer_class=derivation may not write claim_status=confirmed \
                  (KIRRA-WM-PROMOTION-001: clustering proposes, adjudication confirms)"
+            ),
+            Self::SightingClockDomain { domain, ms } => write!(
+                f,
+                "sighting seen at {ms} ms on the {domain:?} clock cannot be written on the \
+                 store's System clock (KIRRA-WM-SIGHTING-001; AOU-TIMESYNC-001)"
+            ),
+            Self::SightingAfterTransaction {
+                seen_ms,
+                txn_time_ms,
+            } => write!(
+                f,
+                "sighting seen at {seen_ms} ms is later than its row's transaction time \
+                 {txn_time_ms} ms (KIRRA-WM-SIGHTING-001)"
+            ),
+            Self::SightingKindReserved => write!(
+                f,
+                "kind `sighting` may only be written through append_sighting \
+                 (KIRRA-WM-SIGHTING-001)"
             ),
             Self::SpatialClaimNeedsFrame => write!(
                 f,
@@ -1510,7 +1554,25 @@ impl WorldStore {
     /// `CHECK` is the guarantee, and these give the caller a message naming the
     /// rule. Removing them would not weaken the store; removing the `CHECK`s
     /// would.
+    ///
+    /// # The `sighting` kind is reserved
+    ///
+    /// A row of kind [`sighting_record::SIGHTING_KIND`] is refused here
+    /// ([`StoreError::SightingKindReserved`]): the only way to write one is
+    /// [`Self::append_sighting`], which takes a claim `decide_sighting`
+    /// admitted. That is what makes a stored sighting's unstored trust axes
+    /// derivable — `sighting_record` § "Trust axes" — rather than a convention
+    /// any caller of this raw door could break.
     pub fn append(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
+        if e.kind == sighting_record::SIGHTING_KIND {
+            return Err(StoreError::SightingKindReserved);
+        }
+        self.append_event(e)
+    }
+
+    /// [`Self::append`] without the reserved-kind refusal. Private: the typed
+    /// doors that pin their own kind call this, and nothing else may.
+    fn append_event(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
         if e.writer_class == WriterClass::LlmCandidate && e.claim_status == ClaimStatus::Confirmed {
             return Err(StoreError::LlmCannotConfirm);
         }
@@ -2271,6 +2333,84 @@ impl WorldStore {
             payload: payload.as_str(),
             payload_schema: candidate_record::CANDIDATE_PAYLOAD_SCHEMA,
             retention_class: candidate_record::CANDIDATE_RETENTION_CLASS,
+            trust: None,
+        })
+    }
+
+    /// Append one **sighting** — the sanctioned write door for
+    /// `KIRRA-WM-SIGHTING-001` slice 2.
+    ///
+    /// Takes an already-decided [`SightingClaim`](kirra_world::sighting::SightingClaim):
+    /// the only way to hold one is through `decide_sighting`, so a refused
+    /// detection cannot reach this method. Every field that carries meaning is
+    /// pinned here or read from the claim — see [`sighting_record`]:
+    ///
+    /// * `writer_class` [`WriterClass::Sensor`], `claim_status`
+    ///   [`ClaimStatus::Confirmed`] (ruling 1), trust axes unlabelled — the
+    ///   row's axes are a function of these pinned columns;
+    /// * `kind` `sighting`, `predicate` `last_seen_at` (ruling 2);
+    /// * `subject` the normalized label with no subject label (ruling 4);
+    /// * `map_id` / `frame_id` the place set's (ruling 5);
+    /// * `valid_from_ms` the claim's own `seen_at`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SightingClockDomain`] when the sighting was not seen on
+    /// the System clock, [`StoreError::SightingAfterTransaction`] when it was
+    /// seen after the row's transaction time; otherwise whatever
+    /// [`Self::append`] raises.
+    pub fn append_sighting(
+        &mut self,
+        row: &sighting_record::SightingRow<'_>,
+        claim: &kirra_world::sighting::SightingClaim,
+    ) -> Result<i64, StoreError> {
+        let valid_from_ms = sighting_record::sighting_valid_from_ms(claim).ok_or(
+            StoreError::SightingClockDomain {
+                domain: claim.seen_at().domain,
+                ms: claim.seen_at().ms,
+            },
+        )?;
+        // A fact cannot be learned before it happened. Admitting one would
+        // let a future-dated sighting become the projection head for its label
+        // while `validity_at` still reads it as not yet in force — hiding the
+        // previous sighting with nothing readable in its place.
+        if valid_from_ms > row.txn_time_ms {
+            return Err(StoreError::SightingAfterTransaction {
+                seen_ms: valid_from_ms,
+                txn_time_ms: row.txn_time_ms,
+            });
+        }
+        let payload = sighting_record::encode_sighting(claim);
+
+        self.append_event(&NewEvent {
+            event_id: row.event_id,
+            observation_id: row.observation_id,
+            txn_time_ms: row.txn_time_ms,
+            valid_from_ms,
+            valid_to_ms: None,
+            source: row.source,
+            source_version: row.source_version,
+            // The pinned fields. See this method's docs.
+            writer_class: WriterClass::Sensor,
+            claim_status: ClaimStatus::Confirmed,
+            // A direct observation rests on no earlier observation.
+            provenance: &[],
+            frame_id: Some(claim.frame()),
+            map_id: Some(claim.map()),
+            kind: sighting_record::SIGHTING_KIND,
+            subject: claim.label(),
+            // Ruling 4: a label is not an entity, and `Unbound` / `Candidate`
+            // are not storable, so the subject stays unlabelled.
+            subject_ref: None,
+            predicate: Some(sighting_record::SIGHTING_PREDICATE_TOKEN),
+            object: Some(claim.place()),
+            payload: payload.as_str(),
+            payload_schema: sighting_record::SIGHTING_PAYLOAD_SCHEMA,
+            retention_class: sighting_record::SIGHTING_RETENTION_CLASS,
+            // Unlabelled, deliberately — see `sighting_record` § "Trust axes".
+            // Storing `claim.trust()` (Pending) would force
+            // `claim_status = candidate` under the v2 CHECK and hide the
+            // sighting from every read.
             trust: None,
         })
     }

@@ -6198,10 +6198,34 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
 1. [x] Pure sighting core — `kirra_world::sighting` (`decide_sighting`,
        `PlaceSet`, `SightingPolicy`, `SightingRefusal`, `SightingTally`).
        Baselined in `ci/orphan_cores_baseline.json` until slice 2 consumes it.
-2. [ ] `RecordSighting` on `CommandEngine` plus rule 2's freshness row.
-3. [ ] Writer process with a JSONL replay source.
+2. [x] `RecordSighting` on `CommandEngine` plus rule 2's freshness row —
+       `WorldStore::append_sighting` (`kirra_world_store::sighting_record`)
+       pins writer class `sensor`, status `confirmed`, kind `sighting`,
+       predicate `last_seen_at`, the claim's map/frame and its `seen_at` as
+       valid-from; a Boundary-clock sighting refuses
+       (`StoreError::SightingClockDomain`), as does one captured after its
+       row's transaction time (`SightingAfterTransaction`). Kind `sighting` is
+       reserved: the raw `append` refuses it (`SightingKindReserved`). Orphan
+       baseline entry healed.
+3. [ ] Writer process with a JSONL replay source. **Precondition:** show
+       retention stays bounded under continuous recording. Sightings are
+       `raw`, but a never-re-sighted label keeps its last sighting as a
+       projection head (never compacted), and nothing protects a sighting an
+       incident cites (`sighting_record` § "Retention").
 4. [ ] Mick "where is X?" route plus the `Resolve` query.
 5. [ ] R2 install units for the writer, explain and retention services.
+
+**Finding (slice 2): ruling 1 cannot be stored as written.** Schema v2 makes
+`claim_status` derived from a stored adjudication (`confirmed` exactly when
+adjudication is `Confirmed`), and every read admits only `confirmed` rows. A
+row carrying `TrustAxes::observed()` (Pending) is therefore a candidate no read
+returns. Slice 2 writes sightings `confirmed` with the axes unlabelled, as
+every confirmed observation in the store is today; the axes are recoverable
+because kind `sighting` is reserved to this door, which only admits
+`TrustAxes::observed()` (both pinned by tests). Open, for the World Model owner:
+should reads admit Pending observations, so Observed-state rows can carry
+their axes? **Ruled 2026-12-17 by Justin Looney: store unlabelled, readable
+now.** Whether reads should admit Pending observations stays open.
 
 Open: which detector feeds the R2 (nothing produces labelled detections there
 today), whether map-frame localization exists or only odometry, and which named
