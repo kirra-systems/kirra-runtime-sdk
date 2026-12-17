@@ -179,6 +179,17 @@ pub fn parse_config(text: &str) -> Result<WriterConfig, ConfigError> {
     Ok(WriterConfig { places, policy })
 }
 
+/// A timestamp the store can hold. The log's columns are `i64`, so a `u64`
+/// past `i64::MAX` is refused here, per line, rather than by the store,
+/// where it would stop the whole replay.
+fn ms_field(o: &Value, key: &str) -> Result<u64, String> {
+    let ms = u64_field(o, key)?;
+    if i64::try_from(ms).is_err() {
+        return Err(format!("`{key}` is past the store's time range"));
+    }
+    Ok(ms)
+}
+
 fn system(ms: u64) -> DomainInstant {
     DomainInstant {
         ms,
@@ -221,7 +232,7 @@ pub fn parse_record(line: &str) -> Result<(Detection, EgoPose), String> {
         y_m: f64_field(&v, "y_m")?,
         score,
         calibration,
-        at: system(u64_field(&v, "seen_at_ms")?),
+        at: system(ms_field(&v, "seen_at_ms")?),
     };
     let p = field(&v, "pose")?;
     let localization = match str_field(p, "localization")? {
@@ -236,7 +247,7 @@ pub fn parse_record(line: &str) -> Result<(Detection, EgoPose), String> {
         x_m: f64_field(p, "x_m")?,
         y_m: f64_field(p, "y_m")?,
         heading_rad: f64_field(p, "heading_rad")?,
-        at: system(u64_field(p, "at_ms")?),
+        at: system(ms_field(p, "at_ms")?),
         map: MapId::new(str_field(p, "map")?).map_err(|e| format!("`pose.map`: {e:?}"))?,
         frame: FrameId::new(str_field(p, "frame")?).map_err(|e| format!("`pose.frame`: {e:?}"))?,
         localization,
@@ -315,17 +326,42 @@ pub fn replay<R: BufRead>(
     mut now_ms: impl FnMut() -> i64,
 ) -> Result<ReplayReport, ReplayError> {
     let mut report = ReplayReport::default();
-    for line in input.lines() {
-        let line = line.map_err(ReplayError::Io)?;
+    let mut input = input;
+    let mut buf: Vec<u8> = Vec::with_capacity(MAX_LINE_BYTES + 1);
+    loop {
+        // Bounded read: never hold more than MAX_LINE_BYTES + 1 bytes of a
+        // line. An over-long physical line is drained without being kept and
+        // counted once.
+        buf.clear();
+        let n = <&mut R as std::io::Read>::take(&mut input, MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf)
+            .map_err(ReplayError::Io)?;
+        if n == 0 {
+            break;
+        }
+        let terminated = buf.last() == Some(&b'\n');
+        if terminated {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if !terminated && buf.len() > MAX_LINE_BYTES {
+            input.skip_until(b'\n').map_err(ReplayError::Io)?;
+            report.lines += 1;
+            report.refuse(MALFORMED);
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            report.lines += 1;
+            report.refuse(MALFORMED);
+            continue;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         report.lines += 1;
-        if trimmed.len() > MAX_LINE_BYTES {
-            report.refuse(MALFORMED);
-            continue;
-        }
         let Ok((detection, pose)) = parse_record(trimmed) else {
             report.refuse(MALFORMED);
             continue;

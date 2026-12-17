@@ -338,65 +338,100 @@ impl WorldStore {
             )
             .optional()?
             .flatten();
-        let mut end = protected.map_or(newest, |p| (p - 1).min(newest));
+        let end = protected.map_or(newest, |p| (p - 1).min(newest));
         if end < from {
             return Ok(Vec::new());
         }
 
-        // One more head than the span budget, so the window can be cut short
-        // just before it: a span ending past an unfetched head would contain
-        // that head and be refused.
-        let limit = i64::try_from(MAX_AROUND_HEAD_SPANS_PER_PASS + 1).unwrap_or(i64::MAX);
-        let heads: Vec<i64> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT e.generation FROM world_events e
-                 JOIN world_current c ON c.generation = e.generation
-                 WHERE e.generation BETWEEN ?1 AND ?2
-                 ORDER BY e.generation LIMIT ?3",
-            )?;
-            let rows = stmt.query_map(params![from, end, limit], |r| r.get::<_, i64>(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let mut heads = heads;
-        if heads.len() > MAX_AROUND_HEAD_SPANS_PER_PASS {
-            if let Some(cut) = heads.pop() {
-                end = cut - 1;
-            }
-        }
-
-        // The gaps: before the first head, between each pair, after the last.
-        let mut gaps: Vec<(i64, i64)> = Vec::new();
-        let mut cursor = from;
-        for &h in &heads {
-            if h > cursor {
-                gaps.push((cursor, h - 1));
-            }
-            cursor = h + 1;
-        }
-        if cursor <= end {
-            gaps.push((cursor, end));
-        }
-
+        // Walk the heads in pages, compacting the rows between them. The
+        // budget counts compactions actually made, not heads seen, so a pass
+        // never stalls on a stretch of heads whose gaps are already empty
+        // (the earlier "first 64 heads" window did exactly that once 65 old
+        // heads remained). Each page starts past the last head, so the walk
+        // always advances and ends at `end`.
+        const HEAD_PAGE: i64 = 256;
         let mut done = Vec::new();
-        for (lo, hi) in gaps.into_iter().take(MAX_AROUND_HEAD_SPANS_PER_PASS) {
-            // Tighten the gap to the rows still present. An earlier pass may
-            // have compacted part of it already, and its citation is keyed by
-            // its `lo_generation`: reusing that `lo` for the rows behind it
-            // would collide with the earlier citation. Measured, not guessed —
-            // the slice-3 bound test hit exactly that on its second pass.
+        let mut cursor = from;
+        while cursor <= end {
+            let heads: Vec<i64> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT e.generation FROM world_events e
+                     JOIN world_current c ON c.generation = e.generation
+                     WHERE e.generation BETWEEN ?1 AND ?2
+                     ORDER BY e.generation LIMIT ?3",
+                )?;
+                let rows =
+                    stmt.query_map(params![cursor, end, HEAD_PAGE], |r| r.get::<_, i64>(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let last_page = i64::try_from(heads.len()).unwrap_or(i64::MAX) < HEAD_PAGE;
+            let mut gaps: Vec<(i64, i64)> = Vec::new();
+            for &h in &heads {
+                if h > cursor {
+                    gaps.push((cursor, h - 1));
+                }
+                cursor = h + 1;
+            }
+            if last_page {
+                if cursor <= end {
+                    gaps.push((cursor, end));
+                }
+                cursor = end + 1;
+            }
+            for (lo, hi) in gaps {
+                for (first, last) in self.compactable_runs(lo, hi)? {
+                    self.compact_range(first, last, now_ms)?;
+                    done.push((first, last));
+                    if done.len() >= MAX_AROUND_HEAD_SPANS_PER_PASS {
+                        return Ok(done);
+                    }
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    /// The runs of rows in a head-free gap that can each be compacted as one
+    /// span: the gap split at every existing citation (a span may not cross
+    /// one — `CitationInRange`), each piece tightened to the rows still
+    /// present (an empty piece is skipped; reusing a cited `lo` would collide
+    /// with that citation's key — the slice-3 bound test hit exactly that).
+    fn compactable_runs(&self, lo: i64, hi: i64) -> Result<Vec<(i64, i64)>, StoreError> {
+        let cited: Vec<(i64, i64)> = if self.has_table("compaction_citations")? {
+            let mut stmt = self.conn.prepare(
+                "SELECT lo_generation, hi_generation FROM compaction_citations
+                 WHERE lo_generation <= ?2 AND hi_generation >= ?1
+                 ORDER BY lo_generation",
+            )?;
+            let rows = stmt.query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
+        };
+        let mut pieces = Vec::new();
+        let mut start = lo;
+        for (c_lo, c_hi) in cited {
+            if c_lo > start {
+                pieces.push((start, c_lo - 1));
+            }
+            start = start.max(c_hi + 1);
+        }
+        if start <= hi {
+            pieces.push((start, hi));
+        }
+        let mut runs = Vec::new();
+        for (a, b) in pieces {
             let (first, last): (Option<i64>, Option<i64>) = self.conn.query_row(
                 "SELECT MIN(generation), MAX(generation) FROM world_events
                  WHERE generation BETWEEN ?1 AND ?2",
-                params![lo, hi],
+                params![a, b],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let (Some(first), Some(last)) = (first, last) else {
-                continue;
-            };
-            self.compact_range(first, last, now_ms)?;
-            done.push((first, last));
+            if let (Some(first), Some(last)) = (first, last) {
+                runs.push((first, last));
+            }
         }
-        Ok(done)
+        Ok(runs)
     }
 }
 
@@ -662,6 +697,85 @@ mod tests {
             s.projection_state_digest().unwrap(),
             before,
             "a rebuild must still reproduce the fold — heads were never removed"
+        );
+    }
+
+    /// Past the first page of old heads, a pass still reaches eligible rows:
+    /// the budget counts compactions, not heads seen. (Review finding on
+    /// #1511: with 65+ old heads the earlier window never moved.)
+    #[test]
+    fn many_old_heads_do_not_stall_the_pass() {
+        let mut s = WorldStore::open(&tmp("many-heads")).unwrap();
+        let heads = i64::try_from(MAX_AROUND_HEAD_SPANS_PER_PASS).unwrap() + 6;
+        for g in 1..=heads {
+            append(
+                &mut s,
+                &format!("h-{g}"),
+                &format!("once-{g}"),
+                g * 1000,
+                g * 1000,
+                "raw",
+            );
+        }
+        for k in 1..=3 {
+            let g = heads + k;
+            append(&mut s, &format!("c-{k}"), "cup", g * 1000, g * 1000, "raw");
+        }
+        s.rebuild_projections().unwrap();
+
+        let report = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass");
+        assert_eq!(report.around_heads, vec![(heads + 1, heads + 2)]);
+        assert!(!report.is_pinned());
+        s.verify_chain().expect("chain intact");
+    }
+
+    /// A gap holding an earlier citation is compacted either side of it,
+    /// never across it. (Review finding on #1511: heads 3 and 5 superseded
+    /// after 2 and 4 were cited made one span 3..5 over the citation at 4.)
+    #[test]
+    fn a_later_pass_compacts_either_side_of_an_earlier_citation() {
+        let mut s = WorldStore::open(&tmp("around-citation")).unwrap();
+        for (g, subject) in [
+            (1, "ghost"),
+            (2, "p"),
+            (3, "a"),
+            (4, "q"),
+            (5, "b"),
+            (6, "p"),
+            (7, "q"),
+        ] {
+            append(
+                &mut s,
+                &format!("e-{g}"),
+                subject,
+                g * DAY_MS,
+                g * DAY_MS,
+                "raw",
+            );
+        }
+        s.rebuild_projections().unwrap();
+        let first = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass 1");
+        assert_eq!(first.around_heads, vec![(2, 2), (4, 4)]);
+
+        append(&mut s, "e-8", "a", 8 * DAY_MS, 8 * DAY_MS, "raw");
+        append(&mut s, "e-9", "b", 9 * DAY_MS, 9 * DAY_MS, "raw");
+        s.rebuild_projections().unwrap();
+        let second = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass 2");
+        assert_eq!(second.around_heads, vec![(3, 3), (5, 5)]);
+        s.verify_chain()
+            .expect("chain intact across four citations");
+        assert!(
+            matches!(
+                s.compact_range(2, 4, 100 * DAY_MS),
+                Err(StoreError::CitationInRange { lo_generation: 2 })
+            ),
+            "the store itself refuses a span over an existing citation"
         );
     }
 

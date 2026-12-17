@@ -144,3 +144,36 @@ fn an_overlong_line_is_refused_unparsed() {
     drop(store);
     cleanup(&path);
 }
+
+#[test]
+fn bad_lines_are_refused_one_by_one_and_the_rest_still_record() {
+    let path = tmp("per-line");
+    let mut store = WorldStore::open(&path).expect("open");
+    let max = kirra_world_sighting_writer::MAX_LINE_BYTES;
+    let padded = format!(
+        "{}{}",
+        " ".repeat(max),
+        record("pad", 2.0, 0.9, T0, "map_localized")
+    );
+    let huge_unterminated_tail = "y".repeat(3 * max);
+    let past_i64 = record("far cup", 2.0, 0.9, T0, "map_localized")
+        .replace(&T0.to_string(), "9223372036854775808");
+    let src = [
+        padded,
+        past_i64,
+        record("red cup", 2.0, 0.9, T0, "map_localized"),
+        huge_unterminated_tail,
+    ]
+    .join("\n");
+    let report = run(&mut store, &src);
+    assert_eq!(report.lines, 4, "{report}");
+    assert_eq!(report.recorded, 1, "{report}");
+    assert_eq!(report.refused.get(MALFORMED), Some(&3), "{report}");
+    let now = i64::try_from(T0).expect("ms") + 60_000;
+    assert_eq!(
+        where_is(&store, "red cup", now).as_deref(),
+        Some("workbench")
+    );
+    drop(store);
+    cleanup(&path);
+}

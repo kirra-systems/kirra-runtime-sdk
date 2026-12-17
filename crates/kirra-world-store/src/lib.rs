@@ -410,6 +410,13 @@ pub enum StoreError {
         /// The subject whose current claim it defines.
         subject: String,
     },
+    /// A compaction window overlapped an existing citation. A second citation
+    /// over the same generations would leave the first unreachable and break
+    /// `verify_chain`; the caller must compact either side of it instead.
+    CitationInRange {
+        /// The overlapped citation's first generation.
+        lo_generation: i64,
+    },
     /// Generations are missing with no citation explaining them. This is what
     /// stops a span being deleted quietly.
     UncitedGap {
@@ -569,6 +576,11 @@ impl std::fmt::Display for StoreError {
                 "generation {generation} defines the current claim for `{subject}`; \
                  compacting it would make a projection rebuild diverge from the \
                  incremental fold"
+            ),
+            Self::CitationInRange { lo_generation } => write!(
+                f,
+                "the window overlaps the compaction citation starting at generation \
+                 {lo_generation}; compact either side of it, never across it"
             ),
             Self::UncitedGap { generation } => write!(
                 f,
@@ -5340,6 +5352,23 @@ impl WorldStore {
             }
         }
 
+        // --- refusal 3: an existing citation ------------------------------
+        if self.has_table("compaction_citations")? {
+            let overlapped: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT lo_generation FROM compaction_citations
+                     WHERE lo_generation <= ?2 AND hi_generation >= ?1
+                     ORDER BY lo_generation ASC LIMIT 1",
+                    params![lo, hi],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(lo_generation) = overlapped {
+                return Err(StoreError::CitationInRange { lo_generation });
+            }
+        }
+
         // --- the span itself ----------------------------------------------
         let (event_count, range_digest, chain_after) = self.summarize_range(lo, hi)?;
         if event_count == 0 {
@@ -5368,11 +5397,20 @@ impl WorldStore {
         // Note the `?`: a failure to read the citations must surface, not
         // silently fall through to GENESIS and mint a citation that claims the
         // chain starts here.
-        let citation_below: Option<(i64, String)> = self
-            .load_citations()?
-            .values()
-            .rfind(|c| c.hi_generation < lo)
-            .map(|c| (c.hi_generation, c.chain_after.clone()));
+        // The nearest one only: an ordered point lookup, not the whole
+        // compaction history.
+        let citation_below: Option<(i64, String)> = if self.has_table("compaction_citations")? {
+            self.conn
+                .query_row(
+                    "SELECT hi_generation, chain_after FROM compaction_citations
+                     WHERE hi_generation < ?1 ORDER BY hi_generation DESC LIMIT 1",
+                    params![lo],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+        } else {
+            None
+        };
         let chain_before: String = match (surviving_below, citation_below) {
             (Some((row, d)), Some((cited, after))) => {
                 if cited > row {
