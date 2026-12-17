@@ -3,12 +3,14 @@
 # One drain of the sighting INBOX into Kirra World: every
 # /var/lib/kirra/world/inbox/*.jsonl file (detection + pose records) is
 # replayed by the kirra-world-sighting-writer `world_sighting_writer` binary,
-# then moved to done/ (written) or failed/ (the store or the config refused
-# it). Started by kirra-world-sighting-writer.path whenever a file lands.
+# then moved to done/<stamp>/ (written) or failed/<stamp>/ (the store or the
+# config refused it), keeping its name. Started by kirra-world-sighting-writer.path whenever a file lands.
 #
 # Producers write `name.jsonl.part` and RENAME it to `name.jsonl` when
 # complete, so a half-written file is never read. Replay is idempotent per
-# record, so re-dropping a file from failed/ after a fix is safe.
+# record and keyed on the inbox path, so moving failed/<stamp>/name.jsonl back
+# to inbox/name.jsonl after a fix records only what was not written before.
+# Archives age out (KIRRA_WORLD_{DONE,FAILED}_KEEP_DAYS below).
 #
 # The writer only RECORDS where something was seen; it has no motion authority
 # and no network (Fence A, ci/check_kirra_world_bidirectional_fence.py). Does
@@ -22,6 +24,11 @@
 Description=Kirra World sighting writer (drain the inbox into the store)
 Documentation=https://github.com/kirra-systems/kirra-runtime-sdk/blob/main/docs/design/WM_SCOPE.md
 ConditionPathExists=/etc/kirra/world/sighting_config.json
+# Every inbox batch is one start of this oneshot, and the default start-rate
+# limit counts successful starts too: six small batches inside ten seconds
+# would trip it, fail the .path unit and leave later sightings undrained. A
+# bad file cannot loop (the drain moves it to failed/), so no limit is needed.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -30,6 +37,10 @@ Environment=KIRRA_WORLD_DB=/var/lib/kirra/world/world.sqlite
 Environment=KIRRA_SIGHTING_CONFIG=/etc/kirra/world/sighting_config.json
 Environment=KIRRA_WORLD_INBOX=/var/lib/kirra/world/inbox
 Environment=KIRRA_SIGHTING_WRITER_BIN=/opt/kirra/world_sighting_writer
+# Archive bounds (days): written files are kept a week, failed ones a month
+# so there is time to fix and re-drop them.
+Environment=KIRRA_WORLD_DONE_KEEP_DAYS=7
+Environment=KIRRA_WORLD_FAILED_KEEP_DAYS=30
 User=kirra
 Group=kirra
 StateDirectory=kirra/world

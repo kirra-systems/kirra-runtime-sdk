@@ -95,7 +95,10 @@ echo "  installed units + KIRRA_WORLD_EXPLAIN_URL drop-ins on kirra-mick, kirra-
 
 echo "== 5. enable + start =="
 systemctl daemon-reload
-systemctl enable --now kirra-world-explain.service kirra-world-retention.service >/dev/null
+systemctl enable kirra-world-explain.service kirra-world-retention.service >/dev/null
+# restart, not just start: on a re-install the new binaries and unit settings
+# must replace the running processes.
+systemctl restart kirra-world-explain.service kirra-world-retention.service
 systemctl enable kirra-world-sighting-writer.path >/dev/null
 systemctl start kirra-world-sighting-writer.path || true
 for mick in kirra-mick kirra-mick-chat; do

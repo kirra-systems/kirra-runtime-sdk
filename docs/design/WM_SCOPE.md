@@ -6255,9 +6255,12 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
        no secrets file, and share ONE store (`/var/lib/kirra/world/world.sqlite`);
        retention and the writer have no network; explain binds
        `127.0.0.1:8120`. The writer drains `inbox/*.jsonl` (producers rename
-       from `.part`) to `done/` or `failed/` — moved, never retried in place,
-       so a bad file cannot spin the trigger; replay is idempotent, so a fixed
-       file is re-dropped. The `.path` watch waits for
+       from `.part`) to `done/<stamp>/` or `failed/<stamp>/` under its own
+       name — moved, never retried in place, so a bad file cannot spin the
+       trigger; replay identity includes the inbox path, so moving a fixed
+       file back to `inbox/<name>` skips its committed lines. Archives age
+       out (7 days done, 30 failed); the per-batch oneshot has no start-rate
+       limit. The `.path` watch waits for
        `/etc/kirra/world/sighting_config.json`, which the installer never
        writes: the place set is this robot's calibration, with no default. A
        drop-in sets `KIRRA_WORLD_EXPLAIN_URL` on `kirra-mick` and

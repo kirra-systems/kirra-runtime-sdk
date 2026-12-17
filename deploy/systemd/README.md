@@ -153,8 +153,11 @@ sudo systemctl start kirra-world-sighting-writer.path
 ```
 
 Producers write `name.jsonl.part` and rename it to `name.jsonl` when complete.
-Replay is idempotent per record, so a file moved to `failed/` can be moved
-back into the inbox once the cause is fixed. The store lives at
+Each file is archived under its own name in `done/<stamp>/` or
+`failed/<stamp>/`. Replay is idempotent per record and keyed on the inbox
+path, so once the cause is fixed, moving `failed/<stamp>/name.jsonl` back to
+`inbox/name.jsonl` records only what was not written before. Archives age
+out after 7 days (`done/`) and 30 days (`failed/`). The store lives at
 `/var/lib/kirra/world/world.sqlite`; `uninstall.sh` removes the units and keeps
 the store unless `--purge`.
 

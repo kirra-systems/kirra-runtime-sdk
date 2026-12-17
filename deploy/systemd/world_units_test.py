@@ -98,6 +98,15 @@ def static_checks() -> None:
         text = (HERE / unit).read_text()
         check(settings(text, "PrivateNetwork") == ["true"], f"{unit}: has no network")
 
+    writer_unit = (HERE / "kirra-world-sighting-writer.service").read_text()
+    check(settings(writer_unit, "StartLimitIntervalSec") == ["0"],
+          "the per-batch drain is not start-rate limited")
+    keeps = sorted(v for v in settings(writer_unit, "Environment") if "_KEEP_DAYS=" in v)
+    check(keeps == ["KIRRA_WORLD_DONE_KEEP_DAYS=7", "KIRRA_WORLD_FAILED_KEEP_DAYS=30"],
+          "the drain's archives are bounded by age", str(keeps))
+    check("systemctl restart kirra-world-explain.service kirra-world-retention.service" in INSTALL,
+          "a re-install restarts the running World services")
+
     path = (HERE / "kirra-world-sighting-writer.path").read_text()
     check(settings(path, "Unit") == ["kirra-world-sighting-writer.service"],
           "the .path unit activates only the writer")
@@ -126,6 +135,8 @@ def run_drain(root: Path, writer: str, extra_env: dict[str, str] | None = None,
         "KIRRA_SIGHTING_WRITER_BIN": writer,
         "KIRRA_WORLD_DB": str(root / "world.sqlite"),
         "KIRRA_SIGHTING_CONFIG": str(root / "config.json"),
+        "KIRRA_WORLD_DONE_KEEP_DAYS": "7",
+        "KIRRA_WORLD_FAILED_KEEP_DAYS": "30",
     }
     env.update(extra_env or {})
     for key in drop:
@@ -133,8 +144,13 @@ def run_drain(root: Path, writer: str, extra_env: dict[str, str] | None = None,
     return subprocess.run(["bash", str(DRAIN)], env=env, capture_output=True, text=True, timeout=120)
 
 
+def archived(d: Path) -> list[Path]:
+    """Files under d/<stamp>/, the drain's archive layout."""
+    return sorted(p for p in d.glob("*/*") if p.is_file()) if d.exists() else []
+
+
 def names(d: Path) -> list[str]:
-    return sorted(p.name.split("-", 1)[1] for p in d.iterdir()) if d.exists() else []
+    return sorted(p.name for p in archived(d))
 
 
 def drain_with_stub() -> None:
@@ -167,6 +183,37 @@ def drain_with_stub() -> None:
               "drain: a half-written .part file is left alone")
         check("b.jsonl failed" in r.stderr, "drain: the failure is named in the log", r.stderr)
 
+        # Bad archive bounds refuse before anything moves.
+        (root / "inbox" / "d.jsonl").write_text("{}\n")
+        r = run_drain(root, str(stub), extra_env={"KIRRA_WORLD_DONE_KEEP_DAYS": "0"})
+        check(r.returncode != 0 and (root / "inbox" / "d.jsonl").exists(),
+              "drain: a non-positive keep-days refuses and moves nothing", r.stderr)
+
+
+def drain_prunes_archives() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "inbox").mkdir()
+        stub = root / "stub_writer.sh"
+        stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+        stub.chmod(0o755)
+        day = 86400
+        now = time.time()
+        aged = {
+            "done/old": 8, "done/fresh": 2,
+            "failed/old": 8, "failed/ancient": 31,
+        }
+        for rel, days in aged.items():
+            d = root / rel
+            d.mkdir(parents=True)
+            (d / "x.jsonl").write_text("{}\n")
+            os.utime(d, (now - days * day, now - days * day))
+        r = run_drain(root, str(stub))
+        check(r.returncode == 0, "prune: a drain with an empty inbox still runs", r.stderr)
+        left = sorted(str(p.relative_to(root)) for p in root.glob("*/*") if p.is_dir())
+        check(left == ["done/fresh", "failed/old"],
+              "prune: done/ keeps 7 days, failed/ keeps 30 days", str(left))
+
 
 def find_writer() -> str | None:
     rel = Path(os.environ.get("KIRRA_RELEASE_DIR", REPO / "target" / "release"))
@@ -197,18 +244,25 @@ def drain_with_real_writer() -> None:
         r = run_drain(root, writer)
         check(r.returncode == 0, "real writer: a valid file drains cleanly", r.stderr)
         check("recorded=1" in r.stdout, "real writer: the sighting is recorded", r.stdout)
-        check(names(root / "done") == ["cups.jsonl"], "real writer: the file moves to done/")
+        check(names(root / "done") == ["cups.jsonl"], "real writer: the file is archived under its own name")
 
-        # Re-dropping the same records (e.g. back from failed/) is idempotent.
-        (root / "inbox" / "cups.jsonl").write_text(line)
+        # Recovery: move the ACTUAL archived file back, with one new record
+        # appended. Its committed line must be skipped (same path -> same
+        # identity), and only the new line recorded.
+        [first] = archived(root / "done")
+        extra = dict(record, label="blue cup", x_m=0.0, y_m=3.5)
+        extra["pose"] = dict(record["pose"])
+        first.write_text(line + json.dumps(extra) + "\n")
+        first.rename(root / "inbox" / "cups.jsonl")
         r = run_drain(root, writer)
-        check(r.returncode == 0 and "recorded=0" in r.stdout,
-              "real writer: a re-dropped file records nothing twice", r.stdout)
+        check(r.returncode == 0 and "recorded=1" in r.stdout and "lines=2" in r.stdout,
+              "real writer: a moved-back archive re-records nothing already written", r.stdout)
 
 
 def main() -> int:
     static_checks()
     drain_with_stub()
+    drain_prunes_archives()
     drain_with_real_writer()
     failed = [r for r in RESULTS if not r[0]]
     for ok, name, detail in RESULTS:
