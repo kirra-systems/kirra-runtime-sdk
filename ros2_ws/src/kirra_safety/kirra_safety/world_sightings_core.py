@@ -104,12 +104,23 @@ class PoseHistory:
         # stepped: the history no longer describes one timeline, so start over.
         if self._poses and pose.at_ms < self._poses[-1].at_ms:
             self._poses.clear()
+        # A re-published sample (same stamp) replaces the last one: appending
+        # it would grow the history without bound, since age never evicts it.
+        if self._poses and pose.at_ms == self._poses[-1].at_ms:
+            self._poses[-1] = pose
+            return
         self._poses.append(pose)
         while self._poses and pose.at_ms - self._poses[0].at_ms > self._keep_ms:
             self._poses.popleft()
 
     def clear(self) -> None:
         self._poses.clear()
+
+    def latest_ms(self) -> Optional[int]:
+        return self._poses[-1].at_ms if self._poses else None
+
+    def __len__(self) -> int:
+        return len(self._poses)
 
     def nearest(self, at_ms: int, max_skew_ms: int) -> Optional[MapPose]:
         """The pose closest to `at_ms`, if one is within `max_skew_ms`."""
@@ -132,8 +143,12 @@ def _is_stamp(v) -> bool:
 
 
 def _finite(v) -> bool:
-    return (isinstance(v, (int, float)) and not isinstance(v, bool)
-            and math.isfinite(float(v)))
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:  # a JSON integer too large for a float
+        return False
 
 
 def frame_to_records(
@@ -205,6 +220,71 @@ def frame_to_records(
     return records, drops
 
 
+class PendingFrames:
+    """Detection frames waiting for the localized pose that matches them.
+
+    Localization often arrives a little after the camera frame it should be
+    paired with. A frame is therefore held until a pose at or after its stamp
+    has arrived (then `nearest` has seen both sides of it), and only then
+    paired or refused. The queue is bounded: past `max_frames` the oldest
+    frame is refused as `pose_timeout`, so a localizer that stops publishing
+    cannot grow memory.
+    """
+
+    def __init__(self, max_frames: int):
+        if max_frames <= 0:
+            raise ValueError("max_frames must be positive")
+        self._max = max_frames
+        self._frames: Deque[dict] = deque()
+
+    def __len__(self) -> int:
+        return len(self._frames)
+
+    def add(self, frame, poses: "PoseHistory", map_id: str, pose_frame: str,
+            max_pose_skew_ms: int, calibration: Optional[str]):
+        """Queue a frame, then resolve whatever is ready. Returns (records, drops)."""
+        stamp = frame.get("stamp_ms") if isinstance(frame, dict) else None
+        if (isinstance(frame, dict) and frame.get("usable") is True and _is_stamp(stamp)
+                and stamp > 0 and frame.get("targets")):
+            self._frames.append(frame)
+            records: List[dict] = []
+            drops: Dict[str, int] = {}
+            while len(self._frames) > self._max:
+                old = self._frames.popleft()
+                _merge(drops, {"pose_timeout": max(1, len(old.get("targets") or []))})
+            r, d = self.resolve(poses, map_id, pose_frame, max_pose_skew_ms, calibration)
+            records.extend(r)
+            _merge(drops, d)
+            return records, drops
+        # Nothing to wait for: judge it now (unusable, unstamped or empty).
+        return frame_to_records(frame, poses, map_id, pose_frame, max_pose_skew_ms,
+                                calibration)
+
+    def resolve(self, poses: "PoseHistory", map_id: str, pose_frame: str,
+                max_pose_skew_ms: int, calibration: Optional[str]):
+        """Pair every queued frame that a pose has caught up with."""
+        records: List[dict] = []
+        drops: Dict[str, int] = {}
+        latest = poses.latest_ms()
+        while self._frames and latest is not None and latest >= self._frames[0]["stamp_ms"]:
+            r, d = frame_to_records(self._frames.popleft(), poses, map_id, pose_frame,
+                                    max_pose_skew_ms, calibration)
+            records.extend(r)
+            _merge(drops, d)
+        return records, drops
+
+    def clear(self) -> Dict[str, int]:
+        """Localization was lost: nothing queued can be placed."""
+        n = sum(max(1, len(f.get("targets") or [])) for f in self._frames)
+        self._frames.clear()
+        return {"no_localized_pose": n} if n else {}
+
+
+def _merge(into: Dict[str, int], more: Dict[str, int]) -> None:
+    for k, n in more.items():
+        into[k] = into.get(k, 0) + n
+
+
 class LabelThrottle:
     """At most one record per label per `min_interval_ms` of SEEN time."""
 
@@ -256,10 +336,28 @@ class InboxBatcher:
             self._part = os.path.join(self._inbox, self._name + ".part")
             self._lines = 0
             self._opened_mono_ms = mono_ms
+            self._create_group_readable(self._part)
         with open(self._part, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
         self._lines += 1
         return self.tick(mono_ms)
+
+    def _create_group_readable(self, path: str) -> None:
+        """Create the batch readable by the inbox's group, whatever our umask.
+
+        The writer runs as the inbox owner's group, not as this producer; a
+        batch it cannot read would be moved to `failed/`. A chown to a group
+        this process is not in fails loudly rather than leaving the batch
+        unreadable.
+        """
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        try:
+            os.fchmod(fd, 0o640)
+            gid = os.stat(self._inbox).st_gid
+            if os.fstat(fd).st_gid != gid:
+                os.fchown(fd, -1, gid)
+        finally:
+            os.close(fd)
 
     def tick(self, mono_ms: int) -> Optional[str]:
         """Publish the open batch if it is full or old enough."""

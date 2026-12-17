@@ -36,8 +36,8 @@ from std_msgs.msg import String
 from kirra_safety.world_sightings_core import (
     InboxBatcher,
     LabelThrottle,
+    PendingFrames,
     PoseHistory,
-    frame_to_records,
     pose_from_odometry,
 )
 
@@ -76,6 +76,8 @@ class WorldSightings(Node):
             raise SystemExit(f'world_sightings: required parameter(s) not set: {missing}')
 
         self._poses = PoseHistory(keep_ms=max(2000, 4 * self._skew_ms))
+        self._pending = PendingFrames(
+            max_frames=int(self.declare_parameter('max_pending_frames', 30).value))
         self._throttle = LabelThrottle(interval_ms)
         self._batch = InboxBatcher(inbox, f'camera-{os.getpid()}', max_lines,
                                    int(max_age_s * 1000))
@@ -99,19 +101,27 @@ class WorldSightings(Node):
             # A sample outside the map frame means localization is not what
             # the recorder was told; nothing seen now can be placed.
             self._poses.clear()
+            self._tally(self._pending.clear())
             return
         self._poses.add(pose)
+        self._record(*self._pending.resolve(
+            self._poses, self._map_id, self._pose_frame, self._skew_ms, self._calibration))
 
     def _on_frame(self, msg: String):
         try:
             frame = json.loads(msg.data)
         except ValueError:
             frame = None
-        records, drops = frame_to_records(
+        self._record(*self._pending.add(
             frame, self._poses, self._map_id, self._pose_frame, self._skew_ms,
-            self._calibration)
+            self._calibration))
+
+    def _tally(self, drops):
         for k, n in drops.items():
             self._drops[k] = self._drops.get(k, 0) + n
+
+    def _record(self, records, drops):
+        self._tally(drops)
         now_wall, now_mono = int(time.time() * 1000), int(time.monotonic() * 1000)
         for r in records:
             if not self._throttle.admit(r['label'], r['seen_at_ms']):

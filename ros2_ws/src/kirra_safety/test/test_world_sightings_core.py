@@ -28,6 +28,7 @@ from kirra_safety.world_sightings_core import (  # noqa: E402
     InboxBatcher,
     LabelThrottle,
     MapPose,
+    PendingFrames,
     PoseHistory,
     frame_to_records,
     pose_from_odometry,
@@ -229,3 +230,68 @@ def test_recorded_frames_are_accepted_by_the_real_writer(tmp_path):
                          env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert 'lines=2 recorded=2' in out.stdout + out.stderr
+
+
+# --- review fixes -----------------------------------------------------------
+
+def test_a_republished_pose_replaces_rather_than_grows_the_history():
+    h = history(MapPose(0, 0, 0, 1000))
+    for _ in range(1000):
+        h.add(MapPose(5, 0, 0, 1000))
+    assert len(h) == 1 and h.nearest(1000, 0).x_m == 5
+
+
+def test_an_oversized_json_integer_is_refused_not_a_crash():
+    frame = json.loads('{"usable": true, "stamp_ms": 1000, "targets": '
+                       '[{"label": "red", "x": 1' + '0' * 400 + ', "y": 0, "confidence": 0.9}]}')
+    records, drops = frame_to_records(frame, history(MapPose(0, 0, 0, 1000)), MAP, 'map', 100, None)
+    assert records == [] and drops == {'target_malformed': 1}
+
+
+def test_a_frame_waits_for_the_pose_that_arrives_after_it():
+    poses, pending = history(MapPose(0.0, 0.0, 0.0, 1000)), PendingFrames(max_frames=5)
+    records, drops = pending.add(red_frame(1200), poses, MAP, 'map', 100, None)
+    assert records == [] and drops == {} and len(pending) == 1   # held, not dropped
+    poses.add(MapPose(2.0, 0.0, 0.0, 1210))
+    records, drops = pending.resolve(poses, MAP, 'map', 100, None)
+    assert drops == {} and [r['pose']['at_ms'] for r in records] == [1210]
+
+
+def test_a_frame_after_its_pose_resolves_at_once():
+    poses, pending = history(MapPose(0.0, 0.0, 0.0, 1300)), PendingFrames(max_frames=5)
+    records, drops = pending.add(red_frame(1250), poses, MAP, 'map', 100, None)
+    assert drops == {} and len(records) == 1 and len(pending) == 0
+
+
+def test_a_frame_with_no_pose_near_it_is_refused_once_poses_pass_it():
+    poses, pending = history(MapPose(0.0, 0.0, 0.0, 1000)), PendingFrames(max_frames=5)
+    pending.add(red_frame(1500), poses, MAP, 'map', 100, None)
+    poses.add(MapPose(0.0, 0.0, 0.0, 2000))
+    assert pending.resolve(poses, MAP, 'map', 100, None) == ([], {'no_localized_pose': 1})
+
+
+def test_pending_frames_are_bounded_when_localization_stalls():
+    poses, pending = history(MapPose(0.0, 0.0, 0.0, 1000)), PendingFrames(max_frames=2)
+    pending.add(red_frame(1100), poses, MAP, 'map', 100, None)
+    pending.add(red_frame(1200), poses, MAP, 'map', 100, None)
+    records, drops = pending.add(red_frame(1300), poses, MAP, 'map', 100, None)
+    assert records == [] and drops == {'pose_timeout': 1} and len(pending) == 2
+    assert pending.clear() == {'no_localized_pose': 2} and len(pending) == 0
+
+
+def test_an_unusable_frame_is_judged_immediately_not_queued():
+    pending = PendingFrames(max_frames=2)
+    frame = build_detection_frame([], [], 0.05, 1000, INTR, LEVEL, DetectConfig())
+    assert pending.add(frame, history(), MAP, 'map', 100, None) == ([], {'frame_unusable': 1})
+    assert len(pending) == 0
+
+
+def test_a_batch_is_group_readable_whatever_the_umask(tmp_path):
+    old = os.umask(0o077)
+    try:
+        b = InboxBatcher(str(tmp_path), 'camera-1', max_lines=1, max_age_ms=10)
+        published = b.add({'n': 1}, wall_ms=5, mono_ms=0)
+    finally:
+        os.umask(old)
+    st = os.stat(published)
+    assert st.st_mode & 0o777 == 0o640 and st.st_gid == os.stat(tmp_path).st_gid
