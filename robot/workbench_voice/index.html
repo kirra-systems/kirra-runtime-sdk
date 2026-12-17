@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kirra · Workbench simulator</title><link rel="stylesheet" href="/style.css"></head>
+<body><main>
+<header><strong>Kirra</strong><span>R2 simulator</span></header>
+<h1>Drive to the workbench</h1>
+<p>Turn on the microphone, then say <b>“Mick, go to the workbench.”</b></p>
+<canvas width="900" height="360" aria-label="Top-down live view of the simulated R2 approaching the workbench"></canvas>
+<div class="readings"><span id="distance">3.00 m to workbench</span><span id="speed">0.00 m/s</span></div>
+<div class="controls"><button id="listen">Turn on microphone</button><span role="status" aria-live="polite" id="status">Parked</span></div>
+<p class="privacy">One clip per trip. The simulator processes audio on its host and discards it after recognition.</p>
+</main><script type="module" src="/app.js"></script></body></html>

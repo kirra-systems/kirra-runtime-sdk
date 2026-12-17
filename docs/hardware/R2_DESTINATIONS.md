@@ -295,6 +295,55 @@ Do **not** claim voice-to-destination navigation works on hardware until a
 real calibrated destination resolves *and* the full governed chain (Occy →
 checker → release token → verifying consumer) has been observed end to end.
 
+## Speak to the workbench simulator
+
+On a Linux machine with Python 3.10+ (including venv), Cargo/rustup, a C build toolchain,
+and curl, run this from the repository root:
+
+```sh
+./robot/run_workbench_voice_sim.sh
+```
+
+The launcher builds the R2 simulation components, creates a Python environment
+under Cargo's target directory, and downloads and verifies the 74 MiB English
+Whisper model on first use. Open the **complete URL printed in the terminal** in
+Chrome, including the fragment after the hash. Choose **Turn on microphone**,
+allow microphone access, then say **“Mick, go to the workbench”** in one breath.
+Pause briefly afterward. The page releases the microphone when the clip ends.
+It shows the temporary barrier, the R2's position, speed and final stopping
+distance. Press the microphone button again for a new trip, or Ctrl+C in the
+terminal to stop the simulator.
+
+For a phone, you can run the launcher in a GitHub Codespace on this branch and
+open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the
+forwarded port private. Microphone access requires a secure browser context
+(HTTPS or localhost). Audio is sent to the simulator host for local Whisper
+inference. Choose a local Linux host if audio should stay on your computer.
+
+This simulator listens for one bounded utterance per tap, requires the leading
+wake word and the complete workbench command, and creates fresh loopback sidecars
+for each accepted trip. It uses the same governed planner, verifier and signed
+motor consumer as the headless regression. The live view renders chassis poses
+from that loop. Running this demo does not configure the physical R2's wake
+listener or open a motor device.
+
+### Repeat the microphone tests
+
+The optional end-to-end suite uses Chromium's virtual microphone and generates
+speech with FFmpeg's Flite filter. With the launcher dependencies installed in
+the default target directory, run:
+
+```sh
+target/workbench-voice/venv/bin/pip install playwright
+target/workbench-voice/venv/bin/python -m playwright install chromium
+KIRRA_SIM_WHISPER_MODEL="$PWD/target/workbench-voice/ggml-tiny.en.bin" \
+  target/workbench-voice/venv/bin/python -m pytest -q robot/workbench_voice/test_microphone.py
+```
+
+Set `KIRRA_TEST_CHROMIUM` to an installed Chrome or Chromium executable to use
+that browser instead. The suite submits microphone samples through the same
+capture and recognition code used by a human speaker.
+
 ## Headless workbench trip
 
 From the repository root on Linux, run:
@@ -319,9 +368,9 @@ consumer, including its watchdog stop.
 The fixture replaces ROS transport, localization, lidar and chassis dynamics.
 It uses loopback services, a temporary database and disposable attestation and
 signing keys. It covers a local forward approach. Final orientation, multi-room
-routing, a live microphone, and physical R2 measurements remain separate work.
-The existing hands-free wake listener and subsequent command capture are separate
-stages. A single utterance is tested here from the listening/transcript stage.
+routing and physical R2 measurements remain separate work. The browser demo
+above tests a single utterance from microphone capture through arrival. Its
+automated tests use synthesized speech and a virtual microphone.
 
 ### Localization contract
 
