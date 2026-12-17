@@ -17,9 +17,14 @@
 //!   defaults**: a writer that guessed a snap radius would be deciding where
 //!   things are.
 //!
-//! Odometry-only poses stay refused. The config file has no drift-budget key,
-//! deliberately: the number is an open ruling, and a key would let a deployment
-//! answer it without one.
+//! Odometry-only poses are admitted under the RULED drift budget
+//! (`SightingPolicy::with_drift_rate`): travel since the last map fix, times
+//! the drift rate, may use a quarter of the snap radius — 5 m at the ruled 5 %
+//! and a 1 m radius. `policy.odometry_drift_rate` replaces the ruled 5 % with a
+//! rate MEASURED on the robot; absent, the ruled rate applies. A travel budget
+//! in metres is never configured directly (`max_odometry_travel_m` is
+//! refused): it follows from the rate and the snap radius, so widening the
+//! radius cannot silently leave an old budget behind.
 //!
 //! # What it adds
 //!
@@ -47,6 +52,7 @@ use kirra_world::observation::{CalibrationRef, ClockDomain, DomainInstant};
 use kirra_world::reference::{EventId, FrameId, MapId, ObservationId};
 use kirra_world::sighting::{
     decide_sighting, Detection, EgoPose, Localization, PlaceAnchor, PlaceSet, SightingPolicy,
+    RULED_ODOMETRY_DRIFT_RATE,
 };
 use kirra_world_service::command::{CommandEngine, RecordSighting};
 use kirra_world_store::sighting_record::SightingRow;
@@ -120,14 +126,19 @@ fn str_field<'a>(o: &'a Value, key: &str) -> Result<&'a str, String> {
 /// {"map": "r2-lab-v1", "frame": "map",
 ///  "places": [{"key": "workbench", "x_m": 2.0, "y_m": 0.0}],
 ///  "policy": {"min_score": 0.5, "snap_radius_m": 1.0,
-///             "tie_epsilon_m": 0.05, "max_pose_skew_ms": 100}}
+///             "tie_epsilon_m": 0.05, "max_pose_skew_ms": 100,
+///             "odometry_drift_rate": 0.05}}
 /// ```
+///
+/// `odometry_drift_rate` is the one optional key: absent, the ruled
+/// `RULED_ODOMETRY_DRIFT_RATE` applies.
 ///
 /// # Errors
 ///
 /// [`ConfigError`] on anything missing, mistyped, or refused by the domain's
 /// own constructors. An unknown key under `policy` is refused too, so a
-/// misspelt threshold is not silently ignored — and so is a drift budget,
+/// misspelt threshold is not silently ignored — and so is a travel budget in
+/// metres (`max_odometry_travel_m`), which follows from the rate instead,
 /// which is unruled (see the crate docs).
 pub fn parse_config(text: &str) -> Result<WriterConfig, ConfigError> {
     let v: Value = serde_json::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
@@ -156,12 +167,13 @@ pub fn parse_config(text: &str) -> Result<WriterConfig, ConfigError> {
         "snap_radius_m",
         "tie_epsilon_m",
         "max_pose_skew_ms",
+        "odometry_drift_rate",
     ];
     if let Some(obj) = p.as_object() {
         if let Some(extra) = obj.keys().find(|k| !known.contains(&k.as_str())) {
             return Err(ConfigError(format!(
-                "`policy.{extra}` is not a recognised key (odometry drift budgets are unruled \
-                 and cannot be configured)"
+                "`policy.{extra}` is not a recognised key (the odometry travel budget follows \
+                 from `odometry_drift_rate` and `snap_radius_m`; it is not configured directly)"
             )));
         }
     } else {
@@ -176,6 +188,13 @@ pub fn parse_config(text: &str) -> Result<WriterConfig, ConfigError> {
         u64_field(p, "max_pose_skew_ms").map_err(ConfigError)?,
     )
     .map_err(|e| ConfigError(format!("`policy`: {e:?}")))?;
+    let drift_rate = match p.get("odometry_drift_rate") {
+        None => RULED_ODOMETRY_DRIFT_RATE,
+        Some(_) => f64_field(p, "odometry_drift_rate").map_err(ConfigError)?,
+    };
+    let policy = policy
+        .with_drift_rate(drift_rate)
+        .map_err(|e| ConfigError(format!("`policy.odometry_drift_rate`: {e:?}")))?;
     Ok(WriterConfig { places, policy })
 }
 
@@ -440,7 +459,26 @@ mod tests {
     fn a_well_formed_config_parses() {
         let c = parse_config(CONFIG).expect("config");
         assert_eq!(c.places.anchors().len(), 2);
-        assert_eq!(c.policy.max_odometry_travel_m(), None);
+        // No drift rate given: the ruled 5 % at a 1 m snap radius -> 5 m.
+        let budget = c.policy.max_odometry_travel_m().expect("ruled budget");
+        assert!((budget - 5.0).abs() < 1e-9, "{budget}");
+    }
+
+    #[test]
+    fn a_measured_drift_rate_replaces_the_ruled_one_and_a_bad_one_refuses() {
+        let measured = CONFIG.replace(
+            r#""max_pose_skew_ms": 100"#,
+            r#""max_pose_skew_ms": 100, "odometry_drift_rate": 0.025"#,
+        );
+        let c = parse_config(&measured).expect("measured rate");
+        assert!((c.policy.max_odometry_travel_m().unwrap() - 10.0).abs() < 1e-9);
+        for bad in ["0", "-0.05", "1.5", "\"5%\"", "null"] {
+            let cfg = CONFIG.replace(
+                r#""max_pose_skew_ms": 100"#,
+                &format!(r#""max_pose_skew_ms": 100, "odometry_drift_rate": {bad}"#),
+            );
+            assert!(parse_config(&cfg).is_err(), "drift rate {bad} must refuse");
+        }
     }
 
     #[test]
@@ -454,7 +492,7 @@ mod tests {
             r#""max_pose_skew_ms": 100"#,
             r#""max_pose_skew_ms": 100, "max_odometry_travel_m": 5.0"#,
         );
-        let err = parse_config(&with_budget).expect_err("the drift budget is unruled");
+        let err = parse_config(&with_budget).expect_err("a travel budget is never configured");
         assert!(err.0.contains("max_odometry_travel_m"), "{err}");
     }
 

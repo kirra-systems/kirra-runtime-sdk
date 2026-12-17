@@ -19,8 +19,16 @@ fn the_deployed_example_config_is_accepted_by_the_writer() {
 }
 
 #[test]
-fn the_example_carries_no_drift_budget() {
-    // The odometry drift budget is an open ruling; the example must not
-    // answer it (and parse_config refuses the key anyway).
-    assert!(!EXAMPLE.contains("drift"));
+fn the_example_admits_odometry_for_the_ruled_five_metres() {
+    // KIRRA-WM-SIGHTING-001 drift ruling: 5 % drift and a 1 m snap radius
+    // admit odometry-only poses for 5 m since the last map fix. The example
+    // states the ruled rate explicitly so an operator sees what to replace
+    // with a measured one.
+    let config = parse_config(EXAMPLE).expect("example parses");
+    let budget = config
+        .policy
+        .max_odometry_travel_m()
+        .expect("the ruled budget applies");
+    assert!((budget - 5.0).abs() < 1e-9, "budget {budget}");
+    assert!(!EXAMPLE.contains("max_odometry_travel_m"));
 }
