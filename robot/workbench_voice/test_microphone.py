@@ -40,9 +40,9 @@ def running_demo(log):
             proc.terminate()
 
 
-@pytest.fixture(scope='module')
-def demo(tmp_path_factory):
-    with running_demo(tmp_path_factory.mktemp('mic') / 'sim.log') as (_, url):
+@pytest.fixture
+def demo(tmp_path):
+    with running_demo(tmp_path / 'sim.log') as (_, url):
         yield url
 
 
@@ -87,9 +87,8 @@ def test_microphone_trip(demo, tmp_path, phrase, expected):
                 page.get_by_text('Waiting for the barrier to clear…').wait_for(timeout=40000)
                 page.get_by_text('Approaching the workbench…').wait_for()
             page.get_by_text(expected,exact=False).wait_for(timeout=70000)
-            if not expected.startswith('Arrived'):
-                assert page.evaluate('window.micTrack.readyState') == 'live'
-                page.get_by_role('button', name='End session').click()
+            assert page.evaluate('window.micTrack.readyState') == 'live'
+            page.get_by_role('button', name='End session').click()
             page.wait_for_function("window.micTrack.readyState === 'ended'")
             if expected.startswith('Arrived'):
                 assert float(page.locator('#distance').inner_text().split()[0]) <= .25
@@ -223,6 +222,20 @@ def test_recognition_spelling_variants(demo):
         assert spoken_command(phrase) is None
 
 
+def test_memory_before_first_drive(demo):
+    base, token = demo.split('/#')
+    pcm = subprocess.check_output([
+        'ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+        "flite=text='Mick, where did you see the red cup?':voice=slt",
+        '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1'])
+    req = Request(base+'/listen', data=pcm, headers={'Content-Type':'application/octet-stream',
+                                                     'X-Kirra-Session':token})
+    with urlopen(req, timeout=15) as response:
+        events = [json.loads(line) for line in response]
+    assert [e['state'] for e in events] == ['recognizing', 'answer']
+    assert events[-1]['text'] == "I haven't seen the red cup."
+
+
 @pytest.mark.parametrize('stop_signal', [signal.SIGINT, signal.SIGTERM])
 def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
     with running_demo(tmp_path / 'shutdown.log') as (proc, url):
@@ -240,10 +253,10 @@ def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
                     break
             else:
                 pytest.fail('did not start a trip')
-            # The dedicated process group contains the server and its four Rust
+            # The dedicated process group contains the server and its six Rust
             # services. Signal just the server and verify the entire group exits.
             processes = subprocess.check_output(['ps', '-eo', 'pgid='], text=True)
-            assert processes.split().count(str(proc.pid)) == 5
+            assert processes.split().count(str(proc.pid)) == 7
             proc.send_signal(stop_signal)
             assert proc.wait(timeout=8) == 0
             with pytest.raises(ProcessLookupError):
@@ -289,6 +302,17 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
               window.micOpens = (window.micOpens || 0) + 1;
               return dest.stream;
             };""")
+            page.add_init_script("""window.played = [];
+              const connect = AudioBufferSourceNode.prototype.connect;
+              AudioBufferSourceNode.prototype.connect = function(target, ...args) {
+                if (target === this.context.destination) {
+                  const clip = this.buffer;
+                  this.addEventListener('ended', () => played.push({
+                    duration:clip.duration, audible:clip.getChannelData(0).some(s=>Math.abs(s)>.02)
+                  }));
+                }
+                return connect.call(this, target, ...args);
+              };""")
             stops = []
             trips = []
             clips = []
@@ -379,6 +403,8 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             accepted = next(e for e in resumed if e['state'] == 'accepted')
             assert (accepted['pose'], accepted['destination']) == (held['pose'], destination)
             if when == 'halfway':
+                assert any(e['state'] == 'sighting' and e['label'] == 'red cup' for e in events)
+                assert page.locator('#camera').inner_text() == 'Camera saw the red cup.'
                 last = [e for e in resumed if e['state'] == 'pose'][-1]
                 xy = (last['x'], last['y'])
                 assert math.dist(xy, (4., 4.65)) <= .25
@@ -388,22 +414,33 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                       f'charger arrival: {resumed[-1]["distance"]:.3f} m from goal')
 
             assert page.locator('#speed').inner_text() == '0.00 m/s'
-            page.wait_for_function("window.micTrack.readyState === 'ended'")
-            if when == 'halfway':
-                assert page.evaluate('window.micOpens') == 1
             arrived = state()
+            assert arrived['arrived'] and arrived['destination'] == destination
             assert resumed[-1]['key'] == arrived['key']
             assert arrived['key'] not in ('', held['key']) and not arrived['held']
             assert_replay_refused(clips[0], '')
             assert_replay_refused(clips[-1], held['key'])
             assert state() == arrived
+            if when == 'halfway':
+                for index, (label, expected) in enumerate([
+                    ('red cup', 'I saw the red cup at the workbench'),
+                    ('blue box', "I haven't seen the blue box.")], start=1):
+                    question = speech(f'Mick, where did you see the {label}?', 'slt')
+                    page.evaluate('encoded => window.say(encoded)', question)
+                    page.locator('#answer').filter(has_text=expected).wait_for()
+                    page.wait_for_function(f'played.length === {index}')
+                    playback = page.evaluate('played.at(-1)')
+                    assert playback['audible'] and playback['duration'] > .5
+                    reply = [json.loads(line) for line in trips[-1].body().splitlines()]
+                    assert [e['state'] for e in reply] == ['recognizing', 'answer']
+                    assert state() == arrived
+                    print(f"Mick: {reply[-1]['text']}")
+                assert page.evaluate('window.micOpens') == 1
             # The open tab can send the next utterance with its new key.
-            mic.click()
-            page.get_by_text('Listening. Say the full phrase.').wait_for()
             page.evaluate('encoded => window.say(encoded)', wrong_name)
             page.get_by_text('R2 stayed parked', exact=False).wait_for()
             page.reload()
             page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
-            assert page.locator('#status').inner_text() == 'Parked'
+            assert page.locator('#status').inner_text() == f'Parked at the {destination}.'
         finally:
             browser.close()

@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
@@ -23,6 +25,8 @@ sys.path.insert(0, str(ROOT / 'robot'))
 sys.path.insert(0, str(ROOT / 'ros2_ws/src/kirra_safety/test'))
 from wake_word import transcript_tokens, wake_hit
 from workbench_sim import PLACES, run_trip
+from workbench_camera import OBJECTS, camera_sightings
+from trip_memory import open_memory, spoken_wav
 
 RATE = 16000
 MAX_BYTES = 8 * RATE * 2
@@ -38,6 +42,12 @@ class Parked:
     barrier_ticks: int = 50
     held: bool = False
     destination: str = 'workbench'
+    arrived: bool = False
+
+
+@dataclass(frozen=True)
+class MemoryQuestion:
+    text: str
 
 
 def spoken_command(text):
@@ -54,6 +64,9 @@ def spoken_command(text):
     # in this utterance. A suffix, negation or extra instruction cannot drive.
     if not tokens or wake_hit(tokens[:1], [['mick']]) is None:
         return None
+    for prefix in (['where', 'did', 'you', 'see', 'the'], ['where', 'is', 'the']):
+        if tokens[1:1+len(prefix)] == prefix and ' '.join(tokens[1+len(prefix):]) in OBJECTS:
+            return MemoryQuestion(' '.join(tokens))
     if tokens[1:] == ['stop']:
         return 'mick stop'
     if tokens[-1] not in PLACES or tokens[1:-1] not in (['go', 'to', 'the'], ['go', 'to']):
@@ -90,7 +103,7 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             busy = self.server.busy.locked()
             parked = self.server.parked
             return self.json_reply(dict(key=parked.key, pose=parked.pose, held=parked.held,
-                                        places=PLACES, destination=parked.destination, busy=busy))
+                                        places=PLACES, destination=parked.destination, arrived=parked.arrived, busy=busy))
         asset = ASSETS.get(urlsplit(self.path).path)
         if not asset:
             return self.send_error(404)
@@ -153,6 +166,14 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             if command is None or command == 'mick stop':
                 self.event('unmatched')
                 return
+            if isinstance(command, MemoryQuestion):
+                reply = self.server.memory.answer(command.text)
+                try:
+                    wav = spoken_wav(reply)
+                except (OSError, subprocess.SubprocessError):
+                    wav = None
+                self.event('answer', text=reply, wav=wav)
+                return
             destination = command.split()[-1]
             trip_key, stop = secrets.token_urlsafe(18), Event()
             interrupted = True
@@ -161,10 +182,20 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             self.server.active_trip = (trip_key, stop)
             self.event('accepted', trip=trip_key, pose=pose, destination=destination, held=parked.held)
             held = False
+            sightings = []
+            spotted = set()
 
             def observe(x, y, yaw, speed, blocked):
                 nonlocal last_pose, barrier_present
                 last_pose, barrier_present = (x, y, yaw), blocked
+                if not blocked:
+                    frame = camera_sightings(x, y, yaw, time.time_ns()//10**6)
+                    sightings.extend(frame)
+                    for record in frame:
+                        label = record['label']
+                        if label not in spotted:
+                            spotted.add(label)
+                            self.event('sighting', label=label)
                 self.event('pose', x=x, y=y, yaw=yaw, speed=speed, blocked=blocked,
                            stopping=stop.is_set())
 
@@ -177,11 +208,15 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
                 self.event('stopped', key=self.server.parked.key, pose=final_pose)
 
             with TemporaryDirectory(prefix='kirra-voice-sim-') as tmp:
-                _, _, error, _ = run_trip(Path(tmp), command, pose, observe, stop_requested=stop,
-                                          on_stopped=stopped, barrier_ticks=barrier_ticks)
+                try:
+                    _, _, error, _ = run_trip(Path(tmp), command, pose, observe, stop_requested=stop,
+                                              on_stopped=stopped, barrier_ticks=barrier_ticks)
+                finally:
+                    self.server.memory.record(Path(tmp), sightings)
             if not held:
                 interrupted = False
-                self.server.parked = Parked()
+                self.server.parked = Parked(pose=last_pose, barrier_ticks=0,
+                                            destination=destination, arrived=True)
                 self.event('arrived', distance=error, key=self.server.parked.key)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             pass
@@ -236,12 +271,18 @@ def main():
         parser.error('missing local Whisper model')
     directory = Path(os.environ.get('KIRRA_SIM_BIN_DIR', ROOT / 'target/debug'))
     for name in ('mick_service', 'planner_service', 'taj_service', 'kirra_verifier_service',
-                 'libkirra_consumer_ffi.so'):
+                 'libkirra_consumer_ffi.so', 'world_sighting_writer', 'world_explain_service', 'mick_chat_service'):
         if not (directory / name).is_file():
             parser.error(f'missing simulator component {directory / name}')
     model = Model(str(args.model.resolve()), language='en', n_threads=4, no_context=True,
                   print_progress=False, print_timestamps=False, redirect_whispercpp_logs_to=None)
-    with ThreadingHTTPServer(('127.0.0.1', args.port), MicrophoneDemo) as http:
+    with contextlib.ExitStack() as stack:
+        directory = directory.resolve()
+        world = stack.enter_context(TemporaryDirectory(prefix='kirra-sim-memory-'))
+        memory = stack.enter_context(open_memory(Path(world), directory))
+        # Close and join HTTP workers before closing the store's sidecars.
+        http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', args.port), MicrophoneDemo))
+        http.memory = memory
         # server_close joins non-daemon workers after each trip has unwound.
         http.daemon_threads = False
         http.timeout = .25
