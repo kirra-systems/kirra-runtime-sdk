@@ -6203,8 +6203,15 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
        pins writer class `sensor`, status `confirmed`, kind `sighting`,
        predicate `last_seen_at`, the claim's map/frame and its `seen_at` as
        valid-from; a Boundary-clock sighting refuses
-       (`StoreError::SightingClockDomain`). Orphan baseline entry healed.
-3. [ ] Writer process with a JSONL replay source.
+       (`StoreError::SightingClockDomain`), as does one captured after its
+       row's transaction time (`SightingAfterTransaction`). Kind `sighting` is
+       reserved: the raw `append` refuses it (`SightingKindReserved`). Orphan
+       baseline entry healed.
+3. [ ] Writer process with a JSONL replay source. **Precondition:** show
+       retention stays bounded under continuous recording. Sightings are
+       `raw`, but a never-re-sighted label keeps its last sighting as a
+       projection head (never compacted), and nothing protects a sighting an
+       incident cites (`sighting_record` § "Retention").
 4. [ ] Mick "where is X?" route plus the `Resolve` query.
 5. [ ] R2 install units for the writer, explain and retention services.
 
@@ -6214,8 +6221,8 @@ adjudication is `Confirmed`), and every read admits only `confirmed` rows. A
 row carrying `TrustAxes::observed()` (Pending) is therefore a candidate no read
 returns. Slice 2 writes sightings `confirmed` with the axes unlabelled, as
 every confirmed observation in the store is today; the axes are recoverable
-because `sensor` + `sighting` is produced only by this door, which only admits
-`TrustAxes::observed()` (pinned by a test). Open, for the World Model owner:
+because kind `sighting` is reserved to this door, which only admits
+`TrustAxes::observed()` (both pinned by tests). Open, for the World Model owner:
 should reads admit Pending observations, so Observed-state rows can carry
 their axes? **Ruled 2026-12-17 by Justin Looney: store unlabelled, readable
 now.** Whether reads should admit Pending observations stays open.

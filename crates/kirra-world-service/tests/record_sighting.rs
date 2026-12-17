@@ -26,7 +26,7 @@ use kirra_world_service::freshness::FreshnessSource;
 use kirra_world_service::query::{Ask, QueryEngine};
 use kirra_world_service::read_view::WorldLookup;
 use kirra_world_store::sighting_record::SightingRow;
-use kirra_world_store::{StoreError, Validity, WorldStore};
+use kirra_world_store::{ClaimStatus, NewEvent, StoreError, Validity, WorldStore, WriterClass};
 
 const T0: u64 = 1_700_000_000_000;
 const MINUTE: i64 = 60 * 1_000;
@@ -54,7 +54,11 @@ fn cleanup(path: &std::path::Path) {
 }
 
 fn sighting(domain: ClockDomain) -> SightingClaim {
-    let at = DomainInstant { ms: T0, domain };
+    sighting_at(T0, domain)
+}
+
+fn sighting_at(ms: u64, domain: ClockDomain) -> SightingClaim {
+    let at = DomainInstant { ms, domain };
     let map = MapId::new("r2-lab-v1").expect("map");
     let frame = FrameId::new("map").expect("frame");
     let places = PlaceSet::new(
@@ -103,10 +107,18 @@ fn ids() -> (EventId, ObservationId) {
 }
 
 fn row<'a>(event: &'a EventId, observation: &'a ObservationId) -> SightingRow<'a> {
+    row_at(event, observation, i64::try_from(T0).expect("fits") + 50)
+}
+
+fn row_at<'a>(
+    event: &'a EventId,
+    observation: &'a ObservationId,
+    txn_time_ms: i64,
+) -> SightingRow<'a> {
     SightingRow {
         event_id: event,
         observation_id: observation,
-        txn_time_ms: i64::try_from(T0).expect("fits") + 50,
+        txn_time_ms,
         source: "kirra-sighting-writer",
         source_version: "0.1.0",
     }
@@ -171,10 +183,14 @@ fn a_recorded_sighting_is_answered_and_ages_by_its_ruled_row() {
         .expect("record");
     store.fold().expect("fold");
 
+    // Pinned at the exact boundary, measured from CAPTURE: the row's
+    // transaction time is 50 ms later, so a writer that started the clock at
+    // `txn_time_ms` would still read Fresh at the first stale millisecond.
     let seen = i64::try_from(T0).expect("fits");
     assert_eq!(validity_at(&store, seen + MINUTE), Validity::Fresh);
+    assert_eq!(validity_at(&store, seen + 5 * MINUTE), Validity::Fresh);
     assert_eq!(
-        validity_at(&store, seen + 6 * MINUTE),
+        validity_at(&store, seen + 5 * MINUTE + 1),
         Validity::Stale,
         "a sighting not renewed in five minutes is a guess and must say so"
     );
@@ -201,6 +217,87 @@ fn a_boundary_clock_sighting_is_refused_and_writes_nothing() {
                 ms: T0
             }
         ),
+        "wrong refusal: {err:?}"
+    );
+    assert_eq!(store.count().expect("count"), 0);
+    drop(store);
+    cleanup(&path);
+}
+
+/// A sighting captured after its row's transaction time would become the
+/// label's head while not yet in force, hiding the previous sighting. It is
+/// refused, and the previous sighting stays the answer.
+#[test]
+fn a_future_dated_sighting_is_refused_and_the_previous_one_still_answers() {
+    let path = tmp("future");
+    let mut store = WorldStore::open(&path).expect("open");
+    let (e, o) = ids();
+    CommandEngine::new(&mut store)
+        .execute(RecordSighting {
+            row: row(&e, &o),
+            claim: sighting(ClockDomain::System),
+        })
+        .expect("record the first sighting");
+
+    let seen = i64::try_from(T0).expect("fits");
+    let e2 = EventId::new("01ARZ3NDEKTSV4RRFFQ69G5SG3".to_owned()).expect("event id");
+    let o2 = ObservationId::new("01ARZ3NDEKTSV4RRFFQ69G5SG4".to_owned()).expect("obs id");
+    let err = CommandEngine::new(&mut store)
+        .execute(RecordSighting {
+            row: row_at(&e2, &o2, seen + 1_000),
+            claim: sighting_at(T0 + 2_000, ClockDomain::System),
+        })
+        .expect_err("a sighting cannot be learned before it happened");
+    assert!(
+        matches!(
+            err,
+            StoreError::SightingAfterTransaction { seen_ms, txn_time_ms }
+                if seen_ms == seen + 2_000 && txn_time_ms == seen + 1_000
+        ),
+        "wrong refusal: {err:?}"
+    );
+    assert_eq!(store.count().expect("count"), 1);
+
+    store.fold().expect("fold");
+    assert_eq!(validity_at(&store, seen + 1_500), Validity::Fresh);
+    drop(store);
+    cleanup(&path);
+}
+
+/// The raw door cannot write a `sighting` row, so every stored sighting passed
+/// `decide_sighting` — what makes its unstored trust axes derivable.
+#[test]
+fn the_raw_append_door_refuses_the_sighting_kind() {
+    let path = tmp("reserved");
+    let mut store = WorldStore::open(&path).expect("open");
+    let (e, o) = ids();
+    let err = store
+        .append(&NewEvent {
+            event_id: &e,
+            observation_id: &o,
+            txn_time_ms: 1,
+            valid_from_ms: 1,
+            valid_to_ms: None,
+            source: "not-the-writer",
+            source_version: "0",
+            writer_class: WriterClass::Sensor,
+            claim_status: ClaimStatus::Confirmed,
+            provenance: &[],
+            frame_id: None,
+            map_id: None,
+            kind: "sighting",
+            subject: "red cup",
+            subject_ref: None,
+            predicate: Some("last_seen_at"),
+            object: Some("workbench"),
+            payload: "{}",
+            payload_schema: 1,
+            retention_class: "raw",
+            trust: None,
+        })
+        .expect_err("kind `sighting` is reserved for append_sighting");
+    assert!(
+        matches!(err, StoreError::SightingKindReserved),
         "wrong refusal: {err:?}"
     );
     assert_eq!(store.count().expect("count"), 0);

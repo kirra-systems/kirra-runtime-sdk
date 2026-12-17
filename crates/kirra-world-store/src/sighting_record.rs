@@ -35,10 +35,12 @@
 //! returns.
 //!
 //! So the row is written unlabelled (`trust: None`), as every confirmed
-//! observation in the store is today. Nothing is lost: writer class `sensor`
-//! plus kind `sighting` is only ever produced by this door, and this door only
-//! accepts a claim whose trust is `TrustAxes::observed()`, so the axes are a
-//! pure function of the pinned columns. A test holds that function in place.
+//! observation in the store is today. Nothing is lost: kind `sighting` is
+//! reserved — the raw `append` refuses it
+//! ([`crate::StoreError::SightingKindReserved`]) — so this door is the only
+//! producer, and it only accepts a claim whose trust is
+//! `TrustAxes::observed()`. The axes are therefore a pure function of the
+//! kind. Tests hold both halves in place.
 //! Storing the axes on a readable row needs a ruling on how reads treat
 //! Pending observations; it is recorded as open in `WM_SCOPE.md`.
 //!
@@ -59,12 +61,30 @@
 //! `Candidate` are not storable. Two sightings of one label become one entity
 //! only through the `same_as` propose-then-adjudicate path.
 //!
-//! # Retention: `"raw"`
+//! # Valid time never runs ahead of transaction time
+//!
+//! A sighting whose capture instant is later than its row's `txn_time_ms` is
+//! refused ([`crate::StoreError::SightingAfterTransaction`]). Admitted, it
+//! would become its label's projection head while still reading as not yet in
+//! force, hiding the previous sighting with nothing readable in its place.
+//!
+//! # Retention: `"raw"`, and its limits
 //!
 //! A detector sights continuously, so sightings are the highest-volume claim
-//! World will hold. `"raw"` is the one class compaction may reclaim, which keeps
-//! retention bounded; a sighting that matters to an incident is protected by
-//! the incident's own retention, not by every sighting being kept forever.
+//! World will hold. `"raw"` is the one class compaction may reclaim. Two limits
+//! follow, stated rather than buried:
+//!
+//! * **A projection head is never compacted.** A label that is never sighted
+//!   again keeps its last sighting as its head indefinitely, stale or not, and
+//!   a compaction range cannot span it until compaction learns to work around
+//!   heads ([`crate::compaction`]).
+//! * **Nothing protects a cited sighting.** As with `same_as` candidates
+//!   ([`crate::candidate_record`]), an incident or adjudication that cites a
+//!   sighting does not keep it; a compacted citation resolves `Dangling`.
+//!
+//! Whether retention stays bounded under continuous recording is therefore a
+//! precondition of the writer process (slice 3), recorded in `WM_SCOPE.md`,
+//! not a property this slice claims.
 
 use kirra_world::observation::{CalibrationRef, ClockDomain};
 use kirra_world::reference::{EventId, ObservationId};

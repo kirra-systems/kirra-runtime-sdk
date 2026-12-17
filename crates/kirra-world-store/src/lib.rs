@@ -233,6 +233,20 @@ pub enum StoreError {
         /// The instant as seen, in that clock's milliseconds.
         ms: u64,
     },
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's capture instant is later than the
+    /// transaction time of the row recording it. Refused: the store cannot have
+    /// learned of a sighting before it happened, and a future-dated head would
+    /// hide the label's previous sighting until its capture time arrived.
+    SightingAfterTransaction {
+        /// When the thing was seen (System-clock ms).
+        seen_ms: i64,
+        /// When the row says the store learned of it.
+        txn_time_ms: i64,
+    },
+    /// `KIRRA-WM-SIGHTING-001`: [`WorldStore::append`] was asked to write a
+    /// row of kind `sighting`. Only [`WorldStore::append_sighting`] may, so
+    /// every stored sighting passed `decide_sighting`.
+    SightingKindReserved,
     /// `KIRRA-WM-CLAIM-SHAPES-001` — an object-bearing claim requires a
     /// predicate.
     ///
@@ -477,6 +491,19 @@ impl std::fmt::Display for StoreError {
                 f,
                 "sighting seen at {ms} ms on the {domain:?} clock cannot be written on the \
                  store's System clock (KIRRA-WM-SIGHTING-001; AOU-TIMESYNC-001)"
+            ),
+            Self::SightingAfterTransaction {
+                seen_ms,
+                txn_time_ms,
+            } => write!(
+                f,
+                "sighting seen at {seen_ms} ms is later than its row's transaction time \
+                 {txn_time_ms} ms (KIRRA-WM-SIGHTING-001)"
+            ),
+            Self::SightingKindReserved => write!(
+                f,
+                "kind `sighting` may only be written through append_sighting \
+                 (KIRRA-WM-SIGHTING-001)"
             ),
             Self::SpatialClaimNeedsFrame => write!(
                 f,
@@ -1527,7 +1554,25 @@ impl WorldStore {
     /// `CHECK` is the guarantee, and these give the caller a message naming the
     /// rule. Removing them would not weaken the store; removing the `CHECK`s
     /// would.
+    ///
+    /// # The `sighting` kind is reserved
+    ///
+    /// A row of kind [`sighting_record::SIGHTING_KIND`] is refused here
+    /// ([`StoreError::SightingKindReserved`]): the only way to write one is
+    /// [`Self::append_sighting`], which takes a claim `decide_sighting`
+    /// admitted. That is what makes a stored sighting's unstored trust axes
+    /// derivable — `sighting_record` § "Trust axes" — rather than a convention
+    /// any caller of this raw door could break.
     pub fn append(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
+        if e.kind == sighting_record::SIGHTING_KIND {
+            return Err(StoreError::SightingKindReserved);
+        }
+        self.append_event(e)
+    }
+
+    /// [`Self::append`] without the reserved-kind refusal. Private: the typed
+    /// doors that pin their own kind call this, and nothing else may.
+    fn append_event(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
         if e.writer_class == WriterClass::LlmCandidate && e.claim_status == ClaimStatus::Confirmed {
             return Err(StoreError::LlmCannotConfirm);
         }
@@ -2311,7 +2356,9 @@ impl WorldStore {
     /// # Errors
     ///
     /// [`StoreError::SightingClockDomain`] when the sighting was not seen on
-    /// the System clock; otherwise whatever [`Self::append`] raises.
+    /// the System clock, [`StoreError::SightingAfterTransaction`] when it was
+    /// seen after the row's transaction time; otherwise whatever
+    /// [`Self::append`] raises.
     pub fn append_sighting(
         &mut self,
         row: &sighting_record::SightingRow<'_>,
@@ -2323,9 +2370,19 @@ impl WorldStore {
                 ms: claim.seen_at().ms,
             },
         )?;
+        // A fact cannot be learned before it happened. Admitting one would
+        // let a future-dated sighting become the projection head for its label
+        // while `validity_at` still reads it as not yet in force — hiding the
+        // previous sighting with nothing readable in its place.
+        if valid_from_ms > row.txn_time_ms {
+            return Err(StoreError::SightingAfterTransaction {
+                seen_ms: valid_from_ms,
+                txn_time_ms: row.txn_time_ms,
+            });
+        }
         let payload = sighting_record::encode_sighting(claim);
 
-        self.append(&NewEvent {
+        self.append_event(&NewEvent {
             event_id: row.event_id,
             observation_id: row.observation_id,
             txn_time_ms: row.txn_time_ms,
