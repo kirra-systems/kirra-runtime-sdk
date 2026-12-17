@@ -114,7 +114,7 @@ Each with links to its source: [`SAFETY.md`](SAFETY.md#technical-safety-mechanis
 | Host-side governor, verifier, attestation, fleet trust | **Implemented and tested** |
 | AV checker (Occy line) — containment, RSS, occlusion, MRC | **Implemented and tested** |
 | Conversational companion (Mick) on the reference robot | **Implemented; hardware verification in progress** |
-| Voice → destination | **Named places tested in headless R2 simulation** — a localized R2 can approach a saved place and stop within position tolerance. [Simulation and scope](docs/hardware/R2_DESTINATIONS.md#headless-workbench-trip) |
+| Voice → destination | **Named places tested in headless R2 simulation** — a localized R2 can approach a saved place and stop within position tolerance. [Try it with your microphone](docs/hardware/R2_DESTINATIONS.md#speak-to-the-workbench-simulator) |
 | QNX safety partition | **Specified; pending hardware** |
 | Independent assessment | **Not started** |
 
