@@ -1,6 +1,7 @@
 """Local microphone-to-R2 simulator with interruptible, isolated workbench trips."""
 import argparse
 import contextlib
+from dataclasses import dataclass, field
 import json
 import logging
 import os
@@ -28,6 +29,14 @@ MAX_BYTES = 8 * RATE * 2
 START = (0., 4., .10)
 ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
           '/capture.js': ('capture.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+
+
+@dataclass(frozen=True)
+class Parked:
+    key: str = field(default_factory=lambda: secrets.token_urlsafe(18))
+    pose: tuple = START
+    barrier_ticks: int = 50
+    held: bool = False
 
 
 def spoken_command(text):
@@ -78,8 +87,8 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
         if self.path == '/state':
             if not self.authorized():
                 return self.send_error(403)
-            key, pose, _ = self.server.parked
-            return self.json_reply(dict(key=key, pose=pose))
+            parked = self.server.parked
+            return self.json_reply(dict(key=parked.key, pose=parked.pose, held=parked.held))
         asset = ASSETS.get(urlsplit(self.path).path)
         if not asset:
             return self.send_error(404)
@@ -123,8 +132,9 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             return self.send_error(409)
         interrupted = False
         try:
-            key, pose, barrier_ticks = self.server.parked
-            if self.headers.get('X-Kirra-Start', '') != key:
+            parked = self.server.parked
+            pose, barrier_ticks = parked.pose, parked.barrier_ticks
+            if self.headers.get('X-Kirra-Start', '') != parked.key:
                 return self.send_error(409)
             pcm = self.rfile.read(size)
             if len(pcm) != size:
@@ -159,17 +169,16 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
                 nonlocal held, interrupted
                 held, interrupted = True, False
                 # Only a new capture bearing this post-stop key may start again.
-                resume_key = secrets.token_urlsafe(18)
-                self.server.parked = (resume_key, final_pose, 0)
-                self.event('stopped', key=resume_key, pose=final_pose)
+                self.server.parked = Parked(pose=final_pose, barrier_ticks=0, held=True)
+                self.event('stopped', key=self.server.parked.key, pose=final_pose)
 
             with TemporaryDirectory(prefix='kirra-voice-sim-') as tmp:
                 _, _, error, _ = run_trip(Path(tmp), command, pose, observe, stop_requested=stop,
                                           on_stopped=stopped, barrier_ticks=barrier_ticks)
             if not held:
                 interrupted = False
-                self.server.parked = ('', START, 50)
-                self.event('arrived', distance=error)
+                self.server.parked = Parked()
+                self.event('arrived', distance=error, key=self.server.parked.key)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             pass
         except Exception as exc:
@@ -180,8 +189,8 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             if interrupted:
                 # The isolated chassis is gone. Invalidate the old start clip
                 # and preserve its last sampled position for an explicit retry.
-                self.server.parked = (secrets.token_urlsafe(18), last_pose,
-                                      barrier_ticks if barrier_present else 0)
+                self.server.parked = Parked(pose=last_pose, held=True,
+                                            barrier_ticks=barrier_ticks if barrier_present else 0)
             self.server.active_trip = None
             self.server.busy.release()
 
@@ -243,7 +252,7 @@ def main():
         http.model = model
         http.busy = Lock()
         http.decoder = Lock()
-        http.parked = ('', START, 50)
+        http.parked = Parked(key='')  # Keep the initial start compatible with existing clients.
         http.active_trip = None
         port = http.server_port
         print(f'Open http://localhost:{port}/#{http.token}', flush=True)

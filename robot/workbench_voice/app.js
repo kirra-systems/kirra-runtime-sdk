@@ -145,7 +145,7 @@ async function drive(pcm, signal, onAccepted) {
         startKey=e.key; finished=true;
         status.textContent='Stopped. Turn on the microphone to give a new command.';
       }
-      if(e.state==='arrived') {startKey='';status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the target.'; finished=true;}
+      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the target.'; finished=true;}
       if(e.state==='failed') throw Error('Simulation stopped before arrival. Try again.');
     }
   }
@@ -188,9 +188,9 @@ async function loadParkedState() {
   try {
     const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
     if (!res.ok) throw Error();
-    const {key,pose}=await res.json();
+    const {key,pose,held}=await res.json();
     startKey=key; render(...pose,0,false);
-    if (key) status.textContent='Stopped. Turn on the microphone to give a new command.';
+    if (held) status.textContent='Stopped. Turn on the microphone to give a new command.';
     listen.disabled=false;
   } catch { status.textContent='Could not open the simulator. Use the full link and reload.'; }
 }

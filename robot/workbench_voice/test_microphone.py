@@ -13,13 +13,15 @@ from urllib.request import Request, urlopen
 import pytest
 
 HERE = Path(__file__).resolve().parent
+pytestmark = pytest.mark.skipif(
+    not os.environ.get('KIRRA_SIM_WHISPER_MODEL'),
+    reason='set KIRRA_SIM_WHISPER_MODEL to run the browser microphone tests',
+)
 
 
 @contextmanager
 def running_demo(log):
-    model = os.environ.get('KIRRA_SIM_WHISPER_MODEL')
-    if not model:
-        pytest.skip('set KIRRA_SIM_WHISPER_MODEL to run the browser microphone tests')
+    model = os.environ['KIRRA_SIM_WHISPER_MODEL']
     with log.open('w') as output, subprocess.Popen(
             [sys.executable, str(HERE/'server.py'), '--port', '0', '--model', model],
             stdout=output, stderr=output, start_new_session=True) as proc:
@@ -231,11 +233,14 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             held = state()
             # Replaying the previously accepted start clip with its original
             # headers must not restart this held chassis.
-            replay = Request(base+'/listen', data=clips[0], headers={
-                'Content-Type':'application/octet-stream','X-Kirra-Session':token})
-            with pytest.raises(HTTPError) as refused:
-                urlopen(replay)
-            assert refused.value.code == 409
+            def assert_replay_refused(clip, key):
+                replay = Request(base+'/listen', data=clip, headers={
+                    'Content-Type':'application/octet-stream', 'X-Kirra-Session':token,
+                    'X-Kirra-Start':key})
+                with pytest.raises(HTTPError) as refused:
+                    urlopen(replay)
+                assert refused.value.code == 409
+            assert_replay_refused(clips[0], '')
             page.reload()
             page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
             assert state() == held
@@ -248,5 +253,19 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             resumed = [json.loads(line) for line in trips[-1].body().splitlines()]
             assert next(e['pose'] for e in resumed if e['state'] == 'accepted') == held['pose']
             assert page.locator('#speed').inner_text() == '0.00 m/s'
+            arrived = state()
+            assert resumed[-1]['key'] == arrived['key']
+            assert arrived['key'] not in ('', held['key']) and not arrived['held']
+            assert_replay_refused(clips[0], '')
+            assert_replay_refused(clips[1], held['key'])
+            assert state() == arrived
+            # The open tab can send the next utterance with its new key.
+            mic.click()
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('encoded => window.say(encoded)', wrong_name)
+            page.get_by_text('R2 stayed parked', exact=False).wait_for()
+            page.reload()
+            page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
+            assert page.locator('#status').inner_text() == 'Parked'
         finally:
             browser.close()
