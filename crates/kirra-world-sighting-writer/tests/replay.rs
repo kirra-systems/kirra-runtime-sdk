@@ -177,3 +177,39 @@ fn bad_lines_are_refused_one_by_one_and_the_rest_still_record() {
     drop(store);
     cleanup(&path);
 }
+
+/// A record whose pose is dead-reckoned `travelled_m` since the last map fix.
+fn odometry_record(label: &str, seen_ms: u64, travelled_m: f64) -> String {
+    record(label, 2.0, 0.9, seen_ms, "odometry_only").replace(
+        r#""localization": "odometry_only""#,
+        &format!(r#""localization": "odometry_only", "travelled_m": {travelled_m}"#),
+    )
+}
+
+#[test]
+fn odometry_only_records_within_the_ruled_five_metres_and_refuses_past_them() {
+    // KIRRA-WM-SIGHTING-001 drift ruling: the config sets no drift rate, so the
+    // ruled 5 % applies; with a 1 m snap radius that is 5 m since the last fix.
+    let path = tmp("odometry");
+    let mut store = WorldStore::open(&path).expect("open");
+    let src = [
+        odometry_record("near cup", T0, 4.9),
+        odometry_record("far cup", T0 + 1_000, 5.1),
+    ]
+    .join("\n");
+    let report = run(&mut store, &src);
+    assert_eq!(report.recorded, 1, "{report}");
+    assert_eq!(
+        report.refused.get("SIGHT_ODOMETRY_DRIFT_EXCEEDED"),
+        Some(&1),
+        "{report}"
+    );
+    let now = i64::try_from(T0).expect("ms") + 60_000;
+    assert_eq!(
+        where_is(&store, "near cup", now).as_deref(),
+        Some("workbench")
+    );
+    assert_eq!(where_is(&store, "far cup", now), None);
+    drop(store);
+    cleanup(&path);
+}

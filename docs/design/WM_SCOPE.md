@@ -6190,8 +6190,9 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
    propose-then-adjudicate path (`KIRRA-WM-PROMOTION-001`).
 5. **Frame.** Sightings are placed in the calibrated place set's map frame and
    refused when localization is not trusted. Odometry-only poses are admitted
-   only under an explicit drift budget. **No budget is ruled yet**, so the
-   policy's default refuses odometry-only; a number is an open question.
+   only under an explicit drift budget. **Ruled 2026-12-17 by Justin Looney**
+   (see "Drift and Pending-read rulings" below): 5 % drift, a quarter of the
+   snap radius, i.e. 5 m since the last map fix at a 1 m radius.
 
 #### Delivery
 
@@ -6210,7 +6211,7 @@ writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
 3. [x] Writer process with a JSONL replay source —
        `crates/kirra-world-sighting-writer` (`world_sighting_writer`, env
        `KIRRA_WORLD_DB` + `KIRRA_SIGHTING_CONFIG`, both required, no
-       defaults; no odometry drift-budget key until that number is ruled).
+       defaults; the odometry budget is now the ruled one, see the drift ruling).
        Idempotent per (source, line); every line ends in one tallied outcome;
        folds after each batch so heads exist. **Precondition met, with a
        finding:** the oldest-prefix rule stopped at the first projection
@@ -6283,7 +6284,32 @@ because kind `sighting` is reserved to this door, which only admits
 `TrustAxes::observed()` (both pinned by tests). Open, for the World Model owner:
 should reads admit Pending observations, so Observed-state rows can carry
 their axes? **Ruled 2026-12-17 by Justin Looney: store unlabelled, readable
-now.** Whether reads should admit Pending observations stays open.
+now.** Whether reads should admit Pending observations: **ruled 2026-12-17,
+no** (below).
+
+**Drift and Pending-read rulings (2026-12-17, Justin Looney, on the
+recommendation from how comparable stacks handle each).**
+
+1. **Odometry drift budget.** Navigation stacks (Nav2/AMCL) never treat wheel
+   odometry as an absolute position: the map fix anchors it and odometry
+   bridges the gap, so error grows with distance since the last fix (UMBmark-
+   style benchmarks put uncalibrated wheeled odometry at a few percent of
+   distance). Ruled: an odometry-only sighting is admitted while
+   `travelled_m_since_last_fix × drift_rate ≤ ODOMETRY_SNAP_SHARE ×
+   snap_radius_m`, with `RULED_ODOMETRY_DRIFT_RATE = 0.05` (a conservative
+   placeholder until a rate is MEASURED on the R2) and `ODOMETRY_SNAP_SHARE =
+   0.25` — **5 m at a 1 m snap radius**, the number ruled. (The recommendation
+   was worded "half the snap radius", which is 10 m; the stricter 5 m — the
+   number presented and accepted — was implemented, and the owner told.)
+   Code: `kirra_world::sighting::{odometry_travel_budget_m,
+   SightingPolicy::with_drift_rate}`; the writer applies it, with an optional
+   measured `policy.odometry_drift_rate`; a travel budget in metres is never
+   configured directly.
+2. **Pending observations stay unreadable.** Trackers (SORT/DeepSORT) keep a
+   new track tentative until several confirming hits; memory is not ground
+   truth. Reads stay confirmed-only. A future "I might have seen it" answer,
+   if a consumer needs one, is a SEPARATE, labelled outcome — never mixed into
+   "where is X?".
 
 Open: which detector feeds the R2 (nothing produces labelled detections there
 today), whether map-frame localization exists or only odometry, and which named

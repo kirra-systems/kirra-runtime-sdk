@@ -152,6 +152,10 @@ sudoedit /etc/kirra/world/sighting_config.json   # place keys + map-frame x/y, t
 sudo systemctl start kirra-world-sighting-writer.path
 ```
 
+`odometry_drift_rate` (default: the ruled 5 %) decides how far the robot may
+dead-reckon since its last map fix and still record sightings: 5 m at 5 % with
+a 1 m snap radius. Replace it only with a rate measured on this robot.
+
 Producers write `name.jsonl.part` and rename it to `name.jsonl` when complete.
 Each file is archived under its own name in `done/<stamp>/` or
 `failed/<stamp>/`. Replay is idempotent per record and keyed on the inbox
