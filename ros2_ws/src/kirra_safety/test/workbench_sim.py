@@ -1,0 +1,228 @@
+"""Software-in-the-loop R2 fixture shared by regression tests and the microphone demo."""
+import base64
+import contextlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from types import SimpleNamespace as NS
+
+from unittest.mock import patch
+
+from test_occy_doer_async import LaserScan, _await_idle, _node
+from kirra_safety.bound_proposal import parse_bound_proposal
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / 'robot'))
+from kirra_ffi import BoundKirraConsumer, split_bound_v3_frame  # noqa: E402
+from voice_turn_router import handle_turn  # noqa: E402
+
+MAP = 'workbench-sim'
+BASE = 'base_link'
+POINT = (3.0, 4.0)
+
+
+def localization(x, y, yaw, speed, stamp_ns, frame=MAP, child=BASE):
+    q = NS(x=0., y=0., z=math.sin(yaw/2), w=math.cos(yaw/2))
+    return NS(header=NS(frame_id=frame, stamp=NS(sec=stamp_ns // 10**9,
+                 nanosec=stamp_ns % 10**9)), child_frame_id=child,
+              pose=NS(pose=NS(position=NS(x=x, y=y), orientation=q)),
+              twist=NS(twist=NS(linear=NS(x=speed))))
+
+
+@contextlib.contextmanager
+def sidecar(name, addr_var, env):
+    directory = Path(os.environ.get('KIRRA_SIM_BIN_DIR', ROOT / 'target/debug'))
+    binary = directory / name
+    if not binary.is_file():
+        raise FileNotFoundError(f'missing required simulator binary {binary}')
+    import requests
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        addr = f'127.0.0.1:{reservation.getsockname()[1]}'
+    url = 'http://' + addr
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith('KIRRA_')}
+    with subprocess.Popen([binary], env={**child_env, **env, addr_var: addr}) as proc:
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                assert proc.poll() is None, f'{name} exited before becoming ready'
+                try:
+                    if requests.get(url + '/health', timeout=.2).ok:
+                        break
+                except requests.ConnectionError:
+                    time.sleep(.02)
+            else:
+                raise RuntimeError(f'{name} failed to become ready')
+            yield url
+        finally:
+            proc.terminate()
+
+
+def simulated_verifier(stack, tmp_path):
+    import requests
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    governor = Ed25519PrivateKey.generate()
+    keyfile = tmp_path / 'governor.key'
+    keyfile.touch(mode=0o600)
+    keyfile.write_bytes(governor.private_bytes_raw())
+    admin = secrets.token_hex(32)
+    url = stack.enter_context(sidecar('kirra_verifier_service', 'KIRRA_VERIFIER_ADDR', {
+        'KIRRA_DB_PATH': str(tmp_path / 'fleet.sqlite'), 'KIRRA_ADMIN_TOKEN': admin,
+        'KIRRA_LOG_SIGNING_KEY': base64.b64encode(os.urandom(32)).decode(),
+        'KIRRA_GOVERNOR_SIGNING_KEY_SOURCE': f'file:{keyfile}', 'KIRRA_VEHICLE_CLASS': 'r2',
+    }))
+    headers = {'Authorization': 'Bearer ' + admin, 'x-kirra-client-id': 'sim-r2'}
+    node = 'sim-r2'
+    ak = Ed25519PrivateKey.generate()
+    pub = ak.public_key().public_bytes(serialization.Encoding.PEM,
+                                       serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    requests.post(url+'/attestation/register', headers=headers,
+                  json={'node_id': node, 'ak_public_pem': pub}, timeout=2).raise_for_status()
+    challenge = requests.post(url+'/attestation/challenge/'+node, timeout=2)
+    challenge.raise_for_status()
+    nonce = challenge.json()['nonce']
+    payload = (b'kirra-attestation-challenge-v1' + len(node).to_bytes(8, 'little')
+               + node.encode() + nonce.to_bytes(8, 'little'))
+    requests.post(url+'/attestation/verify', json={'node_id': node, 'nonce': nonce,
+                  'proof_hex': ak.sign(payload).hex()}, timeout=2).raise_for_status()
+    directory = Path(os.environ.get('KIRRA_SIM_BIN_DIR', ROOT / 'target/debug'))
+    consumer = BoundKirraConsumer(
+        governor.public_key().public_bytes_raw(),
+        # Reviewed Taj profile digest for the synthetic scan configuration.
+        bytes.fromhex('59759854f54bed90a547f337966315440a339fdb4f0106b733543f951313633d'),
+        maximum_token_lifetime_ms=200, boot_wall_ms=time.time_ns()//10**6,
+        control_period_ms=100, missed_periods=3, stop_decel_mps2=1.,
+        vx_max=.5, vz_max=1., lib_path=str(directory/'libkirra_consumer_ffi.so'), epoch_bound=True)
+    stack.callback(consumer.close)
+    return url, admin, consumer
+
+
+def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False):
+    registry = dict(version=1, map_id=MAP, places=[dict(id='bench', name='Workbench',
+                    aliases=['the workbench'], x_m=POINT[0], y_m=POINT[1], heading_rad=0.)])
+    path = tmp_path / 'places.json'
+    path.write_text(json.dumps(registry))
+    with contextlib.ExitStack() as stack:
+        mick = stack.enter_context(sidecar('mick_service', 'KIRRA_MICK_ADDR',
+                                           {'KIRRA_DEST_PLACES_PATH': str(path)}))
+        taj = stack.enter_context(sidecar('taj_service', 'KIRRA_TAJ_ADDR', {}))
+        planner = stack.enter_context(sidecar('planner_service', 'KIRRA_PLANNER_ADDR', {}))
+        import requests
+        from test_cmd_vel_interceptor import _node as interceptor_node, _run as deliver_proposal
+        gateway, admin, consumer = simulated_verifier(stack, tmp_path)
+        interceptor = interceptor_node(requests, use_perception_cap=True)
+        interceptor._kirra_url = gateway
+        interceptor._kirra_token = admin
+        interceptor._client_id = 'sim-r2'
+        interceptor._wheelbase_m = .229
+        interceptor._timeout_s = 1.
+        interceptor._on_consumer_epoch(NS(data=consumer.consumer_epoch))
+        caps = {}
+        session = requests.Session()
+        stack.callback(session.close)
+
+        def observe_taj(response, *args, **kwargs):
+            if response.url.endswith('/perception') and response.ok:
+                obs = response.json()
+                caps[obs['frame_id']['scan_sequence']] = (obs['speed_cap_mps'], time.monotonic())
+
+        session.hooks['response'].append(observe_taj)
+        n = _node(session, _mick=mick, _taj=taj, _planner=planner, _place=None,
+                  _map_id=MAP, _base_frame=BASE, _pose_age=.5, _command_age=2.,
+                  _last_motion=None, _started_ms=time.time_ns()//10**6, _goal=None,
+                  _goal_tol=.25, _place_lookahead=.12, _cruise=.3, _max_v=.4, _timeout_s=1.)
+        n._vehicle.update({'class': 'r2', 'wheelbase_m': .229, 'half_length_m': .17,
+                           'half_width_m': .11, 'max_steering_deg': 39.,
+                           'max_speed_mps': .4, 'lateral_clearance_target_m': .15,
+                           'rss_lateral_alignment_tolerance_m': .15})
+        # Deterministic scheduler for the background Mick slot; retain the real GET,
+        # the executor callback, and the production async perception/planning worker.
+        n._maybe_issue_mick = n._run_mick_fetch
+        # Route only to the ephemeral simulator service. Restore the caller's
+        # environment after dispatch. The worker accepts only a named workbench.
+        from voice_route import RouteKind, classify_transcript
+        decision = classify_transcript(transcript)
+        if (decision.kind is not RouteKind.DESTINATION or
+                decision.destination.to_wire() != {'kind': 'named_place', 'query': 'workbench'}):
+            raise ValueError('expected a named workbench destination')
+        with patch.dict(os.environ, {'KIRRA_MICK_INTENT_URL': mick}):
+            if check_unknown:
+                handle_turn('Mick, go to the tool shed', 1, None)
+                assert requests.get(mick+'/motion/last', timeout=1).json() == {}
+            time.sleep(.003)
+            handle_turn(transcript, 2, None)
+        latch = requests.get(mick+'/motion/last', timeout=1).json()
+        if (latch.get('destination') or {}).get('destination_id') != 'bench':
+            raise RuntimeError('Mick did not admit the workbench destination')
+        x, y, yaw = start
+        speed = 0.
+        proposals = 0
+        for tick in range(320):
+            time.sleep(.10)
+            now = 10**9 + tick * 100_000_000
+            n.get_clock = lambda: NS(now=lambda: NS(nanoseconds=now))
+            n._on_localization(localization(x, y, yaw, speed, now))
+            # Scan identity advances at 10 Hz.
+            # Raycast into a rectangular room, with deterministic 1 mm noise.
+            # The simulated forward lidar covers +/- 0.6 rad at 0.01 rad steps.
+            ranges = []
+            for i in range(121):
+                angle = yaw - .6 + i * .01
+                dx, dy = math.cos(angle), math.sin(angle)
+                walls = [distance/d for distance, d in
+                         ((8.-x, dx), (-6.-x, dx), (9.-y, dy), (-6.-y, dy))
+                         if abs(d) > 1e-8 and distance/d > 0]
+                ranges.append(min(walls) + .001 * math.sin(tick + i))
+            if tick < 12:
+                # A temporary barrier fills the forward lidar at 22 cm.
+                ranges = [.22 + .001 * math.sin(tick + i) for i in range(121)]
+            scan = LaserScan(stamp_ms=now//10**6, ranges=ranges)
+            scan.angle_min = -.6
+            n._on_scan(scan)
+            n._tick()
+            _await_idle(n)
+            envelope = n._pub.published[-1]
+            proposal = parse_bound_proposal(envelope)
+            if proposal is not None:
+                seq = proposal.release_binding['scan_sequence']
+                cap, observed = caps[seq]
+                interceptor._on_perception_cap(NS(data=cap))
+                interceptor._perception_cap_time = observed
+            deliver_proposal(interceptor, NS(data=envelope))
+            if interceptor._pub_release.published:
+                frame = bytes(interceptor._pub_release.published.pop().data)
+                payload, token = split_bound_v3_frame(frame)
+                result = consumer.on_frame_v3(payload, token, time.time_ns()//10**6)
+                assert result.write, result.refusal_code
+                speed = result.linear
+                yaw += result.angular * .1
+                proposals += int(speed > 0)
+            else:
+                assert proposal is None, interceptor._pub_action.published[-1].data
+                stopped = consumer.on_tick(time.time_ns()//10**6)
+                if stopped.write:
+                    speed = stopped.linear
+                    yaw += stopped.angular * .1
+            x += speed * math.cos(yaw) * .1
+            y += speed * math.sin(yaw) * .1
+            observe(x, y, yaw, speed, tick < 12)
+            if tick < 12:
+                assert (x, y) == start[:2] and speed == 0.
+            if n._place is None and proposals > 0 and speed == 0.:
+                break
+        error = math.hypot(x - POINT[0], y - POINT[1])
+        if not (proposals and error <= n._goal_tol and speed == 0.
+                and n._place is None and n._pub.published[-1] == ''):
+            raise RuntimeError(f'trip did not finish at rest within tolerance ({error:.3f} m)')
+        n._tick()
+        if n._place is not None or n._pub.published[-1] != '':
+            raise RuntimeError('a completed trip restarted from the latched command')
+        return x, y, error, proposals
