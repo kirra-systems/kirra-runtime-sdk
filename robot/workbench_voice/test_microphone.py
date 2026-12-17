@@ -256,7 +256,7 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             if when == 'moving':
                 page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
                 page.evaluate('encoded => window.say(encoded)', wrong_name)
-                page.get_by_text('Stop not recognized.', exact=False).wait_for()
+                page.get_by_role('status').filter(has_text='Stop not recognized.').wait_for()
                 assert stops[-1].json() == {'matched': False}
             if when == 'halfway':
                 # Start speaking before the midpoint so capture, recognition
