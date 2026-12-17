@@ -209,3 +209,31 @@ def test_spoken_workbench_trip(tmp_path, built_sim, start):
                                    lambda *_: None, check_unknown=True)
     assert error <= .25 and moving > 0
     print(f'start={start}, final=({x:.3f}, {y:.3f}), error={error:.3f} m; {moving} moving steps')
+
+
+@pytest.mark.parametrize('when', ['blocked', 'moving'])
+def test_hold_cancels_trip_through_clear_scans(tmp_path, built_sim, when):
+    stop = threading.Event()
+    stopped = []
+    poses = []
+
+    def observe(x, y, yaw, speed, barrier):
+        poses.append((x, y, speed, barrier))
+        if (when == 'blocked' and barrier) or (when == 'moving' and speed >= .2):
+            stop.set()
+
+    run_trip(tmp_path, 'mick go to the workbench', (0., 4., .1), observe,
+             stop_requested=stop, on_stopped=stopped.append)
+    assert len(stopped) == 1
+    x, y, _ = stopped[0]
+    assert poses[-6:] == [(x, y, 0., False)] * 6
+    if when == 'blocked':
+        assert (x, y) == (0., 4.) and all(speed == 0 for _, _, speed, _ in poses)
+    else:
+        assert 0 < x < POINT[0] and any(speed >= .2 for _, _, speed, _ in poses)
+
+
+def test_fresh_command_at_target_stays_at_rest(tmp_path, built_sim):
+    x, y, error, moving = run_trip(tmp_path, 'mick go to the workbench',
+                                   (*POINT, 0.), lambda *_: None)
+    assert (x, y) == POINT and error == 0 and moving == 0

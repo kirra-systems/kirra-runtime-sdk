@@ -225,6 +225,9 @@ fn main() {
         "courier" => LlmBrain::courier(client),
         _ => LlmBrain::new(client),
     });
+    if std::env::var("KIRRA_SIM_LITERAL_STOP").as_deref() == Ok("1") {
+        svc.enable_simulator_stop();
+    }
     // Narrator: both vars, neither, or ABORT (half-configured must not run
     // with a silently dead narration surface).
     let narrator = match NarratorConfig::from_env() {

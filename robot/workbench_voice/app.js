@@ -4,6 +4,7 @@ const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
 const token = location.hash.slice(1);
 let active;
+let startKey = '';
 let trail = [];
 
 function render(x, y, yaw, speed, blocked) {
@@ -30,11 +31,11 @@ function render(x, y, yaw, speed, blocked) {
 }
 render(0,4,.1,0,false);
 
-async function record(signal) {
+async function withMicrophone(signal, useMic) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext)
     throw Error('Open the printed localhost or HTTPS link in a browser with microphone access.');
   const audio = new AudioContext({sampleRate:16000});
-  let stream, node, timer;
+  let stream, node;
   try {
     await audio.resume();
     if (audio.sampleRate !== 16000) throw Error('This browser could not open a 16 kHz audio stream.');
@@ -57,12 +58,25 @@ async function record(signal) {
     // The worklet emits microphone data to the page and silence to the output.
     node.connect(audio.destination);
     status.textContent = 'Listening. Say the full phrase.';
-    return await new Promise((resolve,reject) => {
+    // Keep this same device open across the trip so the user can interrupt it.
+    const nextClip = (clipSignal, initial) => new Promise((resolve, reject) => {
+      clipSignal.throwIfAborted();
       const pre = [], chunks = [];
-      let started=false, quiet=0, frames=0;
-      signal.addEventListener('abort', () => reject(Error('Canceled.')), {once:true});
-      stream.getAudioTracks()[0].onended = () => reject(Error('Microphone disconnected.'));
-      timer = setTimeout(() => reject(Error('No complete phrase heard. Try again.')), 14000);
+      let started=false, quiet=0, frames=0, timer;
+      const finish = (value, error) => {
+        clearTimeout(timer);
+        node.port.onmessage = null;
+        clipSignal.removeEventListener('abort', cancel);
+        track.removeEventListener('ended', disconnected);
+        if (error) reject(error); else resolve(value);
+      };
+      const cancel = () => finish(null, Error('Canceled.'));
+      const disconnected = () => finish(null, Error('Microphone disconnected.'));
+      const track = stream.getAudioTracks()[0];
+      if (track.readyState === 'ended') return disconnected();
+      clipSignal.addEventListener('abort', cancel, {once:true});
+      track.addEventListener('ended', disconnected, {once:true});
+      if (initial) timer = setTimeout(() => finish(null, Error('No complete phrase heard. Try again.')), 14000);
       node.port.onmessage = ({data}) => {
         let energy=0;
         for (const s of data) energy += s*s;
@@ -71,27 +85,41 @@ async function record(signal) {
         if (!started) { started=true; chunks.push(...pre); frames=pre.length*1024; }
         chunks.push(data); frames+=data.length;
         quiet = voiced ? 0 : quiet+data.length;
-        if (frames > 8*16000) { reject(Error('Phrase was too long. Try one short command.')); return; }
+        if (frames > 8*16000) { finish(null, initial ? Error('Phrase was too long. Try one short command.') : null); return; }
         if (quiet >= .9*16000) {
           const pcm = new DataView(new ArrayBuffer(frames*2));
           let i=0;
           for(const chunk of chunks) for(const s of chunk) pcm.setInt16(2*i++,Math.round(Math.max(-1,Math.min(1,s))*32767),true);
-          resolve(pcm.buffer);
+          finish(pcm.buffer);
         }
       };
     });
+    return await useMic(nextClip);
   } finally {
-    clearTimeout(timer);
     if (node) { node.port.onmessage=null; node.disconnect(); }
     stream?.getTracks().forEach(t=>t.stop());
     await audio.close();
   }
 }
 
-async function drive(pcm, signal) {
+async function listenForStop(trip, nextClip, signal) {
+  while (!signal.aborted) {
+    const pcm = await nextClip(signal, false);
+    if (!pcm) continue;
+    const res = await fetch('/stop', {method:'POST', signal, body:pcm, headers:{
+      'Content-Type':'application/octet-stream', 'X-Kirra-Session':token, 'X-Kirra-Trip':trip}});
+    if (res.status === 429) continue;
+    if (res.status === 409) return; // Trip finished during recognition.
+    if (!res.ok) throw Error('Stop listener lost the simulator connection.');
+    if ((await res.json()).matched) return;
+    listen.textContent='Stop not recognized. Say “Mick, stop” again.';
+  }
+}
+
+async function drive(pcm, signal, onAccepted) {
   const res = await fetch('/listen',{method:'POST',headers:{'Content-Type':'application/octet-stream',
-    'X-Kirra-Session':token},body:pcm,signal});
-  if (!res.ok) throw Error(res.status===409?'A trip is already running.':
+    'X-Kirra-Session':token,'X-Kirra-Start':startKey},body:pcm,signal});
+  if (!res.ok) throw Error(res.status===409?'Trip state changed. Reload to see the current position.':
     res.status===403?'Open the complete link printed by the simulator.':'Simulator unavailable. Try again.');
   const reader = res.body.getReader(), decoder = new TextDecoder();
   let buffer='', finished=false;
@@ -104,13 +132,20 @@ async function drive(pcm, signal) {
       const e=JSON.parse(buffer.slice(0,cut)); buffer=buffer.slice(cut+1);
       if(e.state==='recognizing') status.textContent='Recognizing speech…';
       if(e.state==='unmatched') {status.textContent='Wake word and command didn’t match. R2 stayed parked.'; finished=true;}
-      if(e.state==='accepted') {trail=[];render(0,4,.1,0,false);status.textContent='Heard Mick. Starting the simulator…';}
+      if(e.state==='accepted') {
+        trail=[]; render(...e.pose,0,false); onAccepted(e.trip);
+        status.textContent='Heard Mick. Starting the simulator…';
+      }
       if(e.state==='pose') {
         trail.push([145+e.x*185,190-(e.y-4)*185]);
         render(e.x,e.y,e.yaw,e.speed,e.blocked);
-        status.textContent=e.blocked?'Waiting for the barrier to clear…':'Approaching the workbench…';
+        status.textContent=e.stopping?'Stopping. Holding position…':e.blocked?'Waiting for the barrier to clear…':'Approaching the workbench…';
       }
-      if(e.state==='arrived') {status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the target.'; finished=true;}
+      if(e.state==='stopped') {
+        startKey=e.key; finished=true;
+        status.textContent='Stopped. Turn on the microphone to give a new command.';
+      }
+      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the target.'; finished=true;}
       if(e.state==='failed') throw Error('Simulation stopped before arrival. Try again.');
     }
   }
@@ -122,15 +157,42 @@ listen.onclick=async()=>{
   const control=new AbortController(); active=control;
   listen.textContent='Cancel'; status.textContent='Opening microphone…';
   try {
-    const pcm=await record(control.signal);
-    control.signal.throwIfAborted(); listen.disabled=true; listen.textContent='Trip in progress';
-    status.textContent='Recognizing speech…';
-    await drive(pcm,control.signal);
+    await withMicrophone(control.signal, async nextClip => {
+      const pcm=await nextClip(control.signal, true);
+      control.signal.throwIfAborted();
+      listen.disabled=true; listen.textContent='Listening for “Mick, stop”';
+      status.textContent='Recognizing speech…';
+      const stopListener = new AbortController();
+      let listenerError, listening;
+      try {
+        await drive(pcm, control.signal, trip => {
+          listening = listenForStop(trip, nextClip, stopListener.signal).catch(error => {
+            if (!stopListener.signal.aborted) { listenerError=error; control.abort(error); }
+          });
+        });
+      } finally {
+        stopListener.abort();
+        await listening;
+        if (listenerError) throw listenerError;
+      }
+    });
   } catch(e) {
-    status.textContent=control.signal.aborted?'Canceled.':e.name==='NotAllowedError'?
+    status.textContent=control.signal.aborted && control.signal.reason !== e?'Canceled.':e.name==='NotAllowedError'?
       'Microphone permission was denied. Allow it in your browser and try again.':
       e.name==='NotFoundError'?'No microphone found. Connect one and try again.':e.message;
   } finally {active=null;listen.disabled=false;listen.textContent='Turn on microphone';}
 };
-if(!token) {listen.disabled=true; status.textContent='Open the complete link printed by the simulator.';}
+async function loadParkedState() {
+  listen.disabled=true;
+  if (!token) { status.textContent='Open the complete link printed by the simulator.'; return; }
+  try {
+    const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
+    if (!res.ok) throw Error();
+    const {key,pose,held}=await res.json();
+    startKey=key; render(...pose,0,false);
+    if (held) status.textContent='Stopped. Turn on the microphone to give a new command.';
+    listen.disabled=false;
+  } catch { status.textContent='Could not open the simulator. Use the full link and reload.'; }
+}
+loadParkedState();
 window.addEventListener('pagehide',()=>active?.abort());

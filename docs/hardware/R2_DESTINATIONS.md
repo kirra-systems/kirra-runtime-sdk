@@ -309,10 +309,12 @@ under Cargo's target directory, and downloads and verifies the 74 MiB English
 Whisper model on first use. Open the **complete URL printed in the terminal** in
 Chrome, including the fragment after the hash. Choose **Turn on microphone**,
 allow microphone access, then say **“Mick, go to the workbench”** in one breath.
-Pause briefly afterward. The page releases the microphone when the clip ends.
-It shows the temporary barrier, the R2's position, speed and final stopping
-distance. Press the microphone button again for a new trip, or Ctrl+C in the
-terminal to stop the simulator.
+Pause briefly. The page keeps the microphone open while the trip runs.
+Say **“Mick, stop”** while the barrier is visible or while R2 is moving.
+Watch the speed fall to zero. When the page says **Stopped**, the microphone
+is off and the old destination has been canceled. The barrier can clear without
+restarting the chassis. Tap **Turn on microphone** and say the full workbench
+command again to drive from the stopped position. Ctrl+C closes the simulator.
 
 For a phone, you can run the launcher in a GitHub Codespace on this branch and
 open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the
@@ -320,9 +322,13 @@ forwarded port private. Microphone access requires a secure browser context
 (HTTPS or localhost). Audio is sent to the simulator host for local Whisper
 inference. Choose a local Linux host if audio should stay on your computer.
 
-This simulator listens for one bounded utterance per tap, requires the leading
-wake word and the complete workbench command, and creates fresh loopback sidecars
-for each accepted trip. It uses the same governed planner, verifier and signed
+The simulator captures separate, bounded utterances and requires the wake word
+on each. On a trip it accepts only “Mick, stop”. The isolated Mick service maps
+that exact recognized command to its sequenced hold intent without a model
+call. The navigation loop continues to receive lidar and localization while
+the verifying consumer brakes. After the barrier is clear and six consecutive
+ticks at rest, the simulator retains the pose and retires the trip. A fresh
+workbench command starts new loopback services at that pose. It uses the same governed planner, verifier and signed
 motor consumer as the headless regression. The live view renders chassis poses
 from that loop. Running this demo does not configure the physical R2's wake
 listener or open a motor device.

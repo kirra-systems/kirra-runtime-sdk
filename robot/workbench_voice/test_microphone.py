@@ -13,13 +13,15 @@ from urllib.request import Request, urlopen
 import pytest
 
 HERE = Path(__file__).resolve().parent
+pytestmark = pytest.mark.skipif(
+    not os.environ.get('KIRRA_SIM_WHISPER_MODEL'),
+    reason='set KIRRA_SIM_WHISPER_MODEL to run the browser microphone tests',
+)
 
 
 @contextmanager
 def running_demo(log):
-    model = os.environ.get('KIRRA_SIM_WHISPER_MODEL')
-    if not model:
-        pytest.skip('set KIRRA_SIM_WHISPER_MODEL to run the browser microphone tests')
+    model = os.environ['KIRRA_SIM_WHISPER_MODEL']
     with log.open('w') as output, subprocess.Popen(
             [sys.executable, str(HERE/'server.py'), '--port', '0', '--model', model],
             stdout=output, stderr=output, start_new_session=True) as proc:
@@ -109,16 +111,19 @@ def test_cancel_pending_permission(demo):
 
 
 def test_recognition_spelling_variants(demo):
-    from server import workbench_command
-    assert workbench_command('Mick, go to the work bench.') == 'mick go to the workbench'
-    assert workbench_command('Mick, go to workbench!') == 'mick go to workbench'
-    assert workbench_command('Nick, go to the work bench.') is None
-    assert workbench_command('Mick, do not go to the work bench.') is None
-    assert workbench_command('Mick, go to the work bench then turn.') is None
-    assert workbench_command('Mick, [do not] go to the work bench.') is None
+    from server import spoken_command
+    assert spoken_command('Mick, go to the work bench.') == 'mick go to the workbench'
+    assert spoken_command('Mick, go to workbench!') == 'mick go to workbench'
+    assert spoken_command('Nick, go to the work bench.') is None
+    assert spoken_command('Mick, do not go to the work bench.') is None
+    assert spoken_command('Mick, go to the work bench then turn.') is None
+    assert spoken_command('Mick, [do not] go to the work bench.') is None
 
-    assert workbench_command('Mick, go to the workbench 2') is None
-    assert workbench_command('Mick, go to workbench2') is None
+    assert spoken_command('Mick, go to the workbench 2') is None
+    assert spoken_command('Mick, go to workbench2') is None
+    assert spoken_command('Mick, stop!') == 'mick stop'
+    for phrase in ('stop', 'Nick, stop', 'Mick, do not stop', 'Mick, stop then go'):
+        assert spoken_command(phrase) is None
 
 
 @pytest.mark.parametrize('stop_signal', [signal.SIGINT, signal.SIGTERM])
@@ -146,3 +151,121 @@ def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
             assert proc.wait(timeout=8) == 0
             with pytest.raises(ProcessLookupError):
                 os.killpg(proc.pid, 0)
+
+
+@pytest.mark.parametrize('when', ['blocked', 'moving'])
+def test_spoken_stop_and_fresh_restart(tmp_path, when):
+    """Drive Web Audio into the page's mic at measured points in a real trip."""
+    import base64
+    from playwright.sync_api import sync_playwright
+    from urllib.error import HTTPError
+
+    def speech(phrase, voice):
+        raw = subprocess.check_output([
+            'ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+            f"flite=text='{phrase}':voice={voice}", '-ar', '16000', '-ac', '1',
+            '-f', 's16le', 'pipe:1'])
+        return base64.b64encode(raw).decode()
+
+    go = speech('Mick, go to the workbench.', 'slt')
+    stop = speech('Mick, stop.', 'awb' if when == 'blocked' else 'rms')
+    wrong_name = speech('Nick, stop.', 'rms')
+    with running_demo(tmp_path/'stop.log') as (_, url), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'))
+        try:
+            page = browser.new_page()
+            page.add_init_script("""navigator.mediaDevices.getUserMedia = async () => {
+              const ctx = new AudioContext({sampleRate:16000});
+              await ctx.resume();
+              const dest = ctx.createMediaStreamDestination();
+              window.say = encoded => {
+                const bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+                const samples = new Int16Array(bytes.buffer);
+                const clip = ctx.createBuffer(1,samples.length,16000);
+                clip.copyToChannel(Float32Array.from(samples,s=>s/32768),0);
+                const source = ctx.createBufferSource();
+                source.buffer=clip; source.connect(dest); source.start(ctx.currentTime+.3);
+              };
+              return dest.stream;
+            };""")
+            stops = []
+            trips = []
+            clips = []
+            page.on('response', lambda r: stops.append(r) if r.url.endswith('/stop') else None)
+            page.on('response', lambda r: trips.append(r) if r.url.endswith('/listen') else None)
+            page.on('request', lambda r: clips.append(r.post_data_buffer) if r.url.endswith('/listen') else None)
+            page.goto(url)
+            mic = page.get_by_role('button', name='Turn on microphone')
+            mic.click()
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('encoded => window.say(encoded)', go)
+            page.get_by_text('Waiting for the barrier to clear…').wait_for()
+            if when == 'moving':
+                page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .2")
+                page.evaluate('encoded => window.say(encoded)', wrong_name)
+                page.get_by_text('Stop not recognized.', exact=False).wait_for()
+                assert stops[-1].json() == {'matched': False}
+            page.evaluate('encoded => window.say(encoded)', stop)
+            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            assert stops and stops[-1].json()['matched']
+            events = [json.loads(line) for line in trips[0].body().splitlines()]
+            poses = [e for e in events if e['state'] == 'pose']
+            clear_rest = [e for e in poses if e['stopping'] and not e['blocked'] and e['speed'] == 0]
+            assert len(clear_rest) >= 6
+            assert all((e['x'], e['y'], e['yaw']) == tuple(events[-1]['pose']) for e in clear_rest)
+            if when == 'blocked':
+                assert any(e['blocked'] and e['stopping'] for e in poses)
+                assert all(e['speed'] == 0 for e in poses)
+            else:
+                assert any(e['speed'] > 0 and not e['blocked'] for e in poses)
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
+            distance = float(page.locator('#distance').inner_text().split()[0])
+            if when == 'blocked':
+                assert distance == 3.0
+            else:
+                assert .25 < distance < 3.0
+
+            base, token = url.split('/#')
+            def state():
+                request = Request(base+'/state', headers={'X-Kirra-Session':token})
+                with urlopen(request) as response:
+                    return json.load(response)
+            held = state()
+            # Replaying the previously accepted start clip with its original
+            # headers must not restart this held chassis.
+            def assert_replay_refused(clip, key):
+                replay = Request(base+'/listen', data=clip, headers={
+                    'Content-Type':'application/octet-stream', 'X-Kirra-Session':token,
+                    'X-Kirra-Start':key})
+                with pytest.raises(HTTPError) as refused:
+                    urlopen(replay)
+                assert refused.value.code == 409
+            assert_replay_refused(clips[0], '')
+            page.reload()
+            page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
+            assert state() == held
+            assert float(page.locator('#distance').inner_text().split()[0]) == distance
+            mic.click()
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('encoded => window.say(encoded)', go)
+            page.get_by_text('Arrived and stopped', exact=False).wait_for(timeout=50000)
+            assert float(page.locator('#distance').inner_text().split()[0]) <= .25
+            resumed = [json.loads(line) for line in trips[-1].body().splitlines()]
+            assert next(e['pose'] for e in resumed if e['state'] == 'accepted') == held['pose']
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
+            arrived = state()
+            assert resumed[-1]['key'] == arrived['key']
+            assert arrived['key'] not in ('', held['key']) and not arrived['held']
+            assert_replay_refused(clips[0], '')
+            assert_replay_refused(clips[1], held['key'])
+            assert state() == arrived
+            # The open tab can send the next utterance with its new key.
+            mic.click()
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('encoded => window.say(encoded)', wrong_name)
+            page.get_by_text('R2 stayed parked', exact=False).wait_for()
+            page.reload()
+            page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
+            assert page.locator('#status').inner_text() == 'Parked'
+        finally:
+            browser.close()
