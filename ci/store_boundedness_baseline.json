@@ -375,6 +375,10 @@
     "verify_chain": {
       "class": "operational",
       "why": "The audit walk. WM_SCOPE names it explicitly as a legitimate reader below the engine."
+    },
+    "sighting_subjects": {
+      "class": "bounded",
+      "why": "Resolve's candidate list (KIRRA-WM-SIGHTING-001 slice 4). Bounded by the LIMIT argument; Resolve asks for its ceiling plus one and REFUSES a cut list rather than resolving a name against part of the set."
     }
   },
   "read_snapshot": {

@@ -4634,6 +4634,34 @@ impl WorldStore {
         Ok(())
     }
 
+    /// The subjects that currently hold a sighting, in subject order, at most
+    /// `limit` of them.
+    ///
+    /// The candidate set `Resolve` matches a spoken name against
+    /// (`KIRRA-WM-SIGHTING-001` slice 4). Bounded by `limit`; the caller asks
+    /// for one more than it will use, so it can tell a complete list from a cut
+    /// one and refuse the cut one rather than resolve against part of the set.
+    /// Reads the projection, so it sees what the last fold folded; with no
+    /// projection installed there is nothing to resolve and the list is empty.
+    ///
+    /// # Errors
+    ///
+    /// A store read failure.
+    pub fn sighting_subjects(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+        if !self.has_projections()? {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT subject FROM world_current
+             WHERE kind = ?1 ORDER BY subject LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![sighting_record::SIGHTING_KIND, limit], |r| {
+            r.get::<_, String>(0)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether the projection tables have been installed.
     pub fn has_projections(&self) -> Result<bool, StoreError> {
         let n: Option<i64> = self

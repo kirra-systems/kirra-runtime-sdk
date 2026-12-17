@@ -452,6 +452,86 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     None
 }
 
+/// A "where is X?" question about a physical thing (`KIRRA-WM-SIGHTING-001`
+/// slice 4). `name: None` is a question with no thing in it ("where is it?"),
+/// answered by asking which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhereRequest {
+    pub name: Option<String>,
+}
+
+/// Most words in a thing's name. A detector label is one to three words;
+/// a longer phrase after "where is" is a sentence, not a name.
+const WHERE_NAME_MAX_WORDS: usize = 4;
+
+/// Words that turn "where is X <word>" into a question about code or process
+/// ("where is steering authority enforced?") rather than about a thing in the
+/// room. Such a question is left to the model, never answered from what the
+/// robot has seen.
+const WHERE_NOT_A_THING: &[&str] = &[
+    "enforced",
+    "implemented",
+    "defined",
+    "declared",
+    "created",
+    "configured",
+    "handled",
+    "stored",
+    "set",
+    "used",
+    "called",
+    "computed",
+    "checked",
+    "done",
+    "written",
+    "built",
+    "tested",
+    "kept",
+    "loaded",
+    "parsed",
+    "documented",
+    "code",
+    "function",
+    "file",
+    "module",
+    "crate",
+    "test",
+];
+
+/// **"Where is X?" — the closed form, answered from Kirra World, never by the
+/// model.** Where something is is robot state the model was never given; an
+/// answer from the model would be invented.
+///
+/// Matches `where is`, `where's` and `have you seen`, then strips leading
+/// determiners. Refuses (→ the model path) a name over
+/// [`WHERE_NAME_MAX_WORDS`] words or one carrying a [`WHERE_NOT_A_THING`]
+/// word, so a question about where something is implemented is not answered
+/// with "I haven't seen it".
+#[must_use]
+pub fn where_route(text: &str) -> Option<WhereRequest> {
+    let n = light_normalize(text);
+    let rest = ["where is ", "where's ", "have you seen "]
+        .iter()
+        .find_map(|p| n.strip_prefix(p))?;
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    while let Some(first) = words.first() {
+        if ["the", "my", "a", "an", "our", "your", "that", "this"].contains(first) {
+            words.remove(0);
+        } else {
+            break;
+        }
+    }
+    if words.is_empty() || (words.len() == 1 && ["it", "they", "them"].contains(&words[0])) {
+        return Some(WhereRequest { name: None });
+    }
+    if words.len() > WHERE_NAME_MAX_WORDS || words.iter().any(|w| WHERE_NOT_A_THING.contains(w)) {
+        return None;
+    }
+    Some(WhereRequest {
+        name: Some(words.join(" ")),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic identity + memory routes
 // ---------------------------------------------------------------------------
@@ -1136,6 +1216,15 @@ impl<M: ChatModelClient> ChatService<M> {
                     None => "Explanation is not available on this robot.".to_string(),
                 },
                 None => "Which thing should I explain?".to_string(),
+            })
+        } else if let Some(wr) = where_route(text) {
+            self.fast_routed += 1;
+            Some(match wr.name {
+                Some(name) => match kirra_mick::explain_client::ExplainClient::from_env() {
+                    Some(client) => client.say_where(&name),
+                    None => "My memory of where things are isn't set up on this robot.".to_string(),
+                },
+                None => "Which thing are you looking for?".to_string(),
             })
         } else if let Some(fr) = freshness_route(text) {
             self.fast_routed += 1;
@@ -2822,6 +2911,35 @@ mod tests {
         }
         assert!(shed >= 6, "burst bound must shed: {shed}");
     }
+    #[test]
+    fn where_route_takes_things_and_leaves_code_questions_to_the_model() {
+        let name = |t: &str| where_route(t).and_then(|w| w.name);
+        assert_eq!(name("Where is the red cup?").as_deref(), Some("red cup"));
+        assert_eq!(name("where's my blue box").as_deref(), Some("blue box"));
+        assert_eq!(name("Have you seen the keys?").as_deref(), Some("keys"));
+        assert_eq!(
+            where_route("where is it?"),
+            Some(WhereRequest { name: None })
+        );
+        assert_eq!(
+            where_route("where is the"),
+            Some(WhereRequest { name: None })
+        );
+        assert_eq!(where_route("where is steering authority enforced?"), None);
+        assert_eq!(where_route("where is publishing implemented"), None);
+        assert_eq!(
+            where_route("where is the function that parses intents"),
+            None
+        );
+        assert_eq!(
+            where_route("where is the big old red cup from yesterday"),
+            None,
+            "a sentence is not a name"
+        );
+        assert_eq!(where_route("where am I"), None);
+        assert_eq!(where_route("tell me where the cup is"), None);
+    }
+
     #[test]
     fn explain_route_closed_set() {
         assert!(explain_route("why").unwrap().subject.is_none());
