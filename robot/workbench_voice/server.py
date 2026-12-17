@@ -22,7 +22,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / 'robot'))
 sys.path.insert(0, str(ROOT / 'ros2_ws/src/kirra_safety/test'))
 from wake_word import transcript_tokens, wake_hit
-from workbench_sim import run_trip
+from workbench_sim import PLACES, run_trip
 
 RATE = 16000
 MAX_BYTES = 8 * RATE * 2
@@ -37,6 +37,7 @@ class Parked:
     pose: tuple = START
     barrier_ticks: int = 50
     held: bool = False
+    destination: str = 'workbench'
 
 
 def spoken_command(text):
@@ -55,7 +56,7 @@ def spoken_command(text):
         return None
     if tokens[1:] == ['stop']:
         return 'mick stop'
-    if tokens[1:] not in (['go', 'to', 'the', 'workbench'], ['go', 'to', 'workbench']):
+    if tokens[-1] not in PLACES or tokens[1:-1] not in (['go', 'to', 'the'], ['go', 'to']):
         return None
     return ' '.join(tokens)
 
@@ -88,7 +89,8 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.send_error(403)
             parked = self.server.parked
-            return self.json_reply(dict(key=parked.key, pose=parked.pose, held=parked.held))
+            return self.json_reply(dict(key=parked.key, pose=parked.pose, held=parked.held,
+                                        places=PLACES, destination=parked.destination))
         asset = ASSETS.get(urlsplit(self.path).path)
         if not asset:
             return self.send_error(404)
@@ -151,12 +153,13 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             if command is None or command == 'mick stop':
                 self.event('unmatched')
                 return
+            destination = command.split()[-1]
             trip_key, stop = secrets.token_urlsafe(18), Event()
             interrupted = True
             last_pose = pose
             barrier_present = bool(barrier_ticks)
             self.server.active_trip = (trip_key, stop)
-            self.event('accepted', trip=trip_key, pose=pose)
+            self.event('accepted', trip=trip_key, pose=pose, destination=destination, held=parked.held)
             held = False
 
             def observe(x, y, yaw, speed, blocked):
@@ -169,7 +172,8 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
                 nonlocal held, interrupted
                 held, interrupted = True, False
                 # Only a new capture bearing this post-stop key may start again.
-                self.server.parked = Parked(pose=final_pose, barrier_ticks=0, held=True)
+                self.server.parked = Parked(pose=final_pose, barrier_ticks=0, held=True,
+                                            destination=destination)
                 self.event('stopped', key=self.server.parked.key, pose=final_pose)
 
             with TemporaryDirectory(prefix='kirra-voice-sim-') as tmp:
@@ -189,7 +193,7 @@ class MicrophoneDemo(BaseHTTPRequestHandler):
             if interrupted:
                 # The isolated chassis is gone. Invalidate the old start clip
                 # and preserve its last sampled position for an explicit retry.
-                self.server.parked = Parked(pose=last_pose, held=True,
+                self.server.parked = Parked(pose=last_pose, held=True, destination=destination,
                                             barrier_ticks=barrier_ticks if barrier_present else 0)
             self.server.active_trip = None
             self.server.busy.release()

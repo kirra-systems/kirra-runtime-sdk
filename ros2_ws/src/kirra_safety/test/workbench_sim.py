@@ -24,7 +24,12 @@ from voice_turn_router import handle_turn  # noqa: E402
 
 MAP = 'workbench-sim'
 BASE = 'base_link'
-POINT = (3.0, 4.0)
+PLACES = {
+    'workbench': dict(id='bench', name='Workbench', aliases=['the workbench'],
+                      x_m=3., y_m=4., heading_rad=0.),
+    'charger': dict(id='charger', name='Charger', aliases=['the charger'],
+                    x_m=4., y_m=4.65, heading_rad=0.),
+}
 
 
 def localization(x, y, yaw, speed, stamp_ns, frame=MAP, child=BASE):
@@ -107,8 +112,15 @@ def simulated_verifier(stack, tmp_path):
 
 def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
              stop_requested=None, on_stopped=None, barrier_ticks=12):
-    registry = dict(version=1, map_id=MAP, places=[dict(id='bench', name='Workbench',
-                    aliases=['the workbench'], x_m=POINT[0], y_m=POINT[1], heading_rad=0.)])
+    from voice_route import RouteKind, classify_transcript
+    decision = classify_transcript(transcript)
+    if decision.kind is not RouteKind.DESTINATION or decision.destination.kind != 'named_place':
+        raise ValueError('expected a named simulator destination')
+    place = PLACES.get(decision.destination.query)
+    if place is None:
+        raise ValueError('unknown simulator destination')
+    target = (place['x_m'], place['y_m'])
+    registry = dict(version=1, map_id=MAP, places=list(PLACES.values()))
     path = tmp_path / 'places.json'
     path.write_text(json.dumps(registry))
     with contextlib.ExitStack() as stack:
@@ -149,12 +161,7 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
         # the executor callback, and the production async perception/planning worker.
         n._maybe_issue_mick = n._run_mick_fetch
         # Route only to the ephemeral simulator service. Restore the caller's
-        # environment after dispatch. The worker accepts only a named workbench.
-        from voice_route import RouteKind, classify_transcript
-        decision = classify_transcript(transcript)
-        if (decision.kind is not RouteKind.DESTINATION or
-                decision.destination.to_wire() != {'kind': 'named_place', 'query': 'workbench'}):
-            raise ValueError('expected a named workbench destination')
+        # environment after dispatch.
         with patch.dict(os.environ, {'KIRRA_MICK_INTENT_URL': mick}):
             if check_unknown:
                 handle_turn('Mick, go to the tool shed', 1, None)
@@ -162,12 +169,12 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
             time.sleep(.003)
             handle_turn(transcript, 2, None)
         latch = requests.get(mick+'/motion/last', timeout=1).json()
-        if (latch.get('destination') or {}).get('destination_id') != 'bench':
-            raise RuntimeError('Mick did not admit the workbench destination')
+        if (latch.get('destination') or {}).get('destination_id') != place['id']:
+            raise RuntimeError("Mick did not admit the selected destination")
         x, y, yaw = start
         speed = 0.
         proposals = 0
-        at_target = math.dist(start[:2], POINT) <= n._goal_tol
+        at_target = math.dist(start[:2], target) <= n._goal_tol
         destination_identity = (latch['at_ms'], 'destination', latch['seq'])
         holding = False
         rest_pose = None
@@ -242,12 +249,12 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
             if holding and clear_rest_ticks >= 6:
                 if on_stopped is not None:
                     on_stopped(rest_pose)
-                return x, y, math.hypot(x - POINT[0], y - POINT[1]), proposals
+                return x, y, math.dist((x, y), target), proposals
             destination_used = n._last_motion == destination_identity
             if (not holding and n._place is None and speed == 0. and destination_used
                     and (proposals or at_target)):
                 break
-        error = math.hypot(x - POINT[0], y - POINT[1])
+        error = math.dist((x, y), target)
         if holding or not (destination_used and (proposals or at_target)
                 and error <= n._goal_tol and speed == 0.
                 and n._place is None and n._pub.published[-1] == ''):

@@ -6,18 +6,31 @@ const token = location.hash.slice(1);
 let active;
 let startKey = '';
 let trail = [];
+let places, destination;
+const scale = 155;
+const mapX = x => 100 + x * scale;
+const mapY = y => 223 - (y - 4) * scale;
 
 function render(x, y, yaw, speed, blocked) {
-  const px = 145 + x * 185, py = 190 - (y - 4) * 185;
+  const px = mapX(x), py = mapY(y);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = '#2b4540'; ctx.lineWidth = 1;
   for (let i = 0; i < 900; i += 46) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 360); ctx.stroke(); }
   for (let i = 0; i < 360; i += 46) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(900, i); ctx.stroke(); }
-  ctx.fillStyle = '#325948'; ctx.beginPath(); ctx.arc(700, 190, .25*185, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = '#a98156'; ctx.fillRect(675, 88, 130, 38);
-  ctx.font = '24px system-ui'; ctx.fillStyle = '#dce9e1'; ctx.fillText('Workbench', 652, 73);
-  ctx.fillStyle = '#b7e2c6'; ctx.beginPath(); ctx.arc(700, 190, 5, 0, Math.PI*2); ctx.fill();
-  if (blocked) { ctx.fillStyle = '#e6aa63'; ctx.fillRect(193, 163, 8, 54); }
+  ctx.font = '24px system-ui';
+  for (const [key, place] of Object.entries(places)) {
+    const gx = mapX(place.x_m), gy = mapY(place.y_m);
+    const selected = key === destination;
+    ctx.strokeStyle = selected ? '#80efb8' : '#8ba79c';
+    ctx.fillStyle = selected ? '#325948' : '#233b34';
+    ctx.lineWidth = selected ? 3 : 1;
+    ctx.beginPath(); ctx.arc(gx, gy, .25 * scale, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#dce9e1'; ctx.beginPath(); ctx.arc(gx, gy, 4, 0, Math.PI*2); ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillText(place.name, gx, gy - .25 * scale - 12);
+  }
+  ctx.textAlign = 'start';
+  if (blocked) { ctx.fillStyle = '#e6aa63'; ctx.fillRect(mapX(.22), mapY(4)-26, 8, 54); }
   ctx.strokeStyle = '#6bbb98'; ctx.lineWidth = 3; ctx.beginPath();
   trail.forEach(([tx, ty], i) => i ? ctx.lineTo(tx, ty) : ctx.moveTo(tx, ty)); ctx.stroke();
   ctx.save(); ctx.translate(px, py); ctx.rotate(-yaw);
@@ -26,10 +39,11 @@ function render(x, y, yaw, speed, blocked) {
   ctx.strokeStyle = '#a8cbb9'; ctx.lineWidth = 5;
   for (const wheel of [-19, 19]) { ctx.beginPath(); ctx.moveTo(-18,wheel); ctx.lineTo(16,wheel); ctx.stroke(); }
   ctx.restore(); ctx.fillStyle = '#dbede2'; ctx.fillText('R2', px-16, py+54);
-  document.querySelector('#distance').textContent = Math.hypot(3-x, 4-y).toFixed(2)+' m to workbench';
+  const goal = places[destination];
+  document.querySelector('#distance').textContent = Math.hypot(goal.x_m-x, goal.y_m-y).toFixed(2)+' m to '+destination;
   document.querySelector('#speed').textContent = speed.toFixed(2)+' m/s';
 }
-render(0,4,.1,0,false);
+
 
 async function withMicrophone(signal, useMic) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext)
@@ -133,19 +147,22 @@ async function drive(pcm, signal, onAccepted) {
       if(e.state==='recognizing') status.textContent='Recognizing speech…';
       if(e.state==='unmatched') {status.textContent='Wake word and command didn’t match. R2 stayed parked.'; finished=true;}
       if(e.state==='accepted') {
-        trail=[]; render(...e.pose,0,false); onAccepted(e.trip);
+        if (!e.held) trail=[];
+        destination=e.destination;
+        trail.push([mapX(e.pose[0]), mapY(e.pose[1])]);
+        render(...e.pose,0,false); onAccepted(e.trip);
         status.textContent='Heard Mick. Starting the simulator…';
       }
       if(e.state==='pose') {
-        trail.push([145+e.x*185,190-(e.y-4)*185]);
+        trail.push([mapX(e.x),mapY(e.y)]);
         render(e.x,e.y,e.yaw,e.speed,e.blocked);
-        status.textContent=e.stopping?'Stopping. Holding position…':e.blocked?'Waiting for the barrier to clear…':'Approaching the workbench…';
+        status.textContent=e.stopping?'Stopping. Holding position…':e.blocked?'Waiting for the barrier to clear…':'Approaching the '+destination+'…';
       }
       if(e.state==='stopped') {
         startKey=e.key; finished=true;
         status.textContent='Stopped. Turn on the microphone to give a new command.';
       }
-      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the target.'; finished=true;}
+      if(e.state==='arrived') {startKey=e.key;status.textContent='Arrived and stopped '+Math.round(e.distance*100)+' cm from the '+destination+'.'; finished=true;}
       if(e.state==='failed') throw Error('Simulation stopped before arrival. Try again.');
     }
   }
@@ -188,7 +205,9 @@ async function loadParkedState() {
   try {
     const res=await fetch('/state',{headers:{'X-Kirra-Session':token}});
     if (!res.ok) throw Error();
-    const {key,pose,held}=await res.json();
+    const state=await res.json();
+    const {key,pose,held}=state;
+    places=state.places; destination=state.destination;
     startKey=key; render(...pose,0,false);
     if (held) status.textContent='Stopped. Turn on the microphone to give a new command.';
     listen.disabled=false;

@@ -9,8 +9,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from workbench_sim import BASE, MAP, POINT, ROOT, _node, localization, run_trip, sidecar
+from workbench_sim import BASE, MAP, ROOT, _node, localization, run_trip, sidecar
 from kirra_safety.place_navigation import place_point
+
+POINT = (3., 4.)
 
 
 @pytest.fixture
@@ -237,3 +239,10 @@ def test_fresh_command_at_target_stays_at_rest(tmp_path, built_sim):
     x, y, error, moving = run_trip(tmp_path, 'mick go to the workbench',
                                    (*POINT, 0.), lambda *_: None)
     assert (x, y) == POINT and error == 0 and moving == 0
+
+
+def test_direct_trip_to_charger(tmp_path, built_sim):
+    x, y, error, moving = run_trip(tmp_path, 'Mick, go to the charger', (0., 4., .1),
+                                   lambda *_: None)
+    assert moving > 0 and math.dist((x, y), (4., 4.65)) == pytest.approx(error)
+    assert error <= .25
