@@ -42,7 +42,10 @@ INBOX = "/var/lib/kirra/world/inbox"
 UNITS = ("kirra-world-explain.service", "kirra-world-retention.service",
          "kirra-world-sighting-writer.path")
 RUNBOOK = "docs/hardware/KIRRA_WORLD_BRINGUP.md"
-_REQUIRED_PARAMS = ("model_path", "model_sha256", "map_id", "pose_topic")
+_REQUIRED_PARAMS = ("model_path", "model_sha256", "map_id", "pose_topic", "inbox_dir")
+# The writer's `parse_config` contract (kirra-world-sighting-writer/src/lib.rs).
+_POLICY_REQUIRED = ("min_score", "snap_radius_m", "tie_epsilon_m", "max_pose_skew_ms")
+_POLICY_KNOWN = _POLICY_REQUIRED + ("odometry_drift_rate",)
 _LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$")
 
 
@@ -61,10 +64,70 @@ def parse_flat_params(text: str) -> dict:
         m = _LINE.match(line)
         if not m or not m.group(2):
             continue
-        value = m.group(2)
-        if not value.startswith(("'", '"')):
-            value = value.split(" #", 1)[0].strip()
-        out[m.group(1)] = value.strip("'\"")
+        out[m.group(1)] = _scalar(m.group(2))
+    return out
+
+
+def _scalar(raw: str) -> str:
+    """A YAML scalar's text: a quoted value up to its closing quote, else up to ` #`."""
+    if raw[:1] in ("'", '"'):
+        q = raw[0]
+        if q == "'":
+            m = re.match(r"'((?:[^']|'')*)'", raw)
+            if m:
+                return m.group(1).replace("''", "'")
+        else:
+            m = re.match(r'"((?:[^"\\]|\\.)*)"', raw)
+            if m:
+                return re.sub(r'\\(.)', r'\1', m.group(1))
+        return raw.strip("'\"")  # unterminated: best effort, the check then fails on it
+    return raw.split(" #", 1)[0].strip()
+
+
+def _finite_number(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and v == v and v not in (float("inf"), float("-inf")))
+
+
+def config_problems(cfg) -> list:
+    """What the writer's `parse_config` would refuse (structure and types).
+
+    The writer's domain constructors also range-check the thresholds; this
+    mirrors the contract a hand-edited file usually breaks.
+    """
+    if not isinstance(cfg, dict):
+        return ["not a JSON object"]
+    out = [f"`{k}` must be a non-empty string" for k in ("map", "frame")
+           if not isinstance(cfg.get(k), str) or not cfg.get(k)]
+    places = cfg.get("places")
+    if not isinstance(places, list) or not places:
+        out.append("no places: nothing a sighting could snap to")
+    else:
+        keys = []
+        for i, p in enumerate(places):
+            if not isinstance(p, dict) or not isinstance(p.get("key"), str) or not p.get("key"):
+                out.append(f"places[{i}] needs a string `key`")
+                continue
+            keys.append(p["key"])
+            for f in ("x_m", "y_m"):
+                if not _finite_number(p.get(f)):
+                    out.append(f"places[{i}] ({p['key']}) needs a finite `{f}`")
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        if dupes:
+            out.append(f"duplicate place keys {dupes}")
+    pol = cfg.get("policy")
+    if not isinstance(pol, dict):
+        out.append("`policy` must be an object")
+    else:
+        out += [f"`policy.{k}` is not a recognised key" for k in pol if k not in _POLICY_KNOWN]
+        for k in _POLICY_REQUIRED:
+            if not _finite_number(pol.get(k)):
+                out.append(f"`policy.{k}` must be a number")
+        skew = pol.get("max_pose_skew_ms")
+        if _finite_number(skew) and (skew < 0 or skew != int(skew)):
+            out.append("`policy.max_pose_skew_ms` must be a non-negative integer")
+        if "odometry_drift_rate" in pol and not _finite_number(pol["odometry_drift_rate"]):
+            out.append("`policy.odometry_drift_rate` must be a number")
     return out
 
 
@@ -78,14 +141,13 @@ def check_sighting_config(text):
         cfg = json.loads(text)
     except ValueError as e:
         return detail("sighting config", "FAIL", f"not JSON: {e}"), None
-    if not isinstance(cfg, dict) or not cfg.get("map") or not cfg.get("frame"):
-        return detail("sighting config", "FAIL", "needs `map` and `frame`"), None
-    places = cfg.get("places")
-    if not isinstance(places, list) or not places:
-        return detail("sighting config", "FAIL", "no places: nothing a sighting could snap to",
-                      fix="add the map-frame x/y of each place"), None
+    problems = config_problems(cfg)
+    if problems:
+        return detail("sighting config", "FAIL", "; ".join(problems[:4]),
+                      fix=f"the writer refuses this file; compare it with "
+                          f"{CONF_DIR}/sighting_config.example.json ({RUNBOOK})"), None
     return detail("sighting config", "PASS",
-                  f"map {cfg['map']!r}, {len(places)} place(s)"), cfg
+                  f"map {cfg['map']!r}, {len(cfg['places'])} place(s)"), cfg
 
 
 def check_camera_params(text):
@@ -133,11 +195,16 @@ def check_inbox(mode, gid, group_name, user_groups):
     if mode is None:
         return detail("sighting inbox", "FAIL", f"{INBOX} missing",
                       fix="sudo deploy/systemd/install_world.sh")
+    if not stat.S_ISDIR(mode):
+        return detail("sighting inbox", "FAIL", f"{INBOX} is not a directory",
+                      fix="remove it and re-run install_world.sh")
     problems = []
     if not mode & stat.S_ISGID:
         problems.append("not setgid")
     if not mode & stat.S_IWGRP:
         problems.append("not group-writable")
+    if not mode & stat.S_IXGRP:
+        problems.append("no group search (x) permission")
     if group_name not in user_groups:
         problems.append(f"this user is not in group {group_name!r}")
     if problems:

@@ -30,6 +30,7 @@ PARAMS = """/**:
     model_sha256: "abc"
     map_id: 'r2-lab-v1'
     pose_topic: /localization/odometry
+    inbox_dir: "/var/lib/kirra/world/inbox" # quoted, then a comment
     providers: ['CUDAExecutionProvider']
 """
 
@@ -39,13 +40,31 @@ def test_flat_params_parse_scalars_quotes_and_comments() -> None:
     assert p["model_path"] == "/opt/kirra/models/rf-detr-nano.onnx"
     assert p["model_sha256"] == "abc" and p["map_id"] == "r2-lab-v1"
     assert "ros__parameters" not in p and "/**" not in p
+    assert p["inbox_dir"] == "/var/lib/kirra/world/inbox"
     assert world.parse_flat_params("# model_path: x\n") == {}
+    q = world.parse_flat_params("a: \"x # y\" # c\nb: 'it''s' # c\nc: \"q\\\"r\"\n")
+    assert q == {"a": "x # y", "b": "it's", "c": 'q"r'}, q
 
 
 def test_sighting_config() -> None:
     assert world.check_sighting_config(None)[0]["status"] == "FAIL"
     assert world.check_sighting_config("{")[0]["status"] == "FAIL"
     assert world.check_sighting_config('{"map": "m", "frame": "map", "places": []}')[0]["status"] == "FAIL"
+    # Shapes the writer's parse_config refuses must not pass pre-flight.
+    good = json.load(open(EXAMPLE_CONFIG))
+    for broken, why in (
+        ({**good, "places": [{}]}, "key"),
+        ({**good, "places": [{"key": "a", "x_m": 1.0}]}, "y_m"),
+        ({**good, "places": [{"key": "a", "x_m": 0, "y_m": 0}] * 2}, "duplicate"),
+        ({k: v for k, v in good.items() if k != "policy"}, "policy"),
+        ({**good, "policy": {**good["policy"], "snap_radius": 1.0}}, "snap_radius"),
+        ({**good, "policy": {k: v for k, v in good["policy"].items() if k != "min_score"}},
+         "min_score"),
+        ({**good, "policy": {**good["policy"], "max_pose_skew_ms": 1.5}}, "integer"),
+        ({**good, "map": 3}, "map"),
+    ):
+        d, cfg = world.check_sighting_config(json.dumps(broken))
+        assert d["status"] == "FAIL" and why in d["info"] and cfg is None, (why, d)
     d, cfg = world.check_sighting_config(open(EXAMPLE_CONFIG).read())
     assert d["status"] == "PASS" and cfg["map"] == "r2-lab-v1"
 
@@ -54,13 +73,15 @@ def test_camera_params() -> None:
     assert world.check_camera_params(None)[0]["status"] == "FAIL"
     d, _ = world.check_camera_params("model_path: /x\n")
     assert d["status"] == "FAIL" and "model_sha256" in d["info"]
+    d, _ = world.check_camera_params(PARAMS.replace("inbox_dir", "# inbox_dir"))
+    assert d["status"] == "FAIL" and "inbox_dir" in d["info"]
     d, p = world.check_camera_params(PARAMS)
     assert d["status"] == "PASS" and p["pose_topic"] == "/localization/odometry"
 
 
 def test_the_shipped_example_names_every_required_param() -> None:
     p = world.parse_flat_params(open(EXAMPLE_PARAMS).read())
-    for key in ("model_path", "model_sha256", "map_id", "pose_topic"):
+    for key in world._REQUIRED_PARAMS:
         assert key in p, key
     assert "detections_topic" not in p, "the launch file sets it per node"
     cfg = json.load(open(EXAMPLE_CONFIG))
@@ -88,6 +109,10 @@ def test_inbox() -> None:
     d = world.check_inbox(stat.S_IFDIR | 0o750, 5, "kirra", {"me"})
     assert d["status"] == "FAIL"
     assert "setgid" in d["info"] and "group-writable" in d["info"] and "not in group" in d["info"]
+    d = world.check_inbox(stat.S_IFDIR | stat.S_ISGID | 0o760, 5, "kirra", {"kirra"})
+    assert d["status"] == "FAIL" and "search" in d["info"], d
+    d = world.check_inbox(stat.S_IFREG | stat.S_ISGID | 0o770, 5, "kirra", {"kirra"})
+    assert d["status"] == "FAIL" and "not a directory" in d["info"], d
 
 
 def test_onnx_providers() -> None:

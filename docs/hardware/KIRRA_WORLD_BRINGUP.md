@@ -36,8 +36,13 @@ cargo build --release -p kirra-world-explain-service \
   -p kirra-world-retention-service -p kirra-world-sighting-writer
 sudo deploy/systemd/install_world.sh
 sudo usermod -aG kirra "$USER"        # the recorder writes into the kirra inbox; log in again
-(cd ros2_ws && colcon build --packages-select kirra_safety && . install/setup.bash)
+(cd ros2_ws && colcon build --packages-select kirra_safety)
+. ros2_ws/install/setup.bash          # in THIS shell; again in every new shell
 ```
+
+The overlay has to be sourced in the shell that runs `ros2 launch` (and
+again after logging back in, e.g. for the group change), or `ros2` cannot
+find `kirra_safety`.
 
 Check: `systemctl is-active kirra-world-explain kirra-world-retention` prints
 `active` twice.
