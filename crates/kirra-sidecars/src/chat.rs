@@ -307,6 +307,47 @@ fn light_normalize(text: &str) -> String {
     out
 }
 
+/// Leading ways of addressing the robot, mirrored from the voice router's
+/// wake and courtesy prefixes (`robot/voice_route.py`). A SPOKEN question
+/// reaches chat with them still on ("Mick, where is the red cup?"); the
+/// memory routes below must see the question underneath, or a robot-state
+/// question falls through to the model, which was never given that state.
+const ADDRESS_PREFIXES: [&str; 18] = [
+    "hey parker",
+    "hello parker",
+    "hey rabbit",
+    "hello rabbit",
+    "okay parker",
+    "ok parker",
+    "okay rabbit",
+    "ok rabbit",
+    "hey mick",
+    "hello mick",
+    "mick",
+    "parker",
+    "rabbit",
+    "please",
+    "could you",
+    "can you",
+    "would you",
+    "now",
+];
+
+/// `light_normalize`d `n` with leading [`ADDRESS_PREFIXES`] removed,
+/// repeatedly ("hey mick please where is …" → "where is …").
+fn strip_address(n: &str) -> &str {
+    let mut rest = n;
+    loop {
+        let next = ADDRESS_PREFIXES
+            .iter()
+            .find_map(|p| rest.strip_prefix(p).and_then(|r| r.strip_prefix(' ')));
+        match next {
+            Some(r) => rest = r,
+            None => return rest,
+        }
+    }
+}
+
 /// Tiny, explicit fixed-reply table — the whole utterance must be one of
 /// these. Deliberately NOT a rule-based chatbot: three social niceties whose
 /// answers cannot be wrong, nothing that claims state.
@@ -332,7 +373,8 @@ const EXPLAIN_SUBJECT_MAX: usize = 60;
 
 #[must_use]
 pub fn explain_route(text: &str) -> Option<ExplainRequest> {
-    let n = light_normalize(text.trim_end_matches('?'));
+    let normalized = light_normalize(text.trim_end_matches('?'));
+    let n = strip_address(&normalized).to_owned();
     let bare = [
         "why",
         "why is that",
@@ -353,7 +395,11 @@ pub fn explain_route(text: &str) -> Option<ExplainRequest> {
     if let Some(_rest) = n.strip_prefix("explain ") {
         // Locate the same prefix in the original (case-insensitive) and
         // take the remainder as the raw subject.
-        let lower = text.to_lowercase();
+        // ASCII-only lowercasing keeps byte offsets identical to `text`
+        // (full Unicode lowercasing can change a char's byte length, e.g.
+        // the Kelvin sign), so the slice below always lands on the same
+        // boundary in the original.
+        let lower = text.to_ascii_lowercase();
         let prefix_end = lower.find("explain ")?;
         let subject = text[prefix_end + "explain ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > EXPLAIN_SUBJECT_MAX {
@@ -386,7 +432,8 @@ const FRESHNESS_SUBJECT_MAX: usize = 60;
 
 #[must_use]
 pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
-    let n = light_normalize(text.trim_end_matches('?'));
+    let normalized = light_normalize(text.trim_end_matches('?'));
+    let n = strip_address(&normalized).to_owned();
     // Bare forms that need a subject
     if n == "is it current" || n == "is that current" || n == "is it fresh" {
         return Some(FreshnessRequest { subject: None });
@@ -394,13 +441,13 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     // "is <subject> current" / "is <subject> fresh"
     for prefix in ["is ", "when was "] {
         if let Some(_rest) = n.strip_prefix(prefix) {
-            let lower = text.to_lowercase();
+            let lower = text.to_ascii_lowercase();
             let Some(prefix_end) = lower.find(prefix) else {
                 continue;
             };
             let subject_raw = text[prefix_end + prefix.len()..].trim();
             // Detect trailing currency words
-            let lower_subj = subject_raw.to_lowercase();
+            let lower_subj = subject_raw.to_ascii_lowercase();
             let (subject, is_currency) = if lower_subj.ends_with(" current") {
                 (
                     subject_raw[..subject_raw.len() - " current".len()].trim(),
@@ -435,7 +482,7 @@ pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
     }
     // "how fresh is <subject>"
     if let Some(_rest) = n.strip_prefix("how fresh is ") {
-        let lower = text.to_lowercase();
+        let lower = text.to_ascii_lowercase();
         let prefix_end = lower.find("how fresh is ")?;
         let subject = text[prefix_end + "how fresh is ".len()..].trim();
         if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
@@ -509,7 +556,8 @@ const WHERE_NOT_A_THING: &[&str] = &[
 /// with "I haven't seen it".
 #[must_use]
 pub fn where_route(text: &str) -> Option<WhereRequest> {
-    let n = light_normalize(text);
+    let normalized = light_normalize(text);
+    let n = strip_address(&normalized);
     let rest = ["where is ", "where's ", "have you seen "]
         .iter()
         .find_map(|p| n.strip_prefix(p))?;
@@ -2938,6 +2986,86 @@ mod tests {
         );
         assert_eq!(where_route("where am I"), None);
         assert_eq!(where_route("tell me where the cup is"), None);
+    }
+
+    #[test]
+    fn unicode_address_keeps_exact_subjects_and_never_panics() {
+        // U+212A KELVIN SIGN lowercases to ASCII 'k' (3 bytes -> 1), so a
+        // full-Unicode lowercase shifts byte offsets. Repeated to push the
+        // shift past a char boundary.
+        let k = "par\u{212A}er ".repeat(6);
+        assert_eq!(
+            explain_route(&format!("{k}explain Cup_7")),
+            Some(ExplainRequest {
+                subject: Some("Cup_7".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}is Dock_A current")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}how fresh is Dock_A")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        // The subject itself may hold the Kelvin sign and is kept exactly.
+        assert_eq!(
+            explain_route("Mick, explain \u{212A}iln_2"),
+            Some(ExplainRequest {
+                subject: Some("\u{212A}iln_2".into())
+            })
+        );
+    }
+
+    #[test]
+    fn memory_routes_see_through_a_spoken_address() {
+        // Spoken questions keep the wake word; without stripping it they fell
+        // through to the model (found by the simulated R2 memory test).
+        let name = |t: &str| where_route(t).and_then(|w| w.name);
+        assert_eq!(
+            name("Mick, where is the red cup?").as_deref(),
+            Some("red cup")
+        );
+        assert_eq!(
+            name("hey Mick, please, where's my keys").as_deref(),
+            Some("keys")
+        );
+        assert_eq!(
+            name("Rabbit have you seen the blue box?").as_deref(),
+            Some("blue box")
+        );
+        assert!(explain_route("Mick, why do you believe that?").is_some());
+        assert!(freshness_route("hey mick is it current").is_some());
+        // Only LEADING address words are removed, and only whole words.
+        assert_eq!(name("mickey where is the cup"), None);
+        assert_eq!(where_route("Mick, tell me a joke"), None);
+        assert_eq!(strip_address("mick"), "mick");
+    }
+
+    #[test]
+    fn address_prefixes_match_the_voice_router() {
+        // Lock-step with robot/voice_route.py: a wake word the router strips
+        // for classification but chat does not would send a spoken memory
+        // question to the model again.
+        let router = include_str!("../../../robot/voice_route.py");
+        let tuple = |name: &str| {
+            let start = router.find(name).expect("prefix tuple in voice_route.py");
+            let body = &router[start..];
+            let body = &body[body.find('(').unwrap() + 1..body.find(')').unwrap()];
+            body.split(',')
+                .map(|p| p.trim().trim_matches('"'))
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut theirs = tuple("_WAKE_PREFIXES = (");
+        theirs.extend(tuple("_COURTESY_PREFIXES = ("));
+        let ours: Vec<String> = ADDRESS_PREFIXES.iter().map(|p| (*p).to_owned()).collect();
+        assert_eq!(ours, theirs);
     }
 
     #[test]
