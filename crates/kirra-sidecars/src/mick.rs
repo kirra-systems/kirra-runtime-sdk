@@ -182,6 +182,17 @@ impl<M: ModelClient> IntentService<M> {
         req: &IntentRequest,
         now_ms: u64,
     ) -> Result<IntentOutcome, &'static str> {
+        self.handle_text_with_clock(req, || now_ms)
+    }
+
+    /// Sample the service clock at receipt for rate limiting and again at
+    /// acceptance, after inference or resolution, for the published latch.
+    pub fn handle_text_with_clock(
+        &mut self,
+        req: &IntentRequest,
+        clock: impl Fn() -> u64,
+    ) -> Result<IntentOutcome, &'static str> {
+        let now_ms = clock();
         if !self.limiter.admit(now_ms) {
             return Err("MICK_RATE_LIMITED");
         }
@@ -225,7 +236,7 @@ impl<M: ModelClient> IntentService<M> {
         self.seq += 1;
         let accepted = AcceptedIntent {
             seq: self.seq,
-            at_ms: now_ms,
+            at_ms: clock(),
             intent_json: slice,
         };
         self.last = Some(accepted.clone());
