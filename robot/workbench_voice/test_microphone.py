@@ -1,6 +1,7 @@
 """Opt-in browser + real Whisper + governed R2 integration tests (Linux)."""
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -121,6 +122,10 @@ def test_recognition_spelling_variants(demo):
 
     assert spoken_command('Mick, go to the workbench 2') is None
     assert spoken_command('Mick, go to workbench2') is None
+    assert spoken_command('Mick, go to the charger.') == 'mick go to the charger'
+    for phrase in ('Mick, go to the charger 2', 'Nick, go to the charger',
+                   'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
+        assert spoken_command(phrase) is None
     assert spoken_command('Mick, stop!') == 'mick stop'
     for phrase in ('stop', 'Nick, stop', 'Mick, do not stop', 'Mick, stop then go'):
         assert spoken_command(phrase) is None
@@ -153,7 +158,7 @@ def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
                 os.killpg(proc.pid, 0)
 
 
-@pytest.mark.parametrize('when', ['blocked', 'moving'])
+@pytest.mark.parametrize('when', ['blocked', 'moving', 'halfway'])
 def test_spoken_stop_and_fresh_restart(tmp_path, when):
     """Drive Web Audio into the page's mic at measured points in a real trip."""
     import base64
@@ -168,6 +173,8 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
         return base64.b64encode(raw).decode()
 
     go = speech('Mick, go to the workbench.', 'slt')
+    destination = 'charger' if when == 'halfway' else 'workbench'
+    resume = speech('Mick, go to the charger.', 'slt') if when == 'halfway' else go
     stop = speech('Mick, stop.', 'awb' if when == 'blocked' else 'rms')
     wrong_name = speech('Nick, stop.', 'rms')
     with running_demo(tmp_path/'stop.log') as (_, url), sync_playwright() as pw:
@@ -205,6 +212,10 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                 page.evaluate('encoded => window.say(encoded)', wrong_name)
                 page.get_by_text('Stop not recognized.', exact=False).wait_for()
                 assert stops[-1].json() == {'matched': False}
+            if when == 'halfway':
+                # Start speaking before the midpoint so capture, recognition
+                # and braking can finish around the middle of the 3 m route.
+                page.wait_for_function("parseFloat(document.querySelector('#distance').textContent) <= 2.23")
             page.evaluate('encoded => window.say(encoded)', stop)
             page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
             assert stops and stops[-1].json()['matched']
@@ -222,6 +233,8 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             distance = float(page.locator('#distance').inner_text().split()[0])
             if when == 'blocked':
                 assert distance == 3.0
+            elif when == 'halfway':
+                assert 1.2 <= distance <= 1.8
             else:
                 assert .25 < distance < 3.0
 
@@ -241,17 +254,30 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
                     urlopen(replay)
                 assert refused.value.code == 409
             assert_replay_refused(clips[0], '')
-            page.reload()
+            if when != 'halfway':
+                page.reload()
             page.get_by_text('Stopped. Turn on the microphone to give a new command.').wait_for()
             assert state() == held
             assert float(page.locator('#distance').inner_text().split()[0]) == distance
             mic.click()
             page.get_by_text('Listening. Say the full phrase.').wait_for()
-            page.evaluate('encoded => window.say(encoded)', go)
+            page.evaluate('encoded => window.say(encoded)', resume)
+            page.get_by_text(f'Approaching the {destination}…').wait_for()
+            assert page.locator('#distance').inner_text().endswith(' m to '+destination)
             page.get_by_text('Arrived and stopped', exact=False).wait_for(timeout=50000)
             assert float(page.locator('#distance').inner_text().split()[0]) <= .25
             resumed = [json.loads(line) for line in trips[-1].body().splitlines()]
-            assert next(e['pose'] for e in resumed if e['state'] == 'accepted') == held['pose']
+            accepted = next(e for e in resumed if e['state'] == 'accepted')
+            assert (accepted['pose'], accepted['destination']) == (held['pose'], destination)
+            if when == 'halfway':
+                last = [e for e in resumed if e['state'] == 'pose'][-1]
+                xy = (last['x'], last['y'])
+                assert math.dist(xy, (4., 4.65)) <= .25
+                assert math.dist(xy, (3., 4.)) > .75
+                assert last['speed'] == 0
+                print(f'Workbench distance at stop: {distance:.2f} m; '
+                      f'charger arrival: {resumed[-1]["distance"]:.3f} m from goal')
+
             assert page.locator('#speed').inner_text() == '0.00 m/s'
             arrived = state()
             assert resumed[-1]['key'] == arrived['key']

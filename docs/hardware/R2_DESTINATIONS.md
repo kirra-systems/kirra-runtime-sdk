@@ -313,8 +313,11 @@ Pause briefly. The page keeps the microphone open while the trip runs.
 Say **“Mick, stop”** while the barrier is visible or while R2 is moving.
 Watch the speed fall to zero. When the page says **Stopped**, the microphone
 is off and the old destination has been canceled. The barrier can clear without
-restarting the chassis. Tap **Turn on microphone** and say the full workbench
-command again to drive from the stopped position. Ctrl+C closes the simulator.
+restarting the chassis. To try a redirect, stop about halfway to the workbench, tap
+**Turn on microphone**, and say **“Mick, go to the charger.”** The map highlights
+the charger and shows the distance from R2 to it. R2 drives from its held pose
+and stops within 25 cm of the charger. Either place is available from the start.
+Ctrl+C closes the simulator.
 
 For a phone, you can run the launcher in a GitHub Codespace on this branch and
 open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the
@@ -328,8 +331,8 @@ that exact recognized command to its sequenced hold intent without a model
 call. The navigation loop continues to receive lidar and localization while
 the verifying consumer brakes. After the barrier is clear and six consecutive
 ticks at rest, the simulator retains the pose and retires the trip. A fresh
-workbench command starts new loopback services at that pose. It uses the same governed planner, verifier and signed
-motor consumer as the headless regression. The live view renders chassis poses
+command for either destination starts new loopback services at that pose. It
+uses the same governed planner, verifier and signed motor consumer as the headless regression. The live view renders chassis poses
 from that loop. Running this demo does not configure the physical R2's wake
 listener or open a motor device.
 
@@ -375,7 +378,7 @@ The fixture replaces ROS transport, localization, lidar and chassis dynamics.
 It uses loopback services, a temporary database and disposable attestation and
 signing keys. It covers a local forward approach. Final orientation, multi-room
 routing and physical R2 measurements remain separate work. The browser demo
-above tests a single utterance from microphone capture through arrival. Its
+above also tests a spoken stop and redirect through arrival at the charger. Its
 automated tests use synthesized speech and a virtual microphone.
 
 ### Localization contract

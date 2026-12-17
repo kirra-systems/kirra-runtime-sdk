@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kirra · Workbench simulator</title><link rel="stylesheet" href="/style.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kirra · R2 destination simulator</title><link rel="stylesheet" href="/style.css"></head>
 <body><main>
 <header><strong>Kirra</strong><span>R2 simulator</span></header>
-<h1>Drive to the workbench</h1>
-<p>Turn on the microphone, then say <b>“Mick, go to the workbench.”</b> During the trip, say <b>“Mick, stop.”</b></p>
-<canvas width="900" height="360" aria-label="Top-down live view of the simulated R2 approaching the workbench"></canvas>
+<h1>Drive R2 to a destination</h1>
+<p>Turn on the microphone and say <b>“Mick, go to the workbench.”</b> Halfway there, say <b>“Mick, stop.”</b> Once stopped, turn the microphone back on and say <b>“Mick, go to the charger.”</b></p>
+<canvas width="900" height="360" aria-label="Top-down live view of the simulated R2, workbench and charger"></canvas>
 <div class="readings"><span id="distance">3.00 m to workbench</span><span id="speed">0.00 m/s</span></div>
 <div class="controls"><button id="listen" disabled>Turn on microphone</button><span role="status" aria-live="polite" id="status">Parked</span></div>
 <p class="privacy">The microphone stays on during the trip so it can hear a stop command. The simulator processes audio on its host and discards it after recognition.</p>
