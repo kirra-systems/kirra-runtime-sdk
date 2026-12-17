@@ -74,14 +74,30 @@ async function withMicrophone(signal, useMic) {
     node.connect(audio.destination);
     listen.textContent = 'End session';
     micState.textContent = 'Mic on';
-    status.textContent = 'Listening. Say the full phrase.';
+    status.textContent = 'Pause before speaking…';
+    const pauseFrames = .9 * audio.sampleRate;
+    let quietFrames = 0, firstPause = true, captureBlock;
+    // Track speech even while decoding or retiring a trip. A listener that
+    // attaches mid-utterance must discard its suffix through the next pause.
+    node.port.onmessage = ({data}) => {
+      let energy = 0;
+      for (const sample of data) energy += sample * sample;
+      const voiced = Math.sqrt(energy / data.length) >= .009;
+      const afterPause = quietFrames >= pauseFrames;
+      quietFrames = voiced ? 0 : Math.min(pauseFrames, quietFrames + data.length);
+      if (firstPause && quietFrames >= pauseFrames) {
+        firstPause = false;
+        status.textContent = 'Listening. Say the full phrase.';
+      }
+      captureBlock?.(data, voiced, afterPause);
+    };
     // Keep this same device open across the trip so the user can interrupt it.
     const nextClip = clipSignal => new Promise((resolve, reject) => {
       clipSignal.throwIfAborted();
       const pre = [], chunks = [];
-      let started=false, quiet=0, frames=0, oversized=false;
+      let started=false, frames=0, oversized=false;
       const finish = (value, error) => {
-        node.port.onmessage = null;
+        captureBlock = null;
         clipSignal.removeEventListener('abort', cancel);
         track.removeEventListener('ended', disconnected);
         if (error) reject(error); else resolve(value);
@@ -92,17 +108,14 @@ async function withMicrophone(signal, useMic) {
       if (track.readyState === 'ended') return disconnected();
       clipSignal.addEventListener('abort', cancel, {once:true});
       track.addEventListener('ended', disconnected, {once:true});
-      node.port.onmessage = ({data}) => {
-        let energy=0;
-        for (const s of data) energy += s*s;
-        const voiced = Math.sqrt(energy/data.length) >= .009;
+      captureBlock = (data, voiced, afterPause) => {
         if (!started && !voiced) { pre.push(data); if(pre.length>4)pre.shift(); return; }
+        if (!started && !afterPause) return;
         if (!started) { started=true; chunks.push(...pre); frames=pre.length*1024; }
         frames+=data.length;
-        quiet = voiced ? 0 : quiet+data.length;
         if (frames > 8*16000) oversized=true;
         if (!oversized) chunks.push(data);
-        if (quiet >= .9*16000) {
+        if (quietFrames >= pauseFrames) {
           // Discard a long utterance through its trailing silence. A suffix
           // of that same utterance must never become a fresh command.
           if (oversized) { finish(null); return; }

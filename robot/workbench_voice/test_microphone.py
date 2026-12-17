@@ -133,6 +133,54 @@ def test_end_session_while_driving(tmp_path, end_session):
             browser.close()
 
 
+def test_capture_discards_utterance_started_during_recognition(demo):
+    from playwright.sync_api import sync_playwright
+    args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'), args=args)
+        try:
+            page = browser.new_page(permissions=['microphone'])
+            # Deliver exact worklet blocks across a delayed recognition response.
+            # Different amplitudes let us identify which utterance was submitted.
+            page.add_init_script("""window.AudioWorkletNode = class {
+              constructor(context) {
+                const node = context.createGain();
+                node.gain.value = 0;
+                node.port = {};
+                window.blocks = (value, count) => {
+                  for (let i=0; i<count; i++)
+                    node.port.onmessage?.({data:new Float32Array(1024).fill(value)});
+                };
+                return node;
+              }
+            };
+            const originalFetch = window.fetch.bind(window);
+            window.clips = [];
+            window.fetch = async (url, options) => {
+              if (url !== '/listen') return originalFetch(url, options);
+              clips.push([...new Set(new Int16Array(options.body))]);
+              if (clips.length === 1) await new Promise(resolve => window.release = resolve);
+              return new Response(JSON.stringify({state:'unmatched'}) + '\\n');
+            };""")
+            page.goto(demo)
+            page.get_by_role('button', name='Turn on microphone').click()
+            page.get_by_text('Pause before speaking…').wait_for()
+            page.evaluate('blocks(0, 16)')
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            page.evaluate('blocks(.1, 6); blocks(0, 16)')
+            page.wait_for_function('clips.length === 1')
+            # Speech begins while the previous command is still being decoded.
+            page.evaluate('blocks(.2, 8); release()')
+            page.get_by_text('R2 stayed parked', exact=False).wait_for()
+            # A short internal pause and a voiced suffix belong to that same
+            # utterance. Only the following complete utterance can be sent.
+            page.evaluate('blocks(0, 4); blocks(.3, 8); blocks(0, 16); blocks(.5, 8); blocks(0, 16)')
+            page.wait_for_function('clips.length >= 2')
+            assert page.evaluate('clips.slice(1)') == [[0, 16384]]
+        finally:
+            browser.close()
+
+
 def test_cancel_pending_permission(demo):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:

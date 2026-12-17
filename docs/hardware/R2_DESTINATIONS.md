@@ -308,7 +308,8 @@ The launcher builds the R2 simulation components, creates a Python environment
 under Cargo's target directory, and downloads and verifies the 74 MiB English
 Whisper model on first use. Open the **complete URL printed in the terminal** in
 Chrome, including the fragment after the hash. Choose **Turn on microphone**,
-allow microphone access, then say **“Mick, go to the workbench”** in one breath.
+allow microphone access, and wait for **Listening** before saying
+**“Mick, go to the workbench”** in one breath.
 Pause briefly. The page keeps the microphone open while the trip runs.
 Say **“Mick, stop”** while the barrier is visible or while R2 is moving.
 Watch the speed fall to zero. When the page says **Stopped. Listening for a new Mick command**, the old
