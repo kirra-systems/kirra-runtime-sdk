@@ -1960,6 +1960,14 @@ jobs:
           # unknown user / missing tools, that lint --fix preserves ACLs, and
           # the verifier classifier never PASSes an unverified state.
           python3 robot/install/voice_env_access_test.py
+          # Kirra World deploy tooling (host, tmpdir inbox + stub writer): the
+          # units, install_world.sh and uninstall.sh agree (every unit installed
+          # AND removed, User=kirra + hardening, no secrets file, ONE store path,
+          # loopback explain bind, the Mick drop-in points at it and touches no
+          # safety unit), and the inbox drain routes done/failed, leaves .part
+          # files alone and moves nothing on an incomplete environment. The
+          # real-writer half SKIPS here (this job does not build the writer).
+          python3 deploy/systemd/world_units_test.py
           # Hybrid voice router (host, pure + stub HTTP servers — no Ollama,
           # no robot): the deterministic transcript classifier (motion /
           # conversation / ambiguous, wake-prefix stripping, the substring

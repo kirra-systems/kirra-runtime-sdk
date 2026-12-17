@@ -1158,6 +1158,12 @@ pub const PROVENANCE_EDGES_FLOOR_KEY: &str = "provenance_edges_floor";
 /// constant are two chances for it to drift. The public path is unchanged.
 pub const GENESIS: &str = kirra_world::evidence::GENESIS_TOKEN;
 
+/// How long a connection waits for another process's write lock before a
+/// write fails `SQLITE_BUSY`. A fold or a compaction is a short transaction;
+/// five seconds is far above one and still bounded (`KIRRA-WM-SIGHTING-001`
+/// slice 5, see [`WorldStore::open`]).
+pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The append-only evidence log.
 pub struct WorldStore {
     conn: Connection,
@@ -1185,8 +1191,23 @@ impl WorldStore {
     /// purpose: it is the configuration tier C's power-cut gate was closed
     /// under, and a per-class knob was ruled out because `fsync` flushes the
     /// shared WAL rather than a transaction.
+    ///
+    /// # Shared by several processes
+    ///
+    /// On a deployment the sighting writer, the retention service and the
+    /// explanation producer each hold their own connection to ONE file. SQLite
+    /// allows one writer at a time, and with no busy handler a second writer
+    /// is refused *immediately* (`SQLITE_BUSY`) — a sighting replay or a
+    /// retention pass failing because the other happened to be mid-commit.
+    /// So a connection waits up to [`BUSY_TIMEOUT`] for the lock, set before
+    /// any other statement (the WAL pragma itself can need it). Past that it
+    /// still fails, so a wedged writer surfaces as an error rather than a
+    /// hang. `rusqlite` happens to default to the same five seconds today; it
+    /// is set here explicitly so the deployment's contract does not ride on a
+    /// library default.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
 
