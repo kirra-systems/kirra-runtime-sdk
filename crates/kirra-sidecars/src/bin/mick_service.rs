@@ -75,7 +75,7 @@ fn serve(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => respond(&mut stream, "200 OK", "{\"status\":\"ok\"}"),
         ("POST", "/intent") => match serde_json::from_slice::<IntentRequest>(&req.body) {
-            Ok(r) => match svc.handle_text(&r, now_ms()) {
+            Ok(r) => match svc.handle_text_with_clock(&r, now_ms) {
                 // The accepted slice embeds verbatim — validated as a
                 // standalone JSON object at acceptance, so there is no
                 // re-parse and no silent-null fallback here.
@@ -114,7 +114,7 @@ fn serve(
         // stable DEST_* code, with the latch and seq UNCHANGED: no grounded
         // destination, no goal, no plan.
         ("POST", "/destination") => match serde_json::from_slice::<DestinationRequest>(&req.body) {
-            Ok(r) => match dest.handle(&r, now_ms()) {
+            Ok(r) => match dest.handle_with_clock(&r, now_ms) {
                 // Admission only — the success body carries NO pose.
                 Ok(accepted) => {
                     *latest_motion = Some(accepted.to_wire());

@@ -277,6 +277,17 @@ impl DestinationService {
         req: &DestinationRequest,
         now_ms: u64,
     ) -> Result<AcceptedDestination, DestinationRefusal> {
+        self.handle_with_clock(req, || now_ms)
+    }
+
+    /// Sample the service clock at receipt for rate limiting and again at
+    /// acceptance, after inference or resolution, for the published latch.
+    pub fn handle_with_clock(
+        &mut self,
+        req: &DestinationRequest,
+        clock: impl Fn() -> u64,
+    ) -> Result<AcceptedDestination, DestinationRefusal> {
+        let now_ms = clock();
         if !self.limiter.admit(now_ms) {
             return Err(DestinationRefusal {
                 code: "DEST_RATE_LIMITED".to_string(),
@@ -343,7 +354,7 @@ impl DestinationService {
             }
         };
 
-        let accepted = self.latch(&dref, grounded, now_ms);
+        let accepted = self.latch(&dref, grounded, clock());
         Ok(accepted)
     }
 

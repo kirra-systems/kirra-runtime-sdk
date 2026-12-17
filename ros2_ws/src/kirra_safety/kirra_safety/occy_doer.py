@@ -412,7 +412,21 @@ class OccyDoer(Node):
         self._pose = (p.x, p.y, yaw, speed)
 
     def _on_localization(self, msg: Odometry):
-        self._localized = None
+        # Observe the gap before replacing the previous sample: a recovered
+        # frame may arrive between timer ticks, after the old pose expired.
+        lost_previous = self._place is not None and self._place_pose() is None
+        self._localized = self._localization_sample(msg)
+        if self._place_pose() is None:
+            self._localized = None
+        if self._place is not None and (lost_previous or self._localized is None):
+            self._cancel_unlocalized_place()
+
+    def _cancel_unlocalized_place(self):
+        self._place = None
+        self._invalidate_old_plans()
+        self.get_logger().warn('destination cancelled: lost map localization')
+
+    def _localization_sample(self, msg):
         if msg.header.frame_id != self._map_id or msg.child_frame_id != self._base_frame:
             return
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
@@ -423,7 +437,7 @@ class OccyDoer(Node):
             return
         stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
         pose = (p.x, p.y, yaw_from_quaternion(q.x, q.y, q.z, q.w), speed)
-        self._localized = (pose, stamp_ns, time.monotonic())
+        return pose, stamp_ns, time.monotonic()
 
     def _place_pose(self):
         if self._localized is None:
@@ -530,8 +544,8 @@ class OccyDoer(Node):
                     self._place = self._goal = self._object_goal = None
                     self._invalidate_old_plans()
                     return
-                self._last_motion = identity
                 if source == 'destination':
+                    self._last_motion = identity
                     self._apply_place(wire)
                     return
                 # A hold is always permitted to cancel a mission. Never
@@ -539,11 +553,18 @@ class OccyDoer(Node):
                 self._place = None
                 self._invalidate_old_plans()
                 intent = wire.get('intent')
-                if not isinstance(intent, dict):
+                tag = intent.get('intent') if isinstance(intent, dict) else None
+                positional = tag in MICK_POSITIONAL_INTENTS
+                if positional:
+                    self._goal = self._object_goal = None
+                fresh = (self._started_ms < stamp <= time.time_ns() // 1_000_000
+                         <= stamp + self._command_age * 1000)
+                if positional and fresh and self._pose is None:
+                    # Defer only while fresh. Re-fetch the shared latch so a
+                    # newer hold or destination always wins while waiting.
                     return
-                if intent.get('intent') != 'hold' and not (
-                        self._started_ms < stamp <= time.time_ns() // 1_000_000
-                        <= stamp + self._command_age * 1000):
+                self._last_motion = identity
+                if not isinstance(intent, dict) or (tag != 'hold' and not fresh):
                     return
             else:
                 intent = wire.get('intent')
@@ -664,9 +685,7 @@ class OccyDoer(Node):
         if self._place is not None:
             pose = self._place_pose()
             if pose is None:
-                self._place = None
-                self._invalidate_old_plans()
-                self.get_logger().warn('destination cancelled: lost map localization')
+                self._cancel_unlocalized_place()
                 return self._note_hold(AWAITING_POSE, 'lost map localization')
             goal = self._place
         if pose is None:

@@ -2,6 +2,8 @@
 import base64
 import contextlib
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import math
 import os
 from pathlib import Path
@@ -194,6 +196,94 @@ def test_cancellation_invalidates_pending_plan_and_requires_new_command(event):
     n._mick_result = dict(wire, seq=3)
     n._poll_mick()
     assert n._place == POINT
+
+
+@pytest.mark.parametrize('loss', ['bad_frame', 'stale_sample', 'header_gap', 'receipt_gap'])
+def test_localization_loss_between_ticks_cancels_mission(loss):
+    n, wire = mission_node()
+    now = 2_000_000_000
+    fresh = localization(0, 4, 0, 0, now)
+    n._on_localization(fresh)
+    n._mick_result = wire
+    n._poll_mick()
+    assert n._place == POINT
+    n._last_issued_scan_sequence = 9
+    if loss == 'bad_frame':
+        n._on_localization(localization(0, 4, 0, 0, now, frame='odom'))
+    elif loss == 'stale_sample':
+        n._on_localization(localization(0, 4, 0, 0, now-1_000_000_000))
+    elif loss == 'header_gap':
+        now += 1_000_000_000
+        n.get_clock = lambda: NS(now=lambda: NS(nanoseconds=now))
+    else:
+        pose, stamp, received = n._localized
+        n._localized = (pose, stamp, received-1.)
+    n._on_localization(localization(0, 4, 0, 0, now))
+    assert n._place_pose() is not None and n._place is None
+    assert n._last_used_scan_sequence >= 9
+    n._mick_result = wire
+    n._tick()
+    assert n._pub.published == [''] and n._place is None
+
+
+@pytest.mark.parametrize('next_event', ['odometry', 'hold', 'destination', 'expiry'])
+def test_positional_intent_waits_for_odometry_without_replaying_superseded_motion(next_event):
+    n, wire = mission_node()
+    n._pose = None
+    n._on_localization(localization(0, 4, 0, 0, 2_000_000_000))
+    n._place = POINT
+    n._last_issued_scan_sequence = 7
+    motion = dict(seq=1, at_ms=wire['at_ms'], intent=dict(intent='go_to', x_m=2., y_m=0.))
+    n._mick_result = motion
+    n._poll_mick()
+    assert n._place is None and n._goal is None and n._last_used_scan_sequence >= 7
+    latest = motion
+    if next_event == 'hold':
+        latest = dict(motion, seq=2, intent={'intent': 'hold'})
+    elif next_event == 'destination':
+        latest = wire
+    elif next_event == 'expiry':
+        n._command_age = .000001
+        time.sleep(.002)
+    n._mick_result = latest
+    n._poll_mick()  # can process a hold or destination before odometry arrives
+    n._on_odom(localization(4, 1, 0, 0, 2_000_000_000))
+    n._mick_result = latest
+    n._poll_mick()
+    assert n._goal == ((6., 1.) if next_event == 'odometry' else None)
+    assert n._place == (POINT if next_event == 'destination' else None)
+
+
+def test_shared_latch_dates_intent_after_slow_inference():
+    import requests
+    n, _ = mission_node()
+    reply_time = []
+
+    class SlowModel(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            time.sleep(2.1)  # longer than the doer's two-second admission window
+            reply_time.append(time.time_ns() // 10**6)
+            body = json.dumps({'response': '{"intent":"go_to","x_m":2,"y_m":0}'}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(('127.0.0.1', 0), SlowModel) as model:
+        env = {'KIRRA_OLLAMA_URL': f'http://127.0.0.1:{model.server_port}'}
+        with sidecar('mick_service', 'KIRRA_MICK_ADDR', env) as mick:
+            worker = threading.Thread(target=model.handle_request, daemon=True)
+            worker.start()
+            response = requests.post(mick+'/intent', json={'text': 'drive forward two meters'}, timeout=10)
+            response.raise_for_status()
+            worker.join(timeout=1)
+            wire = requests.get(mick+'/motion/last', timeout=2).json()
+            assert wire['at_ms'] >= reply_time[0]
+            assert wire['at_ms'] == response.json()['at_ms']
+            n._mick_result = wire
+            n._poll_mick()
+            assert n._goal == (2., 0.)
 
 
 @pytest.mark.parametrize('start', [(0., 4., 0.), (3., 1., math.pi/2), (0., 4., .10)])
