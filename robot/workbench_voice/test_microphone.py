@@ -21,10 +21,10 @@ pytestmark = pytest.mark.skipif(
 
 
 @contextmanager
-def running_demo(log):
+def running_demo(log, *args):
     model = os.environ['KIRRA_SIM_WHISPER_MODEL']
     with log.open('w') as output, subprocess.Popen(
-            [sys.executable, str(HERE/'server.py'), '--port', '0', '--model', model],
+            [sys.executable, str(HERE/'server.py'), '--port', '0', '--model', model, *args],
             stdout=output, stderr=output, start_new_session=True) as proc:
         try:
             deadline = time.monotonic() + 25
@@ -203,7 +203,7 @@ def test_cancel_pending_permission(demo):
 
 
 def test_recognition_spelling_variants(demo):
-    from server import spoken_command
+    from server import VisitObject, spoken_command
     assert spoken_command('Mick, go to the work bench.') == 'mick go to the workbench'
     assert spoken_command('Mick, go to workbench!') == 'mick go to workbench'
     assert spoken_command('Nick, go to the work bench.') is None
@@ -217,9 +217,42 @@ def test_recognition_spelling_variants(demo):
     for phrase in ('Mick, go to the charger 2', 'Nick, go to the charger',
                    'go to the charger', 'Mick, do not go to the charger', 'Mick, go to the workbench then the charger'):
         assert spoken_command(phrase) is None
+    assert spoken_command('Mick, take me to the red cup.') == VisitObject('red cup')
+    for phrase in ('take me to the red cup', 'Nick, take me to the red cup',
+                   'Mick, do not take me to the red cup', 'Mick, take me to the red cup then drive'):
+        assert spoken_command(phrase) is None
     assert spoken_command('Mick, stop!') == 'mick stop'
     for phrase in ('stop', 'Nick, stop', 'Mick, do not stop', 'Mick, stop then go'):
         assert spoken_command(phrase) is None
+
+
+def test_only_verified_landmarks_can_start_a_visit(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.syspath_prepend(str(HERE.parents[1]/'ros2_ws/src/kirra_safety/test'))
+    import trip_memory
+
+    memory = trip_memory.TripMemory(None, {}, None, 'http://localhost')
+    response = Mock()
+    monkeypatch.setattr(trip_memory.requests, 'post', lambda *args, **kwargs: response)
+    located = dict(outcome='located', subject='red cup', place='charger', recency='stale')
+    response.json.return_value = located
+    assert memory.last_place('red cup') == ('charger', None)
+    for body in (dict(outcome='ambiguous'), dict(outcome='unavailable'), {},
+                 {**located, 'subject': 'blue box'}, {**located, 'place': 'unknown'}):
+        response.json.return_value = body
+        place, refusal = memory.last_place('red cup')
+        assert place is None and refusal
+
+
+def test_inspection_needs_a_visible_cup_at_the_remembered_landmark():
+    from server import camera_sightings, visible_at_place
+
+    # Both positions are in front and close to R2. Only one is at the bench.
+    def frame(cup_x, yaw=0.):
+        return camera_sightings(2.9, 4., yaw, 123, {'red cup': (cup_x, 4.)})
+    assert visible_at_place(frame(3.5), 'red cup', 'workbench')
+    assert frame(3.8) and not visible_at_place(frame(3.8), 'red cup', 'workbench')
+    assert not visible_at_place(frame(3.5, math.pi), 'red cup', 'workbench')
 
 
 def test_memory_before_first_drive(demo):
@@ -263,19 +296,51 @@ def test_shutdown_reaps_active_trip(tmp_path, stop_signal):
                 os.killpg(proc.pid, 0)
 
 
+def speech(phrase, voice):
+    import base64
+    raw = subprocess.check_output([
+        'ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+        f"flite=text='{phrase}':voice={voice}", '-ar', '16000', '-ac', '1',
+        '-f', 's16le', 'pipe:1'])
+    return base64.b64encode(raw).decode()
+
+
+
+def install_spoken_mic(page):
+    page.add_init_script("""navigator.mediaDevices.getUserMedia = async () => {
+      const ctx = new AudioContext({sampleRate:16000});
+      await ctx.resume();
+      const dest = ctx.createMediaStreamDestination();
+      window.say = encoded => {
+        const bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+        const samples = new Int16Array(bytes.buffer);
+        const clip = ctx.createBuffer(1,samples.length,16000);
+        clip.copyToChannel(Float32Array.from(samples,s=>s/32768),0);
+        const source = ctx.createBufferSource();
+        source.buffer=clip; source.connect(dest); source.start(ctx.currentTime+.3);
+      };
+      window.micTrack = dest.stream.getAudioTracks()[0];
+      window.micOpens = (window.micOpens || 0) + 1;
+      return dest.stream;
+    };""")
+    page.add_init_script("""window.played = [];
+      const connect = AudioBufferSourceNode.prototype.connect;
+      AudioBufferSourceNode.prototype.connect = function(target, ...args) {
+        if (target === this.context.destination) {
+          const clip = this.buffer;
+          this.addEventListener('ended', () => played.push({
+            duration:clip.duration, audible:clip.getChannelData(0).some(s=>Math.abs(s)>.02)
+          }));
+        }
+        return connect.call(this, target, ...args);
+      };""")
+
+
 @pytest.mark.parametrize('when', ['blocked', 'moving', 'halfway'])
 def test_spoken_stop_and_fresh_restart(tmp_path, when):
     """Drive Web Audio into the page's mic at measured points in a real trip."""
-    import base64
     from playwright.sync_api import sync_playwright
     from urllib.error import HTTPError
-
-    def speech(phrase, voice):
-        raw = subprocess.check_output([
-            'ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
-            f"flite=text='{phrase}':voice={voice}", '-ar', '16000', '-ac', '1',
-            '-f', 's16le', 'pipe:1'])
-        return base64.b64encode(raw).decode()
 
     go = speech('Mick, go to the workbench.', 'slt')
     destination = 'charger' if when == 'halfway' else 'workbench'
@@ -286,33 +351,7 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
         browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'))
         try:
             page = browser.new_page()
-            page.add_init_script("""navigator.mediaDevices.getUserMedia = async () => {
-              const ctx = new AudioContext({sampleRate:16000});
-              await ctx.resume();
-              const dest = ctx.createMediaStreamDestination();
-              window.say = encoded => {
-                const bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
-                const samples = new Int16Array(bytes.buffer);
-                const clip = ctx.createBuffer(1,samples.length,16000);
-                clip.copyToChannel(Float32Array.from(samples,s=>s/32768),0);
-                const source = ctx.createBufferSource();
-                source.buffer=clip; source.connect(dest); source.start(ctx.currentTime+.3);
-              };
-              window.micTrack = dest.stream.getAudioTracks()[0];
-              window.micOpens = (window.micOpens || 0) + 1;
-              return dest.stream;
-            };""")
-            page.add_init_script("""window.played = [];
-              const connect = AudioBufferSourceNode.prototype.connect;
-              AudioBufferSourceNode.prototype.connect = function(target, ...args) {
-                if (target === this.context.destination) {
-                  const clip = this.buffer;
-                  this.addEventListener('ended', () => played.push({
-                    duration:clip.duration, audible:clip.getChannelData(0).some(s=>Math.abs(s)>.02)
-                  }));
-                }
-                return connect.call(this, target, ...args);
-              };""")
+            install_spoken_mic(page)
             stops = []
             trips = []
             clips = []
@@ -442,5 +481,77 @@ def test_spoken_stop_and_fresh_restart(tmp_path, when):
             page.reload()
             page.get_by_role('button', name='Turn on microphone', disabled=False).wait_for()
             assert page.locator('#status').inner_text() == f'Parked at the {destination}.'
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('scene', ['stationary', 'moved', 'unseen'])
+def test_visit_remembered_cup_from_charger(tmp_path, scene):
+    from playwright.sync_api import sync_playwright
+
+    with running_demo(tmp_path/'return.log', '--cup-scene', scene) as (_, url), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('KIRRA_TEST_CHROMIUM'))
+        try:
+            page = browser.new_page()
+            install_spoken_mic(page)
+            responses = []
+            page.on('response', lambda r: responses.append(r) if r.url.endswith('/listen') else None)
+            page.goto(url)
+            page.get_by_role('button', name='Turn on microphone').click()
+            page.get_by_text('Listening. Say the full phrase.').wait_for()
+            def say(phrase, voice='slt'):
+                page.evaluate('encoded => window.say(encoded)', speech(phrase, voice))
+            def events():
+                return [json.loads(line) for line in responses[-1].body().splitlines()]
+            def state():
+                return page.evaluate("""async () => (await fetch('/state', {headers:{
+                    'X-Kirra-Session':location.hash.slice(1)}})).json()""")
+            say('Mick, go to the charger.')
+            page.get_by_text('Arrived and stopped', exact=False).wait_for(timeout=65000)
+            docked = state()
+            assert docked['arrived'] and docked['destination'] == 'charger'
+            assert any(e.get('label') == 'red cup' for e in events()) == (scene != 'unseen')
+            say('Take me to the red cup.')
+            page.get_by_text('R2 stayed parked', exact=False).wait_for()
+            assert state() == docked
+            say('Mick, take me to the red cup.')
+            if scene == 'unseen':
+                page.get_by_text("I haven't seen the red cup.", exact=True).wait_for()
+                page.wait_for_function('played.some(p=>p.audible)')
+                assert [e['state'] for e in events()] == ['recognizing', 'answer']
+                assert state() == docked
+                return
+            page.get_by_text('Approaching the workbench…').wait_for()
+            if scene == 'stationary':
+                page.wait_for_function("parseFloat(document.querySelector('#speed').textContent) >= .15")
+                say('Mick, stop.', 'rms')
+                page.get_by_text('Stopped. Listening for a new Mick command.').wait_for()
+                held = state()
+                stopped_events = events()
+                assert held['held'] and not held['arrived'] and held['pose'] != docked['pose']
+                assert stopped_events[-1]['state'] == 'stopped'
+                assert not any(e['state'] in ('inspection','answer','arrived') for e in stopped_events)
+                assert page.locator('#speed').inner_text() == '0.00 m/s'
+                page.wait_for_timeout(1500)
+                assert state() == held
+                say('Mick, take me to the red cup.')
+            found = scene == 'stationary'
+            expected = 'I see the red cup.' if found else "I saw it here earlier, but I don't see it now."
+            page.locator('#answer').get_by_text(expected, exact=True).wait_for(timeout=180000)
+            page.wait_for_function('played.some(p=>p.audible)')
+            trip = events()
+            assert [e['state'] for e in trip[-3:]] == ['arrived', 'inspection', 'answer']
+            if scene == 'moved':
+                # The relocated cup was visible on the loop, outside the bench inspection area.
+                assert any(e['state'] == 'sighting' and e['label'] == 'red cup' for e in trip)
+            assert trip[-2] == dict(state='inspection', label='red cup', visible=found)
+            accepted = next(e for e in trip if e['state'] == 'accepted')
+            assert accepted['pose'] == (held if found else docked)['pose']
+            assert any(e['state'] == 'pose' and e['speed'] > 0 for e in trip)
+            parked = state()
+            assert parked['arrived'] and parked['destination'] == 'workbench'
+            assert math.dist(parked['pose'][:2], (3., 4.)) <= .25
+            assert page.locator('#speed').inner_text() == '0.00 m/s'
+            assert page.evaluate('window.micOpens') == 1
         finally:
             browser.close()
