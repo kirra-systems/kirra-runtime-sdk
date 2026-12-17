@@ -24,9 +24,10 @@ from voice_turn_router import handle_turn  # noqa: E402
 
 MAP = 'workbench-sim'
 BASE = 'base_link'
+POINT = (3., 4.)  # Shared workbench landmark for navigation and memory tests.
 PLACES = {
     'workbench': dict(id='bench', name='Workbench', aliases=['the workbench'],
-                      x_m=3., y_m=4., heading_rad=0.),
+                      x_m=POINT[0], y_m=POINT[1], heading_rad=0.),
     'charger': dict(id='charger', name='Charger', aliases=['the charger'],
                     x_m=4., y_m=4.65, heading_rad=0.),
 }

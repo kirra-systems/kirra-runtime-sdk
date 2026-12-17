@@ -9,10 +9,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from workbench_sim import BASE, MAP, ROOT, _node, localization, run_trip, sidecar
+from workbench_sim import BASE, MAP, POINT, ROOT, _node, localization, run_trip, sidecar
 from kirra_safety.place_navigation import place_point
-
-POINT = (3., 4.)
 
 
 @pytest.fixture
