@@ -312,18 +312,27 @@ def collect(port: str | None = None, unit: str = CONSUMER_UNIT) -> dict:
             if attempt == 0:
                 continue
             reason = f"consumer changed during retry: {before} → {after}"
-        elif not (active and pid is not None or state in ("inactive", "failed") and pid is None):
-            reason = f"cannot establish consumer identity (state={state}, MainPID={pid})"
-        elif gap:
-            others = [p for p in pids if p != pid]
-            if others:
-                result = verdict_for(port, resolved, holders, pid, active)
-                result["summary"] = f"observed non-consumer holder PIDs {others}; {gap}"
-                return result
-            reason = gap
-        else:
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        inactive = state in ("inactive", "failed") and pid is None
+        identified = (active and pid is not None) or inactive
+        if identified and not gap:
             return verdict_for(port, resolved, holders, pid, active)
-        return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        # Missing evidence can prevent a PASS, but it cannot erase a
+        # positively observed violation in a stable service snapshot.
+        others = [p for p in pids if p != pid]
+        if pid is None and len(set(pids)) > 1:
+            conflict = f"multiple distinct motor-port holders: {sorted(set(pids))}"
+        elif (pid is not None or inactive) and others:
+            conflict = f"observed non-consumer holder PIDs {others} (MainPID={pid})"
+        else:
+            reason = gap or f"cannot establish consumer identity (state={state}, MainPID={pid})"
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        result = verdict_for(port, resolved, holders, pid, active if identified else None)
+        result["summary"] = f"{conflict}; {gap}" if gap else conflict
+        return result
 
 
 def render(result: dict) -> list[str]:

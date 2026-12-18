@@ -235,7 +235,7 @@ def test_consumer_restart_discards_first_scan_and_rechecks_new_pid():
 
 def test_consumer_changes_during_retry_is_unknown():
     old, new, latest = (774, "active"), (1074521, "active"), (1074522, "active")
-    row = _doctor_snapshot([old, new, new, latest], [([], None), ([new[0]], None)])
+    row = _doctor_snapshot([old, new, new, latest], [([], None), ([new[0], VENDOR], None)])
     assert row["status"] == authority.UNKNOWN and "retry" in row["info"]
     assert str(new[0]) in row["info"] and str(latest[0]) in row["info"]
     assert "fix" not in row
@@ -260,6 +260,25 @@ def test_unknown_systemd_identity_and_partial_scan():
         assert row["status"] == verdict
     row = _doctor_snapshot(stable, [PermissionError("proc unavailable")])
     assert row["status"] == authority.UNKNOWN and "proc unavailable" in row["info"]
+
+
+def test_two_distinct_holders_fail_even_without_service_identity():
+    state = [(None, "unknown")] * 2
+    for gap in (None, "partial scan"):
+        row = _doctor_snapshot(state, [([CONSUMER, VENDOR], gap)])
+        assert row["status"] == FAIL and "multiple" in row["info"]
+    for holders in ([CONSUMER], [CONSUMER, CONSUMER]):
+        row = _doctor_snapshot(state, [(holders, None)])
+        assert row["status"] == authority.UNKNOWN
+
+
+def test_transitional_service_with_stable_pid_flags_only_confirmed_competition():
+    for phase in ("activating", "deactivating"):
+        state = [(CONSUMER, phase)] * 2
+        row = _doctor_snapshot(state, [([VENDOR], "partial scan")])
+        assert row["status"] == FAIL and str(VENDOR) in row["info"]
+        row = _doctor_snapshot(state, [([CONSUMER], None)])
+        assert row["status"] == authority.UNKNOWN
 
 
 def test_unclear_ownership_still_fails_known_bad_mode():
