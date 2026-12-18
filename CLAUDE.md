@@ -25,7 +25,7 @@ Read the section you need before changing that area.
 - **Binaries**: `kirra_verifier_service` (`src/bin/kirra_verifier_service.rs`),
   `kirra_carla_client`.
 - **Edition** 2021. **Toolchain** pinned to 1.94.1 (`rust-toolchain.toml`);
-  **MSRV 1.88**, enforced by the `msrv` CI lane. See `docs/VERSIONING_POLICY.md` §3.
+  **Root MSRV 1.89**. Parko declares 1.88. The `msrv` CI lane checks both workspaces with 1.89. See `docs/VERSIONING_POLICY.md` §3.
 - **Remote**: `kirra-systems/kirra-runtime-sdk`. Repo root in prompts: `~/kirra-runtime-sdk`
   (not `/home/user/...` or `/home/user/aegis`).
 - **Re-export shims are gone (v2.0.0)**: import from the canonical leaf crate
