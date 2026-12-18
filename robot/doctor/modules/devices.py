@@ -26,62 +26,51 @@ def _in_group(name):
             return False
 
 
-def run(ctx):
-    details = []
-    # MOTOR serial: existence AND the ADR-0033 Tier-3 exclusivity contract
-    # (#887 / AOU-ACTUATION-SERIAL-001). Unlike the lidar (a sensor, dialout
-    # access is fine), the motor port is the ACTUATION boundary: loose perms
-    # mean any process can drive the wheels below the checker — the stock
-    # vendor rule ships it 0777. FAIL, with the tightening fix, never a
-    # "join dialout" hint.
-    motor = ctx["robot_env"].get("KIRRA_MOTOR_PORT", "/dev/myserial")
-    if os.path.exists(motor):
-        import sys as _sys
-        _sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__)))))
-        # AUTHORITY, not "is anyone holding it". serial_exclusivity.preflight()
-        # is the CONSUMER'S STARTUP sentinel, where any holder is a violation
-        # because the consumer has not opened the port yet. Reusing it here
-        # inverted the meaning: at diagnostic time the running consumer IS the
-        # holder, so a correctly-owned port reported
-        #   "/dev/myserial is already open in pid <consumer> — FAIL"
-        # i.e. the healthy state read as the failure. motor_authority compares
-        # holders against the unit's MainPID, so sole-consumer is PASS and any
-        # OTHER opener is still strictly FAIL.
-        try:
-            import motor_authority
-            auth = motor_authority.collect(motor)
-            mode_v = []
-            try:
-                import serial_exclusivity
-                st = os.stat(motor)
-                mode_v = serial_exclusivity.mode_violations(
-                    st.st_mode, st.st_uid, os.geteuid(), motor)
-            except Exception:  # noqa: BLE001 — perms are a separate concern
-                pass
-        except Exception as e:  # noqa: BLE001 — census must never crash the doctor
-            auth, mode_v = None, [f"authority check errored: {e}"]
+def _motor_detail(motor):
+    # At runtime the consumer should already own the port; the startup
+    # preflight intentionally checks the opposite condition.
+    try:
+        st = os.stat(motor)
+    except FileNotFoundError:
+        return detail("motor serial", "FAIL", f"{motor} missing",
+                      fix="check the USB lead + vendor udev rules (capture_from_robot.sh)")
+    except OSError as exc:
+        return detail("motor serial exclusivity", "UNKNOWN", f"{motor}: {exc}")
 
-        if auth is None:
-            details.append(detail("motor serial exclusivity", "UNKNOWN",
-                                  "; ".join(mode_v)[:200]))
-        elif auth["verdict"] != motor_authority.PASS or mode_v:
-            why = auth["summary"] + ("; " + "; ".join(mode_v) if mode_v else "")
-            details.append(detail(
-                "motor serial exclusivity", "FAIL", why[:240],
-                fix="install robot/install/99-kirra-serial-exclusivity.rules "
-                    "(owner=<consumer user>, MODE=0600) + udevadm trigger; "
-                    "stop other openers (disable_vendor_autostart.sh --report)"))
-        else:
-            dev = auth["port"] if auth["port"] == auth["resolved"] \
-                else f"{auth['port']} → {auth['resolved']}"
-            details.append(detail(
-                "motor serial exclusivity", "PASS",
-                f"{dev} held only by {motor_authority.CONSUMER_UNIT} "
-                f"pid={auth['consumer_pid']} (owner+mode 0600)"))
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    try:
+        import motor_authority
+        auth = motor_authority.collect(motor)
+        status = auth["verdict"]
+        observed = ", ".join(str(h.pid) for h in auth["holders"]) or "none observed"
+        info = f"{auth['resolved']} (holder PIDs: {observed}): {auth['summary']}"
+    except Exception as exc:  # diagnostic failure is independent of device permissions
+        status, info = "UNKNOWN", f"{motor}: authority check unavailable: {exc}"
+
+    try:
+        import serial_exclusivity
+        violations = serial_exclusivity.mode_violations(st.st_mode, st.st_uid, os.geteuid(), motor)
+    except Exception as exc:
+        info += f"; permissions unavailable: {exc}"
+        if status == "PASS":
+            status = "UNKNOWN"
     else:
-        details.append(detail("motor serial", "FAIL", f"{motor} missing",
-                              fix="check the USB lead + vendor udev rules (capture_from_robot.sh)"))
+        if violations:
+            return detail("motor serial exclusivity", "FAIL", info + "; " + "; ".join(violations),
+                          fix="check robot/install/99-kirra-serial-exclusivity.rules "
+                              "(consumer owner, MODE=0600)")
+
+    fix = None
+    if status == "FAIL":
+        fix = "inspect the consumer and other openers (disable_vendor_autostart.sh --report)"
+    return detail("motor serial exclusivity", status, info, fix=fix)
+
+
+def run(ctx):
+    motor = ctx["robot_env"].get("KIRRA_MOTOR_PORT", "/dev/myserial")
+    details = [_motor_detail(motor)]
 
     # Lidar: existence + plain rw (sensor — group access is acceptable).
     path = "/dev/ydlidar"
