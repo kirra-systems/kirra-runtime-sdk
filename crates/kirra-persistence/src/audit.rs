@@ -400,7 +400,10 @@ impl VerifierStore {
     /// Read-only `COUNT(*)`; surfaces the ledger depth for the live console.
     pub fn audit_chain_len(&self) -> Result<u64> {
         self.conn
-            .query_row("SELECT COUNT(*) FROM audit_log_chain", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM audit_log_chain", [], |row| {
+                let n: i64 = row.get(0)?;
+                Ok(n as u64)
+            })
     }
 
     /// Load audit records with `sequence >= from_sequence` in ASCENDING sequence

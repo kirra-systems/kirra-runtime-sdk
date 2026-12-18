@@ -136,6 +136,11 @@ pub struct ReleaseEvent {
     /// existing artifacts, and absence weakens no consistency check.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gateway_capture_ref: Option<CaptureRecordRef>,
+    /// #1230 Part A: the consumer boot epoch the SIGNED V3 token bound, so an
+    /// audit can tell which consumer boot a release belonged to. Additive:
+    /// absent on V2 / pre-#1230 records.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub consumer_epoch: Option<u64>,
 }
 
 /// A digest-bound REFERENCE to a verifier gateway capture record — the

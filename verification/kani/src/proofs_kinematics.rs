@@ -407,6 +407,21 @@ mod proofs {
     ///
     /// Regaining it is a MODELLING redesign, not CI tuning, and must preserve
     /// the actual safety claim rather than substitute an easier neighbour.
+    ///
+    /// WHY IT IS HARD, measured in the #1260 follow-up (Kani 0.68 / CBMC
+    /// 6.11). The bound below is ZERO-MARGIN: there are admitted commands
+    /// whose executed step equals it bit for bit, pinned by
+    /// `k8_witness_velocity_bound_is_met_exactly_with_zero_margin`. And the
+    /// link the proof needs — the kernel's `|delta| / dt` trigger against the
+    /// `limit x dt` bound — is intractable even in isolation: the two-variable
+    /// lemma got no verdict in 9 min on CaDiCaL, kissat and
+    /// `--refine-arithmetic`; division monotonicity alone none in ~25 min;
+    /// replacing the division with an exact integer mid-point comparison none
+    /// in 7 min. Restating K8 per kernel branch (acceleration form where the
+    /// command is admitted, velocity form where it is clamped) still stalls
+    /// before the solver on the full kernel with each assertion isolated.
+    /// Remaining routes are a reduced model with the division axiomatized
+    /// (gives up verbatim inclusion) or an FP-aware prover for that one lemma.
     #[cfg(feature = "outside-proof-envelope")]
     #[kani::proof]
     #[kani::stub(f64::powi, super::stub_powi)]
@@ -1052,6 +1067,59 @@ mod mirrors {
             executed > checked / 2,
             "only {executed} of {checked} grid points returned an executable pair"
         );
+    }
+
+    /// K8's velocity-form bound is ZERO-MARGIN (#1260 investigation).
+    ///
+    /// This is the measured reason the symbolic K8 is so hard, kept as a
+    /// blocking fixture so the fact cannot drift unnoticed. At this point the
+    /// kernel ADMITS the command (no rate clamp), and the executed step equals
+    /// K8's bound `limit x dt + 1e-9 x dt + float_slack` BIT FOR BIT. One ulp
+    /// more on the request and the kernel clamps it. So K8 holds here with no
+    /// room at all: the solver must prove a knife-edge through an f64 division
+    /// relation, and a standalone two-variable version of that lemma alone
+    /// produced no verdict in 9 min on CaDiCaL, kissat, or CBMC
+    /// `--refine-arithmetic` (division monotonicity alone: none in ~25 min).
+    ///
+    /// The witness was found by an exact integer search (largest admissible
+    /// step vs. the bound over 3x10^8 random `dt` mantissas, both limits): the
+    /// bound was never exceeded and was met exactly at points like this one.
+    ///
+    /// What this test pins, and what it would mean if it went red:
+    ///  * the request is admitted unchanged — if this flips, the kernel's rate
+    ///    trigger or its tolerance changed;
+    ///  * the executed step EQUALS the bound — if it drops below, the knife
+    ///    edge moved (K8's slack could be revisited); if it rises above, K8 is
+    ///    FALSE and the velocity form must be restated;
+    ///  * one ulp more is rate-clamped and stays within the bound.
+    #[test]
+    fn k8_witness_velocity_bound_is_met_exactly_with_zero_margin() {
+        let c = contract(10.0, None);
+        let dt = f64::from_bits(0x3ffe_2f56_43fa_b183); // ~1.88656 s
+        let request = 5.659_670_637_712_748_f64;
+        let limit = c.max_accel_mps2; // launch from rest -> accel limit
+
+        let step = limit * dt;
+        let bound = step + 1e-9 * dt + (0.0_f64 + step.abs()) * f64::EPSILON + f64::from_bits(1);
+
+        let admitted = cmd(request, 0.0, dt);
+        assert_eq!(
+            validate_vehicle_command(&admitted, &c),
+            EnforceAction::Allow,
+            "the witness request must be admitted unchanged"
+        );
+        assert_eq!(
+            request.to_bits(),
+            bound.to_bits(),
+            "executed step {request:e} must equal K8's bound {bound:e} exactly"
+        );
+
+        let one_ulp_more = f64::from_bits(request.to_bits() + 1);
+        let action = validate_vehicle_command(&cmd(one_ulp_more, 0.0, dt), &c);
+        let EnforceAction::ClampLinear(v) = action else {
+            panic!("one ulp past the witness must be rate-clamped, got {action:?}");
+        };
+        assert!(v.abs() <= bound, "the clamped step {v:e} exceeds the bound");
     }
 
     fn contract(max_speed: f64, cap: Option<f64>) -> VehicleKinematicsContract {

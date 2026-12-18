@@ -155,20 +155,20 @@ def test_wheelbase_bad_param_fails_closed():
 
 
 # ---------------------------------------------------------------------------
-# Live-loop relay — release_frame (release object -> 272-byte V2 wire frame)
+# Live-loop relay — release_frame (release object -> 280-byte V3 wire frame)
 # ---------------------------------------------------------------------------
 
 from enforcement_decision import (  # noqa: E402
-    release_frame, RELEASE_PAYLOAD_LEN, RELEASE_TOKEN_LEN,
+    release_frame, valid_consumer_epoch, RELEASE_PAYLOAD_LEN, RELEASE_TOKEN_LEN,
 )
 
-# The evidence-bound V2 shape: a 176-byte RosBoundCommandPayload image plus its
-# 96-byte token. `bytes(range(...))` needs distinct values, so the payload
-# cycles 0..255 (176 < 256, so every byte here is in fact distinct).
-PAYLOAD = bytes(range(RELEASE_PAYLOAD_LEN))            # 176 distinct bytes
+# The epoch-bound V3 shape (#1230 Part A): a 184-byte RosBoundCommandPayloadV3
+# image (the 176-byte V2 image + the 8-byte consumer epoch) plus its 96-byte
+# token. 184 < 256, so every payload byte here is distinct.
+PAYLOAD = bytes(range(RELEASE_PAYLOAD_LEN))            # 184 distinct bytes
 TOKEN = bytes(255 - (i % 256) for i in range(RELEASE_TOKEN_LEN))  # 96 bytes
 
-V2_FRAME_LEN = 272
+V3_FRAME_LEN = 280
 
 
 def _release(payload=PAYLOAD, token=TOKEN, **extra):
@@ -180,8 +180,21 @@ def _release(payload=PAYLOAD, token=TOKEN, **extra):
 def test_release_frame_valid_is_exact_carriage():
     frame = release_frame(_release())
     assert frame == PAYLOAD + TOKEN            # byte-exact, payload first
-    assert len(frame) == V2_FRAME_LEN          # the consumer's strict length
-    assert RELEASE_PAYLOAD_LEN == 176 and RELEASE_TOKEN_LEN == 96
+    assert len(frame) == V3_FRAME_LEN          # the consumer's strict length
+    assert RELEASE_PAYLOAD_LEN == 184 and RELEASE_TOKEN_LEN == 96
+
+
+def test_release_frame_refuses_v2_length_payload():
+    # #1230 Part A: V2 (176 bytes) carries no consumer boot epoch, so a token
+    # minted before a consumer restart would stay usable after it. Refused.
+    assert release_frame(_release(payload=bytes(range(176)))) is None
+
+
+def test_valid_consumer_epoch_accepts_only_nonzero_u64_ints():
+    assert valid_consumer_epoch(1) == 1
+    assert valid_consumer_epoch((1 << 64) - 1) == (1 << 64) - 1
+    for bad in (0, -1, 1 << 64, True, False, 1.0, "1", None, b"\x01"):
+        assert valid_consumer_epoch(bad) is None, bad
 
 
 def test_release_frame_refuses_v1_length_payload():
