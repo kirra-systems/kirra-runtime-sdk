@@ -56,6 +56,7 @@
 //! place nobody would look for it. Recorded as an open item in `WM_SCOPE.md`
 //! §5 2a.
 
+use kirra_world::kind::{BodyError, ObservationKind, TypedBody};
 use kirra_world::observation::{CalibrationRef, Confidence, ConfidenceBasis};
 use kirra_world::reference::ObservationId;
 use kirra_world::same_as_candidate::{CandidatePair, MatcherIdentity, SameAsCandidate};
@@ -100,7 +101,22 @@ pub const DERIVATION_TOKEN: &str = "derivation";
 pub const CANDIDATE_STATUS_TOKEN: &str = "candidate";
 
 /// Version of the payload encoding below.
-pub const CANDIDATE_PAYLOAD_SCHEMA: i64 = 1;
+pub const CANDIDATE_PAYLOAD_SCHEMA: i64 = CandidateBody::SCHEMA_VERSION as i64;
+
+// Keep this adapter private to the store. The public candidate writer pins
+// authority and evidence before the typed path encodes the validated proposal.
+pub(crate) struct CandidateBody<'a>(pub(crate) &'a SameAsCandidate);
+
+impl TypedBody for CandidateBody<'_> {
+    const KIND: ObservationKind = ObservationKind::Attribute;
+    const SCHEMA_VERSION: u32 = 1;
+}
+
+impl crate::EncodeObservation for CandidateBody<'_> {
+    fn encode(&self) -> Result<String, BodyError> {
+        Ok(encode_candidate(self.0))
+    }
+}
 
 /// Why a stored candidate could not be read back.
 ///
@@ -394,7 +410,7 @@ pub fn decode_candidate(
             supported: CANDIDATE_PAYLOAD_SCHEMA,
         });
     }
-    if kind != CANDIDATE_KIND {
+    if ObservationKind::from_token(kind) != CandidateBody::KIND {
         return Err(CandidateDecodeError::NotACandidateRow {
             detail: format!("kind is `{kind}`, expected `{CANDIDATE_KIND}`"),
         });
