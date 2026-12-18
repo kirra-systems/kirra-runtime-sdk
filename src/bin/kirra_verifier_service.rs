@@ -1712,6 +1712,7 @@ fn build_app(
     let auditor_routes = Router::new()
         .route("/system/audit/verify", get(verify_audit_chain))
         .route("/system/audit/causal/verify", get(verify_causal_chain))
+        .route("/system/audit/spi", get(audit_spi))
         .route("/system/audit/export", get(handle_audit_export))
         // EP-17 — one denial as a signed, explained artifact (reads the
         // chained record + the denied command's raw inputs → audit-read tier).

@@ -52,6 +52,75 @@ pub(crate) async fn verify_audit_chain(State(svc): State<Arc<ServiceState>>) -> 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpiQuery {
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+}
+
+/// Local verifier events only. Keep the full signature walk and aggregation
+/// off the async workers and out of the audit writer's critical path.
+pub(crate) async fn audit_spi(
+    State(svc): State<Arc<ServiceState>>,
+    Query(query): Query<SpiQuery>,
+) -> Response {
+    use kirra_verifier::spi_ledger::LiveWindow;
+
+    let since = query.since_ms.unwrap_or(0);
+    let until = query.until_ms.unwrap_or(i64::MAX);
+    if since < 0 || until <= since {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "require 0 <= since_ms < until_ms"})),
+        )
+            .into_response();
+    }
+    let Some(key) = svc.audit_verifying_key else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "SPI requires an audit verification key"})),
+        )
+            .into_response();
+    };
+    let Ok(mut window) = LiveWindow::from_registry() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let result = svc
+        .app
+        .store
+        .call_read(move |store| {
+            let (chain, excluded) = store
+                .visit_verified_audit_window(&key, since, until, |kind, data| {
+                    window.observe(kind, data);
+                })
+                .ok()?;
+            let mut report = window.report(chain.verified(), excluded);
+            report["since_ms"] = json!(since);
+            report["until_ms"] = json!(query.until_ms);
+            report["chain_entries"] = json!(chain.total_entries);
+            report["head_status"] = json!(chain.head_status);
+            report["latest_hash"] = json!(chain.latest_hash);
+            Some((chain.verified(), report))
+        })
+        .await;
+    match result {
+        Ok(Some((verified, report))) => {
+            let status = if verified {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            (status, Json(report)).into_response()
+        }
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "audit SPI query failed"})),
+        )
+            .into_response(),
+    }
+}
+
 pub(crate) async fn handle_audit_export(
     State(svc): State<Arc<ServiceState>>,
     Query(params): Query<AuditExportQuery>,
