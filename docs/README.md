@@ -10,8 +10,9 @@ where each kind of document lives. Out-of-date documents are in
 |---|---|
 | [`../README.md`](../README.md) | What Kirra is, how to build, run and test it |
 | [`../CLAUDE.md`](../CLAUDE.md) | The 13 security invariants and the doer-checker rules — read before changing code |
+| [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | The architecture in about five pages: layers, the command path, the trust path, which crate owns what |
 | [`KIRRA_REFERENCE.md`](KIRRA_REFERENCE.md) | Engineering reference: module map, crates, route authorization matrix, env vars, constants, algorithms |
-| [`ARCHITECTURE_STACK.md`](ARCHITECTURE_STACK.md) | How the three domains (verifier, checker, doer) fit together |
+| [`ARCHITECTURE_STACK.md`](ARCHITECTURE_STACK.md) | Technology by technology: QNX, iceoryx2, PTP, Zenoh, accelerators |
 | [`adr/`](adr/) | Architecture decision records — why things are the way they are |
 | [`VERSIONING_POLICY.md`](VERSIONING_POLICY.md) | Versioning, MSRV and deprecation rules |
 
@@ -21,7 +22,7 @@ where each kind of document lives. Out-of-date documents are in
 |---|---|
 | [`safety/`](safety/) | The safety case. Start at [`safety/SAFETY_CASE_INDEX.md`](safety/SAFETY_CASE_INDEX.md); also HARA, ASIL decomposition, assumptions of use, coding guidelines, standards mappings |
 | [`hardware/`](hardware/) | R2 robot bring-up and runbooks: drive, localization, camera memory, voice, OTA, Jetson setup |
-| [`design/`](design/) | Kirra World design. Start at [`design/WM_DECISIONS.md`](design/WM_DECISIONS.md) (one-page decisions and status); the full log is `WM_SCOPE.md`, the blueprint `WORLD_MODEL_ARCHITECTURE.md` |
+| [`design/`](design/) | Kirra World design. Start at [`design/WM_DECISIONS.md`](design/WM_DECISIONS.md) (one-page decisions and status; open work is tracked as [`kirra-world` issues](https://github.com/kirra-systems/kirra-runtime-sdk/issues?q=is%3Aopen+label%3Akirra-world)); the full log is `WM_SCOPE.md`, the blueprint `WORLD_MODEL_ARCHITECTURE.md` |
 | [`testing/`](testing/) | Simulators (CARLA, Gazebo), drive sessions, Orin stack bring-up, mutation baseline |
 | [`ota/`](ota/) | Over-the-air update design (A/B slots, Uptane) and drills |
 | [`deployment/`](deployment/) | High-availability topology |
