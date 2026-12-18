@@ -362,6 +362,14 @@ impl<B: InferenceBackend + 'static> InferenceLoop<B> {
         governor.escalate(self.deadline_health_posture())
     }
 
+    /// Record a stop imposed outside inference (sensor gap, expired result or
+    /// publication veto). The next tick must both flush zero and evaluate its
+    /// proposal against a stopped command, never a superseded moving one.
+    pub fn record_external_stop(&mut self) {
+        let now = crate::sensor::current_time_ms();
+        self.last_validated_command = Some(ControlCommand::stopped(now));
+    }
+
     /// Set the tick period (used for time-delta calculations passed to
     /// the safety governor). Defaults to `DEFAULT_TICK_PERIOD_MS` (50 ms, 20 Hz).
     pub fn with_tick_period(mut self, tick_period_s: f64) -> Self {

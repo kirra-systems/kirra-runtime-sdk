@@ -386,7 +386,7 @@ def lanemap_stays_deleted() -> bool:
 def measured_cases_match_production_wiring() -> bool:
     """Keep the real-tree controls alongside the wrapped re-export fixtures.
 
-    The detector node now consumes both core modules. PointCloud2 still has
+    Parko nodes now consume the detector, selector and control loop. PointCloud2 still has
     no node caller and remains the negative control for rule A.
     """
     ok = True
@@ -395,6 +395,7 @@ def measured_cases_match_production_wiring() -> bool:
         ("parko_ros2::pointcloud2_shim", True),
         ("parko_core::backend_selector", False),
         ("parko_core::detector", False),
+        ("parko_core::control_loop", False),
         ("parko_ros2::image_shim", False),
         ("parko_ros2::odometry_shim", False),
     ):
