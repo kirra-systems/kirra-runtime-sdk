@@ -640,6 +640,13 @@ jobs:
         with:
           files: lcov.info
           fail_ci_if_error: false
+          # Codecov refuses tokenless uploads from this repo's own branches
+          # ("Token required - not valid tokenless upload"); only fork PRs may
+          # upload tokenless. Without this, every upload was rejected, so the
+          # blocking codecov/project ratchet in codecov.yml never reported.
+          # The secret is the repository upload token from codecov.io. Fork
+          # PRs get an empty value and fall back to tokenless, as before.
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   # M5 — loom concurrency-model tests. Exhaustively permutes thread interleavings
   # for the posture-generation protocol (`crates/kirra-loom-models`), proving the
