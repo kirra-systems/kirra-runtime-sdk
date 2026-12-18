@@ -549,7 +549,10 @@ mod tests {
     fn live_window_distinguishes_missing_inputs_from_zero() {
         let mut window = LiveWindow::from_registry().unwrap();
         let report = window.report(true, 0);
-        assert_eq!(report["indicators"]["SPI-G04"]["unavailable"], "empty_window");
+        assert_eq!(
+            report["indicators"]["SPI-G04"]["unavailable"],
+            "empty_window"
+        );
 
         window.observe("SYSTEM_POSTURE_TRANSITION", "{}");
         let report = window.report(true, 0);
