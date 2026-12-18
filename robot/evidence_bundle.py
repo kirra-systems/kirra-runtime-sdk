@@ -14,7 +14,7 @@ WHAT GOES IN
                         --copy-video copies it in as well.
   --refusals DIR        A refusal_drill.py output dir (refusals.jsonl,
                         summary.json), copied verbatim.
-  --timing CSV          A verdict_latency.py CSV (its .meta.json rides along).
+  --timing CSV          A verdict_latency.py or ftti_drill.py CSV (its .meta.json rides along).
                         Repeatable (e.g. idle and under-load runs).
   --verifier-url URL    Pull the audit chain LIVE: GET /system/audit/export
                         (paged, deduplicated by id, written oldest-first) and
@@ -238,7 +238,7 @@ def write_readme(out: Path, manifest: dict) -> None:
             lines.append(f"| {name} | {s.get('refused_by')} | {s.get('outcome')} ({s.get('detail')}) "
                          f"| {vid_cell} | {chain_cell} |")
     if r.get("timing"):
-        lines += ["", "## Verdict-path timing (robot/verdict_latency.py)", "",
+        lines += ["", "## Timing evidence (RTT percentiles apply only to verdict probes)", "",
                   "INDICATIVE, never WCET (docs/safety/WCET_MEASUREMENT_METHODOLOGY.md §4).", "",
                   "| File | Class | Load workers / CPU stress | n | p50 µs | p99 µs | p99.9 µs | max µs |",
                   "|---|---|---|---|---|---|---|---|"]
@@ -340,11 +340,21 @@ def main(argv=None) -> int:
             rec = {"file": f"timing/{t.name}"}
             if meta_path.exists():
                 shutil.copy2(meta_path, out / "timing" / meta_path.name)
-                meta = json.loads(meta_path.read_text())
+                meta = json.loads((out / "timing" / meta_path.name).read_text())
                 rp = meta.get("run_parameters", {})
                 rec.update(evidence_class=meta.get("evidence_class"), valid=meta.get("valid"),
                            summary=meta.get("client_rtt_us", {}).get("all"),
                            load=f"{rp.get('load_workers')} / {rp.get('cpu_stress')}")
+                bundled = out / rec["file"]
+                with bundled.open("rb") as stream:
+                    is_ftti = stream.readline(128).startswith(b"run_id,t0_ns,")
+                if is_ftti or meta.get("fault") == "release_loss" or rec["evidence_class"] in (
+                        "BENCH-REPLAY", "HOST-ONLY"):
+                    from ftti_drill import verified_pass
+
+                    rec["result"] = meta.get("result")
+                    rec["load"] = "n/a"
+                    rec["valid"] = verified_pass(meta, bundled.read_bytes())
             manifest["timing"].append(rec)
 
     token = os.environ.get("KIRRA_AUDIT_TOKEN") or os.environ.get("KIRRA_ADMIN_TOKEN")
@@ -397,7 +407,7 @@ def main(argv=None) -> int:
     for t in manifest["timing"]:
         if t.get("valid") is not True:
             problems.append(f"{t['file']} is not valid timing evidence (missing meta or "
-                            f"non-verdict responses in the run)")
+                            f"invalid responses, failed timing gate or mismatched CSV)")
     if args.refusals and not manifest["refusals"].get("all_passed"):
         problems.append("refusal drill did not pass every scenario")
     print(f"bundle written: {out} ({len(files) + 1} files)")
