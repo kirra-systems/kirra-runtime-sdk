@@ -62,8 +62,8 @@ pub use kirra_map::lanemap::{
     MAX_ROUTE_LANES,
 };
 
-pub mod lanelet2;
-pub use lanelet2::{parse_lanelet2_osm, Lanelet2ParseError};
+// Keep both the module path and the crate-root parser API on the shared implementation.
+pub use kirra_map::lanelet2::{self, parse_lanelet2_osm, Lanelet2ParseError};
 
 pub mod mick;
 pub use mick::{
