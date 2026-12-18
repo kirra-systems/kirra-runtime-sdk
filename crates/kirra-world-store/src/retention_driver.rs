@@ -45,6 +45,13 @@ use kirra_world::retention::{
 };
 use rusqlite::{params, OptionalExtension};
 
+/// Most disjoint spans one pass compacts around projection heads.
+///
+/// Bounds the work (and the write lock) of a single pass: each span is one
+/// `compact_range` call with its own citation. A log holding more head-separated
+/// spans than this is worked down over successive passes, oldest first.
+pub const MAX_AROUND_HEAD_SPANS_PER_PASS: usize = 64;
+
 /// What one retention pass did.
 ///
 /// Carries the [`RetentionDecision`] that produced it, so a caller logging this
@@ -56,18 +63,29 @@ pub struct RetentionPassReport {
     pub decision: RetentionDecision,
     /// Generations removed, or `None` if the pass compacted nothing.
     pub compacted: Option<(i64, i64)>,
+    /// Spans compacted **around** projection heads — §11.3's pre-agreed
+    /// escalation, applied only when the binding blocker was a head. Empty when
+    /// the escalation did not apply or found nothing between heads.
+    pub around_heads: Vec<(i64, i64)>,
 }
 
 impl RetentionPassReport {
+    /// Whether the pass removed anything at all.
+    #[must_use]
+    pub fn made_progress(&self) -> bool {
+        self.compacted.is_some() || !self.around_heads.is_empty()
+    }
+
     /// Whether retention made no progress **and** something is pinning it.
     ///
     /// The condition worth alerting on, forwarded from
     /// [`RetentionDecision::is_pinned`]: a long-lived protected event can hold a
     /// large raw span, so the store keeps growing while retention truthfully
-    /// reports doing nothing.
+    /// reports doing nothing. A head-blocked pass that compacted around its
+    /// heads made progress and is not pinned.
     #[must_use]
     pub fn is_pinned(&self) -> bool {
-        self.decision.is_pinned()
+        self.decision.is_pinned() && !self.made_progress()
     }
 }
 
@@ -238,23 +256,182 @@ impl WorldStore {
     ) -> Result<RetentionPassReport, StoreError> {
         let survey = self.retention_survey(policy, now)?;
         let decision = decide(&survey);
+        let now_ms = i64::try_from(now.ms).unwrap_or(i64::MAX);
 
-        let Some((lo, hi)) = decision.range() else {
-            return Ok(RetentionPassReport {
-                decision,
-                compacted: None,
-            });
+        let compacted = match decision.range() {
+            Some((lo, hi)) => {
+                let lo = i64::try_from(lo).unwrap_or(i64::MAX);
+                let hi = i64::try_from(hi).unwrap_or(i64::MAX);
+                self.compact_range(lo, hi, now_ms)?;
+                Some((lo, hi))
+            }
+            None => None,
         };
 
-        let lo = i64::try_from(lo).unwrap_or(i64::MAX);
-        let hi = i64::try_from(hi).unwrap_or(i64::MAX);
-        let now_ms = i64::try_from(now.ms).unwrap_or(i64::MAX);
-        self.compact_range(lo, hi, now_ms)?;
+        // §11.3's pre-agreed escalation, and ONLY for the refusal it was agreed
+        // for: `Blocker::may_compact_around` is the gate, so a protected class
+        // can never reach this branch.
+        let head_at = match decision {
+            RetentionDecision::FullyBlocked {
+                blocker,
+                at_generation,
+            } if blocker.may_compact_around() => Some(at_generation),
+            RetentionDecision::CompactPartial { hi, blocker, .. }
+                if blocker.may_compact_around() =>
+            {
+                Some(hi.saturating_add(1))
+            }
+            _ => None,
+        };
+        let around_heads = match (head_at, survey.eligibility()) {
+            (Some(from), Eligibility::Aged { newest, .. }) => {
+                let from = i64::try_from(from).unwrap_or(i64::MAX);
+                let newest = i64::try_from(newest).unwrap_or(i64::MAX);
+                self.compact_around_heads(from, newest, now_ms)?
+            }
+            _ => Vec::new(),
+        };
 
         Ok(RetentionPassReport {
             decision,
-            compacted: Some((lo, hi)),
+            compacted,
+            around_heads,
         })
+    }
+
+    /// Compact the raw spans BETWEEN projection heads in `from..=newest` —
+    /// §11.3's pre-agreed escalation ("compact *around* heads instead").
+    ///
+    /// Why it is needed, measured rather than argued
+    /// (`KIRRA-WM-SIGHTING-001` slice 3): a label sighted once and never again
+    /// keeps that sighting as its projection head forever. Without this, the
+    /// oldest-prefix rule stops at that head on every later pass, and every
+    /// row written after it is retained indefinitely — retention is pinned by
+    /// one forgotten cup. `tests/sighting_retention_bound.rs` drives exactly
+    /// that and holds the store to a bound.
+    ///
+    /// The window ends before the first **protected-class** event at or after
+    /// `from`: that refusal is a policy unit, refused whole, and is never
+    /// compacted around. Heads themselves are never removed, so
+    /// `rebuild_projections` still reproduces the fold — the property the head
+    /// refusal exists for. Each span is its own `compact_range` call with its
+    /// own citation, which the citation model already supports.
+    ///
+    /// At most [`MAX_AROUND_HEAD_SPANS_PER_PASS`] spans per call; the rest is
+    /// left for the next pass, oldest first.
+    fn compact_around_heads(
+        &mut self,
+        from: i64,
+        newest: i64,
+        now_ms: i64,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
+        if from > newest || !self.has_projections()? {
+            return Ok(Vec::new());
+        }
+        let protected: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(generation) FROM world_events
+                 WHERE generation BETWEEN ?1 AND ?2 AND retention_class <> 'raw'",
+                params![from, newest],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let end = protected.map_or(newest, |p| (p - 1).min(newest));
+        if end < from {
+            return Ok(Vec::new());
+        }
+
+        // Walk the heads in pages, compacting the rows between them. The
+        // budget counts compactions actually made, not heads seen, so a pass
+        // never stalls on a stretch of heads whose gaps are already empty
+        // (the earlier "first 64 heads" window did exactly that once 65 old
+        // heads remained). Each page starts past the last head, so the walk
+        // always advances and ends at `end`.
+        const HEAD_PAGE: i64 = 256;
+        let mut done = Vec::new();
+        let mut cursor = from;
+        while cursor <= end {
+            let heads: Vec<i64> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT e.generation FROM world_events e
+                     JOIN world_current c ON c.generation = e.generation
+                     WHERE e.generation BETWEEN ?1 AND ?2
+                     ORDER BY e.generation LIMIT ?3",
+                )?;
+                let rows =
+                    stmt.query_map(params![cursor, end, HEAD_PAGE], |r| r.get::<_, i64>(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let last_page = i64::try_from(heads.len()).unwrap_or(i64::MAX) < HEAD_PAGE;
+            let mut gaps: Vec<(i64, i64)> = Vec::new();
+            for &h in &heads {
+                if h > cursor {
+                    gaps.push((cursor, h - 1));
+                }
+                cursor = h + 1;
+            }
+            if last_page {
+                if cursor <= end {
+                    gaps.push((cursor, end));
+                }
+                cursor = end + 1;
+            }
+            for (lo, hi) in gaps {
+                for (first, last) in self.compactable_runs(lo, hi)? {
+                    self.compact_range(first, last, now_ms)?;
+                    done.push((first, last));
+                    if done.len() >= MAX_AROUND_HEAD_SPANS_PER_PASS {
+                        return Ok(done);
+                    }
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    /// The runs of rows in a head-free gap that can each be compacted as one
+    /// span: the gap split at every existing citation (a span may not cross
+    /// one — `CitationInRange`), each piece tightened to the rows still
+    /// present (an empty piece is skipped; reusing a cited `lo` would collide
+    /// with that citation's key — the slice-3 bound test hit exactly that).
+    fn compactable_runs(&self, lo: i64, hi: i64) -> Result<Vec<(i64, i64)>, StoreError> {
+        let cited: Vec<(i64, i64)> = if self.has_table("compaction_citations")? {
+            let mut stmt = self.conn.prepare(
+                "SELECT lo_generation, hi_generation FROM compaction_citations
+                 WHERE lo_generation <= ?2 AND hi_generation >= ?1
+                 ORDER BY lo_generation",
+            )?;
+            let rows = stmt.query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
+        };
+        let mut pieces = Vec::new();
+        let mut start = lo;
+        for (c_lo, c_hi) in cited {
+            if c_lo > start {
+                pieces.push((start, c_lo - 1));
+            }
+            start = start.max(c_hi + 1);
+        }
+        if start <= hi {
+            pieces.push((start, hi));
+        }
+        let mut runs = Vec::new();
+        for (a, b) in pieces {
+            let (first, last): (Option<i64>, Option<i64>) = self.conn.query_row(
+                "SELECT MIN(generation), MAX(generation) FROM world_events
+                 WHERE generation BETWEEN ?1 AND ?2",
+                params![a, b],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let (Some(first), Some(last)) = (first, last) {
+                runs.push((first, last));
+            }
+        }
+        Ok(runs)
     }
 }
 
@@ -473,6 +650,163 @@ mod tests {
         assert!(!report.is_pinned());
         assert!(Blocker::ProjectionHead.may_compact_around());
         s.verify_chain().expect("chain intact across the citation");
+    }
+
+    /// §11.3's escalation: a head that will never be superseded (a label
+    /// sighted once) no longer pins everything after it. The raw span between
+    /// heads is compacted; both heads survive, and a rebuild still reproduces
+    /// the fold.
+    #[test]
+    fn a_never_superseded_head_is_compacted_around_not_behind() {
+        let mut s = WorldStore::open(&tmp("around")).unwrap();
+        append(&mut s, "e-1", "ghost", DAY_MS, DAY_MS, "raw");
+        for i in 2..=5 {
+            append(
+                &mut s,
+                &format!("e-{i}"),
+                "cup",
+                i * DAY_MS,
+                i * DAY_MS,
+                "raw",
+            );
+        }
+        s.rebuild_projections().unwrap();
+        let before = s.projection_state_digest().unwrap();
+
+        let report = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass");
+
+        assert_eq!(
+            report.decision,
+            RetentionDecision::FullyBlocked {
+                blocker: Blocker::ProjectionHead,
+                at_generation: 1,
+            },
+            "the oldest-prefix rule alone is stuck at the ghost's head"
+        );
+        assert_eq!(report.compacted, None);
+        assert_eq!(report.around_heads, vec![(2, 4)], "gen 5 is cup's head");
+        assert!(report.made_progress() && !report.is_pinned());
+        assert_eq!(s.count().unwrap(), 2, "exactly the two heads remain");
+
+        s.verify_chain().expect("chain intact across the citation");
+        assert_eq!(s.projection_state_digest().unwrap(), before);
+        s.rebuild_projections().unwrap();
+        assert_eq!(
+            s.projection_state_digest().unwrap(),
+            before,
+            "a rebuild must still reproduce the fold — heads were never removed"
+        );
+    }
+
+    /// Past the first page of old heads, a pass still reaches eligible rows:
+    /// the budget counts compactions, not heads seen. (Review finding on
+    /// #1511: with 65+ old heads the earlier window never moved.)
+    #[test]
+    fn many_old_heads_do_not_stall_the_pass() {
+        let mut s = WorldStore::open(&tmp("many-heads")).unwrap();
+        let heads = i64::try_from(MAX_AROUND_HEAD_SPANS_PER_PASS).unwrap() + 6;
+        for g in 1..=heads {
+            append(
+                &mut s,
+                &format!("h-{g}"),
+                &format!("once-{g}"),
+                g * 1000,
+                g * 1000,
+                "raw",
+            );
+        }
+        for k in 1..=3 {
+            let g = heads + k;
+            append(&mut s, &format!("c-{k}"), "cup", g * 1000, g * 1000, "raw");
+        }
+        s.rebuild_projections().unwrap();
+
+        let report = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass");
+        assert_eq!(report.around_heads, vec![(heads + 1, heads + 2)]);
+        assert!(!report.is_pinned());
+        s.verify_chain().expect("chain intact");
+    }
+
+    /// A gap holding an earlier citation is compacted either side of it,
+    /// never across it. (Review finding on #1511: heads 3 and 5 superseded
+    /// after 2 and 4 were cited made one span 3..5 over the citation at 4.)
+    #[test]
+    fn a_later_pass_compacts_either_side_of_an_earlier_citation() {
+        let mut s = WorldStore::open(&tmp("around-citation")).unwrap();
+        for (g, subject) in [
+            (1, "ghost"),
+            (2, "p"),
+            (3, "a"),
+            (4, "q"),
+            (5, "b"),
+            (6, "p"),
+            (7, "q"),
+        ] {
+            append(
+                &mut s,
+                &format!("e-{g}"),
+                subject,
+                g * DAY_MS,
+                g * DAY_MS,
+                "raw",
+            );
+        }
+        s.rebuild_projections().unwrap();
+        let first = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass 1");
+        assert_eq!(first.around_heads, vec![(2, 2), (4, 4)]);
+
+        append(&mut s, "e-8", "a", 8 * DAY_MS, 8 * DAY_MS, "raw");
+        append(&mut s, "e-9", "b", 9 * DAY_MS, 9 * DAY_MS, "raw");
+        s.rebuild_projections().unwrap();
+        let second = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass 2");
+        assert_eq!(second.around_heads, vec![(3, 3), (5, 5)]);
+        s.verify_chain()
+            .expect("chain intact across four citations");
+        assert!(
+            matches!(
+                s.compact_range(2, 4, 100 * DAY_MS),
+                Err(StoreError::CitationInRange { lo_generation: 2 })
+            ),
+            "the store itself refuses a span over an existing citation"
+        );
+    }
+
+    /// The escalation is gated on `may_compact_around`: it stops before a
+    /// protected-class event and never compacts around one.
+    #[test]
+    fn compacting_around_heads_stops_at_a_protected_class() {
+        let mut s = WorldStore::open(&tmp("around-protected")).unwrap();
+        append(&mut s, "e-1", "ghost", DAY_MS, DAY_MS, "raw");
+        append(&mut s, "e-2", "cup", 2 * DAY_MS, 2 * DAY_MS, "raw");
+        append(&mut s, "e-3", "cup", 3 * DAY_MS, 3 * DAY_MS, "raw");
+        append(&mut s, "e-4", "crash", 4 * DAY_MS, 4 * DAY_MS, "incident");
+        append(&mut s, "e-5", "cup", 5 * DAY_MS, 5 * DAY_MS, "raw");
+        append(&mut s, "e-6", "cup", 6 * DAY_MS, 6 * DAY_MS, "raw");
+        s.rebuild_projections().unwrap();
+
+        let report = s
+            .run_retention_pass(&RetentionPolicy::oq2(), now(100 * DAY_MS))
+            .expect("pass");
+
+        assert_eq!(
+            report.around_heads,
+            vec![(2, 3)],
+            "the window ends before the incident; 5 lies beyond it and stays"
+        );
+        assert_eq!(
+            s.count().unwrap(),
+            4,
+            "ghost, incident, cup 5 and cup's head 6"
+        );
+        s.verify_chain().expect("chain intact");
     }
 
     #[test]

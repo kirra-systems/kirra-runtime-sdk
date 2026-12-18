@@ -76,6 +76,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
+from kirra_safety.place_navigation import place_point
 from kirra_safety.doer_core import (
     yaw_from_quaternion, goal_to_base, goal_reached, decide, extend_corridor_back,
     staleness_budget_valid,
@@ -165,6 +166,27 @@ class OccyDoer(Node):
         # receipt → odom), `hold` clears it. Mick publishes INTENTS, never
         # commands — this bridge is the only consumer.
         self.declare_parameter('mick_url', '')
+        # Opt-in. The localizer must publish robot-base odometry in the exact
+        # registry map. Ordinary wheel odometry cannot establish that transform.
+        self._map_id = self.declare_parameter('destination_map_id', '').value
+        self._base_frame = self.declare_parameter('destination_base_frame', '').value
+        pose_topic = self.declare_parameter('destination_pose_topic', '').value
+        self._pose_age = self.declare_parameter('destination_pose_max_age_s', 0.0).value
+        self._command_age = self.declare_parameter('destination_command_max_age_s', 0.0).value
+        self._place_lookahead = self.declare_parameter('destination_lookahead_m', 0.12).value
+        self._place = None
+        self._localized = None
+        self._last_motion = None
+        self._started_ms = time.time_ns() // 1_000_000
+        if self._map_id:
+            if (not pose_topic or not self._base_frame or self._base_frame == self._map_id
+                    or self._map_id == 'example-uncalibrated'
+                    or not self.get_parameter('mick_url').value
+                    or not staleness_budget_valid(self._place_lookahead)
+                    or not staleness_budget_valid(self._pose_age)
+                    or not staleness_budget_valid(self._command_age)):
+                raise ValueError('named navigation requires Mick, localization frames, topic and freshness budgets')
+            self.create_subscription(Odometry, pose_topic, self._on_localization, SCAN_QOS)
         # #1215 cycle-record emission (OFF by default = byte-identical). This
         # node witnesses the perception and proposal stages; it emits ONLY
         # facts it holds (the Taj/plan responses + its own POST timings). The
@@ -389,7 +411,53 @@ class OccyDoer(Node):
         speed = msg.twist.twist.linear.x
         self._pose = (p.x, p.y, yaw, speed)
 
+    def _on_localization(self, msg: Odometry):
+        # Observe the gap before replacing the previous sample: a recovered
+        # frame may arrive between timer ticks, after the old pose expired.
+        lost_previous = self._place is not None and self._place_pose() is None
+        self._localized = self._localization_sample(msg)
+        if self._place_pose() is None:
+            self._localized = None
+        if self._place is not None and (lost_previous or self._localized is None):
+            self._cancel_unlocalized_place()
+
+    def _cancel_unlocalized_place(self):
+        self._place = None
+        self._invalidate_old_plans()
+        self.get_logger().warn('destination cancelled: lost map localization')
+
+    def _localization_sample(self, msg):
+        if msg.header.frame_id != self._map_id or msg.child_frame_id != self._base_frame:
+            return
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        speed = msg.twist.twist.linear.x
+        if not all(math.isfinite(v) for v in (p.x, p.y, q.x, q.y, q.z, q.w, speed)):
+            return
+        if abs(sum(v*v for v in (q.x, q.y, q.z, q.w)) - 1.0) > 1e-3:
+            return
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        pose = (p.x, p.y, yaw_from_quaternion(q.x, q.y, q.z, q.w), speed)
+        return pose, stamp_ns, time.monotonic()
+
+    def _place_pose(self):
+        if self._localized is None:
+            return None
+        pose, stamp_ns, received = self._localized
+        age_ns = self.get_clock().now().nanoseconds - stamp_ns
+        if (stamp_ns > 0 and 0 <= age_ns <= self._pose_age * 1e9
+                and time.monotonic() - received <= self._pose_age):
+            return pose
+        return None
+
+    def _invalidate_old_plans(self):
+        # Includes a job that has not yet returned. Its eventual result is
+        # behind this scan watermark and cannot move a superseded mission.
+        self._last_used_scan_sequence = max(
+            self._last_used_scan_sequence, self._last_issued_scan_sequence)
+
     def _on_goal(self, msg: PoseStamped):
+        self._place = None
+        self._invalidate_old_plans()
         self._goal = (msg.pose.position.x, msg.pose.position.y)
         self.get_logger().info(f'new goal: ({self._goal[0]:.2f}, {self._goal[1]:.2f})')
 
@@ -428,6 +496,8 @@ class OccyDoer(Node):
         self._camera = frame if isinstance(frame, dict) else None
 
     def _on_object_goal(self, msg: String):
+        self._place = None
+        self._invalidate_old_plans()
         phrase = (msg.data or '').strip()
         self._object_goal = phrase or None
         self._object_refusal = None
@@ -448,7 +518,7 @@ class OccyDoer(Node):
         outcome as no /goal_pose arriving). A rejected intent NEVER becomes a
         default goal or motion.
         """
-        if not self._mick or self._pose is None:
+        if not self._mick or (self._pose is None and not self._map_id):
             return
         self._maybe_issue_mick()
         with self._mick_lock:
@@ -457,14 +527,55 @@ class OccyDoer(Node):
         if wire is None:
             return  # nothing fetched yet, or the fetch faulted
         try:
-            intent = wire.get('intent')
-            seq = int(wire.get('seq', 0))
-            if not isinstance(intent, dict) or seq <= self._mick_seq:
-                return  # nothing new (apply-once by seq)
-            self._mick_seq = seq
+            if self._map_id:
+                # The single service orders BOTH command doors. Stamp + source
+                # + source sequence identifies a new acceptance even after a
+                # sidecar restart (its per-door sequence restarts at one).
+                source = 'destination' if 'destination' in wire else 'intent'
+                seq, stamp = wire.get('seq'), wire.get('at_ms')
+                if type(seq) is not int or seq <= 0 or type(stamp) is not int:
+                    return
+                identity = (stamp, source, seq)
+                if identity == self._last_motion:
+                    return
+                if self._last_motion and stamp < self._last_motion[0]:
+                    # A backwards wall clock cannot authorize a new goal.
+                    # Stop any earlier motion, including if the new latch is a hold.
+                    self._place = self._goal = self._object_goal = None
+                    self._invalidate_old_plans()
+                    return
+                if source == 'destination':
+                    self._last_motion = identity
+                    self._apply_place(wire)
+                    return
+                # A hold is always permitted to cancel a mission. Never
+                # restart a positional command latched before the node booted.
+                self._place = None
+                self._invalidate_old_plans()
+                intent = wire.get('intent')
+                tag = intent.get('intent') if isinstance(intent, dict) else None
+                positional = tag in MICK_POSITIONAL_INTENTS
+                if positional:
+                    self._goal = self._object_goal = None
+                fresh = (self._started_ms < stamp <= time.time_ns() // 1_000_000
+                         <= stamp + self._command_age * 1000)
+                if positional and fresh and self._pose is None:
+                    # Defer only while fresh. Re-fetch the shared latch so a
+                    # newer hold or destination always wins while waiting.
+                    return
+                self._last_motion = identity
+                if not isinstance(intent, dict) or (tag != 'hold' and not fresh):
+                    return
+            else:
+                intent = wire.get('intent')
+                seq = int(wire.get('seq', 0))
+                if not isinstance(intent, dict) or seq <= self._mick_seq:
+                    return
+                self._mick_seq = seq
             tag = intent.get('intent')
             if tag == 'hold':
-                self._goal = None
+                self._goal = self._place = self._object_goal = None
+                self._invalidate_old_plans()
                 self.get_logger().info(f'mick intent #{seq}: hold — goal cleared')
             elif tag in MICK_POSITIONAL_INTENTS:
                 x, y = float(intent['x_m']), float(intent['y_m'])
@@ -474,6 +585,8 @@ class OccyDoer(Node):
                 rx, ry, ryaw, _ = self._pose
                 gx = rx + x * math.cos(ryaw) - y * math.sin(ryaw)
                 gy = ry + x * math.sin(ryaw) + y * math.cos(ryaw)
+                self._place = None
+                self._invalidate_old_plans()
                 self._goal = (gx, gy)
                 self.get_logger().info(
                     f'mick intent #{seq}: {tag} ego({x:.1f},{y:.1f}) -> goal ({gx:.2f},{gy:.2f})')
@@ -483,6 +596,20 @@ class OccyDoer(Node):
                     f'mick intent #{seq}: `{tag}` carries no goal for this bridge — ignored')
         except Exception as e:  # noqa: BLE001 — any fault keeps the current goal (fail-soft)
             self.get_logger().debug(f'mick poll: {e}')
+
+    def _apply_place(self, wire):
+        self._place = self._goal = self._object_goal = None
+        self._invalidate_old_plans()
+        try:
+            goal = place_point(wire, self._map_id, self._started_ms,
+                               time.time_ns() // 1_000_000, self._command_age)
+            if self._place_pose() is None:
+                raise ValueError('missing fresh map-to-base localization')
+        except (ValueError, OverflowError) as exc:
+            self.get_logger().warn(f'destination #{wire["seq"]} refused: {exc}')
+            return
+        self._place = goal
+        self.get_logger().info(f'destination #{wire["seq"]} accepted in {self._map_id}')
 
     def _maybe_issue_mick(self):
         """Start one background Mick fetch if none is running. Never publishes,
@@ -496,11 +623,12 @@ class OccyDoer(Node):
         ).start()
 
     def _run_mick_fetch(self):
-        """WORKER THREAD. One bounded GET; the wire dict or nothing."""
+        """WORKER THREAD. One bounded GET of the latest acceptance; the wire dict or nothing."""
         wire = None
         try:
+            path = 'motion/last' if self._map_id else 'intent/last'
             payload = requests.get(
-                f'{self._mick}/intent/last', timeout=self._timeout_s).json()
+                f'{self._mick}/{path}', timeout=self._timeout_s).json()
             if isinstance(payload, dict):
                 wire = payload
         except Exception:  # noqa: BLE001 — a fault is simply "no new intent"
@@ -552,9 +680,17 @@ class OccyDoer(Node):
         # sidecar are two faults, and the operator needs to hear about both).
         self._check_overdue_job()
         self._poll_mick()
-        if self._pose is None:
+        pose = self._pose
+        goal = self._goal
+        if self._place is not None:
+            pose = self._place_pose()
+            if pose is None:
+                self._cancel_unlocalized_place()
+                return self._note_hold(AWAITING_POSE, 'lost map localization')
+            goal = self._place
+        if pose is None:
             return self._note_hold(AWAITING_POSE, 'awaiting pose')
-        if self._goal is None and self._object_goal is None:
+        if goal is None and self._object_goal is None:
             return self._note_hold(AWAITING_GOAL, 'awaiting goal')
         if self._scan is None or (time.monotonic() - self._scan[1]) > self._scan_stale_s:
             # fail-soft: no fresh perception → hold
@@ -567,13 +703,17 @@ class OccyDoer(Node):
             return self._hold_frame_health(health)
         self._clear_frame_health()
 
-        rx, ry, ryaw, speed = self._pose
+        rx, ry, ryaw, speed = pose
         # The positional goal (if any). With an object goal set, the planner ignores
         # this in favour of the camera-grounded one — but every numeric field must
         # still be finite, so the ego is the neutral placeholder.
-        if self._goal is not None:
-            gx, gy = goal_to_base(rx, ry, ryaw, self._goal[0], self._goal[1])
+        if goal is not None:
+            gx, gy = goal_to_base(rx, ry, ryaw, *goal)
             if self._object_goal is None and goal_reached(gx, gy, self._goal_tol):
+                if self._place is not None:
+                    self._place = None
+                    self._invalidate_old_plans()
+                    self.get_logger().info('named destination reached within position tolerance')
                 return self._note_hold(GOAL_REACHED, 'goal-reached')
         else:
             gx, gy = 0.0, 0.0
@@ -599,6 +739,8 @@ class OccyDoer(Node):
             return self._note_hold(
                 OBJECT_GOAL_REFUSED, f'object-goal-refused:{refusal}')
         self._object_refusal = None
+        if self._place is not None:
+            goal_fields = {'approach_place': True}
 
         # Snapshot every input the job needs, as PLAIN PYTHON VALUES. The scan's
         # ranges are copied here, on the executor thread, so the worker can
@@ -675,7 +817,8 @@ class OccyDoer(Node):
                         '(no usable frame: detector down, stale, or blind)')
 
         plan = result.plan
-        v, w, reason = decide(plan, self._lookahead, self._max_v, self._max_w)
+        lookahead = self._place_lookahead if self._place is not None else self._lookahead
+        v, w, reason = decide(plan, lookahead, self._max_v, self._max_w)
 
         # Bind the velocities to the evidence they were authored against. Both
         # halves come from the SAME plan response: `perception_frame_id` is the

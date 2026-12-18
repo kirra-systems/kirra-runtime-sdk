@@ -186,6 +186,11 @@ Justification vs a durable watermark:
 - The SHM path made the same shape of choice: refusals never poison the watermark;
   liveness and validity are separate concerns.
 
+> **Revised by Addendum B (#1230 Part A).** The freshness window alone left a
+> post-restart replay window as wide as the configured token lifetime. The
+> consumer now binds a per-boot epoch into every signed release (wire V3); see
+> Addendum B below. Resync-from-zero and "no durable watermark" are unchanged.
+
 ## Safe state on the motor side
 
 **No valid token within the deadline window (≈ 3 missed control periods) → active
@@ -302,3 +307,39 @@ here.
 rejected for the same reasons decision 3 rejected the durable consumer
 watermark: a write on the actuation response path and a corruptible file, in
 exchange for closing a window that fail-closed refusal already bounds.
+
+## Addendum B (2026-12-16) — consumer boot epoch in the signed release (wire V3, #1230 Part A)
+
+**Problem.** Settled decision 3 relied on the freshness window to fence
+pre-restart tokens. That made the post-restart replay window exactly
+`maximum_lifetime_ms` wide — a function of the configurable
+`KIRRA_FRESHNESS_WINDOW_MS`, not of restart. The interim boot fence (#1230
+Part B, `TokenPredatesBoot`) compares mint time against the consumer's boot
+instant, which a backward wall step during the restart defeats.
+
+**Decision.** Restart is a new trust epoch, enforced structurally:
+
+- The consumer's Rust core draws a random nonzero `u64` per boot from the OS
+  CSPRNG and publishes it (`/kirra/consumer_epoch`, `std_msgs/UInt64`,
+  volatile). Never persisted — consistent with decision 3's "no durable
+  watermark".
+- The interceptor relays it as `consumer_epoch` on the actuator request; the
+  verifier mints **V3** = the 176-byte V2 payload + the 8-byte epoch (184
+  bytes) under new `…-V3` digest/signature domains (the domain-separation rule
+  of settled decision 2 applies unchanged).
+- The epoch-armed gate refuses any other epoch (`TokenEpochMismatch`, FFI 112)
+  before profile/timing/watermark checks, and refuses V2 outright
+  (`EpochBindingRequired`, FFI 113) so the binding cannot be bypassed by
+  downgrade. The Part B boot fence remains as defence in depth.
+
+**Rejected alternatives** (from the issue): persisting the full replay state
+(a durable write on the actuation hot path — rejected for the same reasons as
+decision 3), and a per-boot signing identity (moves the problem into key
+distribution and couples consumer restart to signer restart).
+
+**Rollout.** V3-only on the consumer means the verifier, interceptor and
+consumer upgrade together. The verifier still mints V2 for requests that carry
+no epoch, so non-consumer deployments are unaffected; on the live R2 path an
+un-upgraded piece fails closed (no request, or a refused frame → SS-002 stop).
+Evidence: `crates/kirra-release-token/tests/restart_trust_epoch.rs`,
+`docs/safety/EVIDENCE_BINDING.md` §4.7.

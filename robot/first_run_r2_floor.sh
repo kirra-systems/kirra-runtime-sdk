@@ -120,7 +120,7 @@ echo "── A2: UNSIGNED command (expect ZERO motion + REFUSED in the consumer 
 echo "Publishing UNSIGNED frames for 5 s... watch the consumer terminal for 'REFUSED'."
 timeout 5s ${PUB} --unsigned || true
 confirm "Did the wheels stay COMPLETELY STILL (no drive, no steer)?"
-confirm "Did the consumer log 'REFUSED' (MALFORMED_FRAME_176B — no motor write)?"
+confirm "Did the consumer log 'REFUSED' (MALFORMED_FRAME_184B — no motor write)?"
 
 # ── A2b: corrupt signature → the crypto gate itself ──────────────────────────
 echo

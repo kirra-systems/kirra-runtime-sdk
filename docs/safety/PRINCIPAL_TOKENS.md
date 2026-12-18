@@ -80,7 +80,7 @@ group by **scope**, satisfied by EITHER the break-glass root `KIRRA_ADMIN_TOKEN`
 
 ## 4. Route authorization matrix
 
-See `CLAUDE.md` → "Route Authorization Matrix" (updated for scopes) — the
+See `docs/KIRRA_REFERENCE.md` → "Route Authorization Matrix" (updated for scopes) — the
 matrix there is the maintained copy.
 
 ## 5. Tracked remainders (rest of G7 / WS-1)

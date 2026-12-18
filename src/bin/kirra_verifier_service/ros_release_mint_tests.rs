@@ -21,7 +21,10 @@ use tower::ServiceExt; // oneshot
 
 use ed25519_dalek::SigningKey;
 use kirra_persistence::VerifierStore;
-use kirra_release_token::ros_bound_command::{RosBoundCommandGate, ROS_BOUND_COMMAND_PAYLOAD_LEN};
+use kirra_release_token::ros_bound_command::{
+    RosBoundCommandGate, RosBoundCommandRefusal, ROS_BOUND_COMMAND_PAYLOAD_LEN,
+    ROS_BOUND_COMMAND_V3_PAYLOAD_LEN,
+};
 use kirra_verifier::gateway::policy_layer::enforce_actuator_safety_envelope;
 use kirra_verifier::governor_release::RosReleaseSigner;
 use kirra_verifier::posture_cache::{now_ms, CachedFleetPosture, ServiceState, SharedPostureCache};
@@ -30,13 +33,13 @@ use kirra_verifier::verifier::{AppState, FleetPosture, VerifierOperationMode};
 fn nominal_state() -> Arc<ServiceState> {
     let store = VerifierStore::new(":memory:").expect("in-memory store");
     let app = Arc::new(AppState::new(store, VerifierOperationMode::Active));
-    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(Some(
-        CachedFleetPosture::new(FleetPosture::Nominal),
-    )));
+    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
+        crate::test_posture::with_test_ttl(Some(CachedFleetPosture::new(FleetPosture::Nominal))),
+    ));
     Arc::new(ServiceState {
         app,
         posture_cache,
-        posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+        posture_cache_ttl_ms: crate::test_posture::TEST_POSTURE_TTL_MS,
         started_at_ms: now_ms(),
         audit_verifying_key: None,
         fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),
@@ -195,6 +198,114 @@ async fn enforced_200_mints_a_token_that_verifies_over_exactly_the_enforced_byte
         reported_wheelbase, contract_wheelbase,
         "the reported wheelbase must be the active class contract's wheelbase"
     );
+}
+
+fn command_json_with_epoch(linear: f64, epoch: serde_json::Value) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(&command_json(linear)).unwrap();
+    v["consumer_epoch"] = epoch;
+    v.to_string()
+}
+
+/// #1230 Part A — a request that relays the consumer's boot epoch is minted as
+/// V3 with that epoch signed in: it releases through an epoch-armed gate for
+/// THAT epoch and is refused structurally by a gate for any other epoch (a
+/// restarted consumer).
+#[tokio::test]
+async fn a_relayed_consumer_epoch_mints_v3_bound_to_that_epoch() {
+    const EPOCH: u64 = 0xDEAD_BEEF_0000_0001;
+    let svc = nominal_state();
+    claim_epoch(&svc).await;
+    let s = signer();
+    let vk = s.verifying_key();
+
+    let (status, body) = post_command(
+        mint_router(svc, Some(s)),
+        command_json_with_epoch(1.0, serde_json::json!(EPOCH)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let release = &body["release"];
+    assert_eq!(release["version"], 3);
+    assert_eq!(release["consumer_epoch"], EPOCH.to_string());
+
+    let payload_bytes: [u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN] =
+        hex::decode(release["payload_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .expect("184-byte V3 payload image");
+    let token_bytes: [u8; 96] = hex::decode(release["token_hex"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let token = kirra_verifier::governor_release::ReleaseToken::from_bytes(&token_bytes);
+    let now = release["issued_at_ms"].as_u64().unwrap();
+
+    let gate_for = |epoch: u64| {
+        RosBoundCommandGate::new_epoch_bound(
+            vk,
+            [0x11; 32],
+            200,
+            0,
+            std::num::NonZeroU64::new(epoch).unwrap(),
+        )
+    };
+
+    let released = gate_for(EPOCH)
+        .release_v3(&payload_bytes, Some(&token), now)
+        .expect("the V3 token releases through the gate of the epoch it names");
+    assert_eq!(released.consumer_epoch, EPOCH);
+    assert_eq!(
+        released.bound.linear_mps,
+        body["enforced_linear_velocity_mps"].as_f64().unwrap()
+    );
+
+    assert!(matches!(
+        gate_for(EPOCH + 1).release_v3(&payload_bytes, Some(&token), now),
+        Err(RosBoundCommandRefusal::TokenEpochMismatch { .. })
+    ));
+}
+
+/// #1230 Part A — an epoch with no release_binding has nothing to bind to:
+/// refused at the perimeter, never silently ignored.
+#[tokio::test]
+async fn a_consumer_epoch_without_a_release_binding_is_refused() {
+    let svc = nominal_state();
+    claim_epoch(&svc).await;
+    let mut v: serde_json::Value = serde_json::from_str(&command_json(1.0)).unwrap();
+    v.as_object_mut().unwrap().remove("release_binding");
+    v["consumer_epoch"] = serde_json::json!(7);
+    let (status, body) = post_command(mint_router(svc, Some(signer())), v.to_string()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!body.to_string().contains("token_hex"));
+}
+
+/// #1230 Part A — `consumer_epoch: 0` is reserved ("no epoch") and refused at
+/// the perimeter: 400, no token. A malformed epoch never silently degrades to
+/// an epoch-less V2 mint.
+#[tokio::test]
+async fn a_zero_or_malformed_consumer_epoch_is_refused_and_mints_nothing() {
+    for bad in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!("not-a-number"),
+        serde_json::json!(1.5),
+    ] {
+        let svc = nominal_state();
+        claim_epoch(&svc).await;
+        let (status, body) = post_command(
+            mint_router(svc, Some(signer())),
+            command_json_with_epoch(1.0, bad.clone()),
+        )
+        .await;
+        assert!(
+            status.is_client_error(),
+            "epoch {bad} must be refused, got {status}"
+        );
+        assert!(
+            !body.to_string().contains("token_hex"),
+            "refused epoch {bad} must mint nothing: {body}"
+        );
+    }
 }
 
 #[tokio::test]

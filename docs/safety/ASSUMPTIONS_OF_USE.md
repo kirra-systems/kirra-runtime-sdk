@@ -1164,7 +1164,7 @@ control plane, not a single route.
   (fail-closed guard), `helm/kirra/values.yaml` (`ingress`,
   `kirra.allowInsecureTransport`).
 - `docs/ros2_interlock.md` (interceptor token-over-TLS note).
-- Route auth matrix: `CLAUDE.md` / `docs/v1_route_authorization_matrix.md`
+- Route auth matrix: `docs/KIRRA_REFERENCE.md` / `docs/v1_route_authorization_matrix.md`
   (Tier-1 / Tier-2 routes that carry the token).
 
 ---
@@ -1219,7 +1219,7 @@ a confidentiality break of fleet-operational state.
 - `src/bin/kirra_verifier_service/fleet.rs` (`metrics_endpoint`, posture-exempt),
   `src/gateway/policy_layer.rs` (`is_posture_exempt`), `src/metrics.rs`
   (exposition; #793 F6/F7/F8).
-- Route auth matrix: `CLAUDE.md` (Public read-only / posture-exempt GETs).
+- Route auth matrix: `docs/KIRRA_REFERENCE.md` (Public read-only / posture-exempt GETs).
 
 ---
 

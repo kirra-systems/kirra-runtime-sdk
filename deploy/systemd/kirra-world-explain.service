@@ -1,0 +1,54 @@
+# deploy/systemd/kirra-world-explain.service
+#
+# systemd unit for the Kirra World EXPLANATION PRODUCER (the
+# kirra-world-explain-service `world_explain_service` binary): read-only
+# answers about what the robot remembers — "where is X?" (POST
+# /where-is/current) and "why do you believe that?" — for Mick to put into
+# words. It never writes evidence and holds NO motion authority.
+#
+# The separation (ADR-0039, ci/check_kirra_world_bidirectional_fence.py):
+#   * Fence A — no Kirra World unit starts, requires or execs actuation.
+#   * Fence B — no safety unit (verifier, consumer, ROS stack) is given the
+#     world store, its path or these units. Only the product side (Mick) is
+#     pointed here, by the drop-in install_world.sh adds to kirra-mick and
+#     kirra-mick-chat.
+#
+# Deliberately NOT reading /etc/kirra/kirra.env: that file holds the admin
+# token and the reset key, and nothing here needs either. Everything this
+# unit needs is set below.
+#
+# Opt-in; install/enable via deploy/systemd/install_world.sh.
+
+[Unit]
+Description=Kirra World explanation producer (read-only memory answers, no motion authority)
+Documentation=https://github.com/kirra-systems/kirra-runtime-sdk/blob/main/docs/design/WM_SCOPE.md
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/opt/kirra/world_explain_service
+# The store, shared with the sighting writer and the retention service. A
+# reader still needs write access to the directory: SQLite in WAL mode keeps
+# its shared-memory index (-shm) beside the database.
+Environment=KIRRA_WORLD_DB=/var/lib/kirra/world/world.sqlite
+# Loopback only. The binary refuses a routable bind unless
+# KIRRA_WORLD_EXPLAIN_ALLOW_NONLOCAL=1, and that is not set here; widening it
+# takes a deliberate drop-in.
+Environment=KIRRA_WORLD_EXPLAIN_ADDR=127.0.0.1:8120
+Restart=always
+RestartSec=3
+User=kirra
+Group=kirra
+StateDirectory=kirra/world
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,7 @@
 //!                            | {"destination":null}. FRAME-EXPLICIT and its own
 //!                            channel: a map-frame registry pose published on
 //!                            /intent/last would be misread as ego-relative.
+//!   GET  /motion/last     → latest acceptance across the intent and destination doors
 //!   GET  /narration/last  → relay of the verifier's #893 GET /system/verdicts/last
 //!                           (AUDITOR tier — never the admin token); 503 if unconfigured
 //!   GET  /health          → {"status":"ok"}
@@ -53,6 +54,7 @@ use kirra_mick::OllamaClient;
 use kirra_planner::LlmBrain;
 use kirra_sidecars::destination::resolver_from_env;
 use kirra_sidecars::destination_service::{DestinationRequest, DestinationService};
+use kirra_sidecars::explainer::{explain_reply, not_configured_reply, ExplainRequest};
 use kirra_sidecars::http::{read_request, respond, respond_error};
 use kirra_sidecars::mick::{IntentOutcome, IntentRequest, IntentService};
 use kirra_sidecars::narrator::{fetch_last_verdict, NarratorConfig};
@@ -62,7 +64,9 @@ fn serve(
     mut stream: TcpStream,
     svc: &mut IntentService<OllamaClient>,
     dest: &mut DestinationService,
+    latest_motion: &mut Option<String>,
     narrator: Option<&NarratorConfig>,
+    explainer: Option<&kirra_mick::explain_client::ExplainClient>,
 ) {
     let req = match read_request(&mut stream) {
         Ok(r) => r,
@@ -71,11 +75,12 @@ fn serve(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => respond(&mut stream, "200 OK", "{\"status\":\"ok\"}"),
         ("POST", "/intent") => match serde_json::from_slice::<IntentRequest>(&req.body) {
-            Ok(r) => match svc.handle_text(&r, now_ms()) {
+            Ok(r) => match svc.handle_text_with_clock(&r, now_ms) {
                 // The accepted slice embeds verbatim — validated as a
                 // standalone JSON object at acceptance, so there is no
                 // re-parse and no silent-null fallback here.
                 Ok(IntentOutcome::Accepted(_, accepted)) => {
+                    *latest_motion = Some(accepted.to_wire());
                     respond(&mut stream, "200 OK", &accepted.to_post_wire())
                 }
                 // Deterministic non-motion: a SUCCESS that carries no intent.
@@ -109,9 +114,12 @@ fn serve(
         // stable DEST_* code, with the latch and seq UNCHANGED: no grounded
         // destination, no goal, no plan.
         ("POST", "/destination") => match serde_json::from_slice::<DestinationRequest>(&req.body) {
-            Ok(r) => match dest.handle(&r, now_ms()) {
+            Ok(r) => match dest.handle_with_clock(&r, now_ms) {
                 // Admission only — the success body carries NO pose.
-                Ok(accepted) => respond(&mut stream, "200 OK", &accepted.to_post_wire()),
+                Ok(accepted) => {
+                    *latest_motion = Some(accepted.to_wire());
+                    respond(&mut stream, "200 OK", &accepted.to_post_wire())
+                }
                 Err(refusal) if refusal.code == "DEST_RATE_LIMITED" => {
                     respond(&mut stream, "429 Too Many Requests", &refusal.to_json())
                 }
@@ -128,6 +136,13 @@ fn serve(
         // The doer-facing grounded destination, FRAME-EXPLICIT. Deliberately
         // its own channel: `/intent/last` is consumed as ego-frame, and a
         // map-frame registry pose published there would be silently misread.
+        // Both doors are served on this one thread. Keep acceptance order even
+        // when a destination and a subsequent hold have the same millisecond.
+        ("GET", "/motion/last") => respond(
+            &mut stream,
+            "200 OK",
+            latest_motion.as_deref().unwrap_or("{}"),
+        ),
         ("GET", "/destination/last") => match dest.last() {
             Some(d) => respond(&mut stream, "200 OK", &d.to_wire()),
             None => respond(&mut stream, "200 OK", "{\"destination\":null}"),
@@ -149,6 +164,28 @@ fn serve(
                 &mut stream,
                 "503 Service Unavailable",
                 "{\"error\":\"NARRATOR_NOT_CONFIGURED\"}",
+            ),
+        },
+        // Tier 4 box 3b — the spoken end of the Kirra World explanation seam.
+        // Mick names a SUBJECT and nothing else: the pin, the freshness policy,
+        // the lineage depth and the graph bounds are all chosen by the producer,
+        // which is what keeps this a capability rather than a query surface.
+        ("POST", "/explain") => match explainer {
+            Some(client) => match serde_json::from_slice::<ExplainRequest>(&req.body) {
+                Ok(r) => respond(&mut stream, "200 OK", &explain_reply(client, &r.subject_id)),
+                Err(e) => respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({"error": format!("{e}")}).to_string(),
+                ),
+            },
+            // Unconfigured is NOT "there is nothing to explain": that would be
+            // a claim about Kirra World's contents from a process that never
+            // asked it anything.
+            None => respond(
+                &mut stream,
+                "503 Service Unavailable",
+                &not_configured_reply(),
             ),
         },
         _ => respond(
@@ -188,6 +225,9 @@ fn main() {
         "courier" => LlmBrain::courier(client),
         _ => LlmBrain::new(client),
     });
+    if std::env::var("KIRRA_SIM_LITERAL_STOP").as_deref() == Ok("1") {
+        svc.enable_simulator_stop();
+    }
     // Narrator: both vars, neither, or ABORT (half-configured must not run
     // with a silently dead narration surface).
     let narrator = match NarratorConfig::from_env() {
@@ -198,6 +238,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Explainer: a base URL or nothing. No half-configured case to abort on —
+    // unlike the narrator, the producer serves presentation-only text and
+    // carries no credential to pair with the URL.
+    let explainer = kirra_sidecars::explainer::explainer_from_env();
     // The trusted destination resolver, from the SAME env config
     // planner_service uses — one config path, so two processes can never
     // disagree about what "the kitchen" means. Malformed → startup abort.
@@ -210,12 +254,21 @@ fn main() {
         std::process::exit(1);
     });
     println!(
-        "Mick intent service on http://{addr}  (POST /intent, GET /intent/last, POST /destination, GET /destination/last, GET /narration/last, GET /health) — persona {persona_label}, narrator {}",
-        if narrator.is_some() { "on" } else { "off" }
+        "Mick intent service on http://{addr}  (POST /intent, GET /intent/last, POST /destination, GET /destination/last, GET /motion/last, GET /narration/last, POST /explain, GET /health) — persona {persona_label}, narrator {}, explainer {}",
+        if narrator.is_some() { "on" } else { "off" },
+        if explainer.is_some() { "on" } else { "off" }
     );
+    let mut latest_motion = None;
     for stream in listener.incoming() {
         match stream {
-            Ok(s) => serve(s, &mut svc, &mut dest, narrator.as_ref()),
+            Ok(s) => serve(
+                s,
+                &mut svc,
+                &mut dest,
+                &mut latest_motion,
+                narrator.as_ref(),
+                explainer.as_ref(),
+            ),
             Err(e) => eprintln!("mick_service: accept error: {e}"),
         }
     }

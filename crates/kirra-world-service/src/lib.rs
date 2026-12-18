@@ -30,7 +30,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod answer_ref;
+pub mod command;
+pub mod cursor;
+pub mod explain;
+pub mod explain_labels;
+pub mod explain_subject;
+pub mod freshness;
+pub mod lineage;
+pub mod query;
 pub mod read_view;
+pub mod relations;
+pub mod resolve;
+pub mod semantics;
+pub mod where_is;
 
 // Both edges exercised, so the proposed three-node graph is genuinely built and
 // not merely described in a manifest. The edge is no longer only exercised --

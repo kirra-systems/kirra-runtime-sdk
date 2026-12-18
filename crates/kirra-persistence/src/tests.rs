@@ -3513,3 +3513,176 @@ mod durable_busy_retry_tests {
         drop(blocker);
     }
 }
+
+/// #1030 — group commit of chained posture events. The batch must be a pure
+/// commit-count optimisation: byte-identical chain + rows to N one-row writes,
+/// and all-or-nothing on a mid-batch fault.
+#[cfg(test)]
+mod posture_batch_group_commit_tests {
+    use crate::*;
+
+    fn keyed_store() -> VerifierStore {
+        let mut s = VerifierStore::new(":memory:").unwrap();
+        s.set_signing_key(ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]));
+        s
+    }
+
+    fn sample_events() -> Vec<(String, String, String, Option<String>, u64)> {
+        (0..5u64)
+            .map(|i| {
+                (
+                    format!("node-{}", i % 2),
+                    "KINEMATIC_ENVELOPE_VIOLATION".to_string(),
+                    format!(r#"{{"i":{i}}}"#),
+                    if i % 2 == 0 {
+                        Some("deny".to_string())
+                    } else {
+                        None
+                    },
+                    1_000 + i,
+                )
+            })
+            .collect()
+    }
+
+    fn borrow(
+        evs: &[(String, String, String, Option<String>, u64)],
+    ) -> Vec<ChainedPostureEvent<'_>> {
+        evs.iter()
+            .map(|(n, t, p, r, at)| ChainedPostureEvent {
+                node_id: n,
+                event_type: t,
+                posture_json: p,
+                reason: r.as_deref(),
+                created_at_ms: *at,
+            })
+            .collect()
+    }
+
+    type ChainView = Vec<(String, String, u64, String, String, Option<String>)>;
+
+    fn chain_view(s: &VerifierStore) -> ChainView {
+        s.load_audit_chain_page(1_000, 0, s.audit_verifying_key().as_ref())
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| {
+                (
+                    e.event_type,
+                    e.payload,
+                    e.timestamp_ms,
+                    e.prev_hash,
+                    e.entry_hash,
+                    e.signature_b64,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn batch_is_byte_identical_to_sequential_one_row_writes() {
+        let evs = sample_events();
+
+        let mut seq = keyed_store();
+        // A pre-existing tail, so the batch must chain onto it (not genesis).
+        seq.save_posture_event_chained("pre", "PRE", "{}", None, 500)
+            .unwrap();
+        for (n, t, p, r, at) in &evs {
+            seq.save_posture_event_chained(n, t, p, r.as_deref(), *at)
+                .unwrap();
+        }
+
+        let mut bat = keyed_store();
+        bat.save_posture_event_chained("pre", "PRE", "{}", None, 500)
+            .unwrap();
+        bat.save_posture_events_chained_batch(&borrow(&evs))
+            .unwrap();
+
+        let (a, b) = (chain_view(&seq), chain_view(&bat));
+        assert_eq!(a.len(), 6);
+        assert_eq!(
+            a, b,
+            "batched chain must be byte-identical to one-row writes"
+        );
+        assert_eq!(
+            seq.load_all_posture_events().unwrap(),
+            bat.load_all_posture_events().unwrap()
+        );
+        assert!(bat.verify_audit_chain_integrity().unwrap());
+        let full = bat
+            .verify_audit_chain_full(bat.audit_verifying_key().as_ref())
+            .unwrap();
+        assert!(full.verified(), "batched rows must verify incl. signatures");
+        assert_eq!(full.signed_entries, 6);
+    }
+
+    #[test]
+    fn empty_batch_is_a_noop() {
+        let mut s = keyed_store();
+        let before = s.audit_chain_len().unwrap();
+        s.save_posture_events_chained_batch(&[]).unwrap();
+        assert_eq!(s.audit_chain_len().unwrap(), before);
+        assert!(s.load_all_posture_events().unwrap().is_empty());
+    }
+
+    /// Delegates to the real chained appender but faults on the `fail_at`-th
+    /// append (0-based), after earlier rows were already staged in the tx.
+    struct FaultOnNth<'k> {
+        inner: ChainedAuditAppender<'k>,
+        calls: std::cell::Cell<usize>,
+        fail_at: usize,
+    }
+
+    impl AuditAppender for FaultOnNth<'_> {
+        fn append_within(
+            &self,
+            tx: &rusqlite::Transaction<'_>,
+            event_type: &str,
+            payload: &str,
+            created_at_ms: i64,
+        ) -> rusqlite::Result<()> {
+            let n = self.calls.get();
+            self.calls.set(n + 1);
+            if n == self.fail_at {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            self.inner
+                .append_within(tx, event_type, payload, created_at_ms)
+        }
+    }
+
+    #[test]
+    fn mid_batch_fault_rolls_back_the_whole_batch() {
+        let mut s = keyed_store();
+        s.save_posture_event_chained("pre", "PRE", "{}", None, 500)
+            .unwrap();
+        let chain_before = chain_view(&s);
+        let rows_before = s.load_all_posture_events().unwrap();
+
+        let evs = sample_events();
+        let key = s.signing_key.clone();
+        let appender = FaultOnNth {
+            inner: ChainedAuditAppender {
+                signing_key: key.as_ref(),
+            },
+            calls: std::cell::Cell::new(0),
+            fail_at: 3,
+        };
+        let r = VerifierStore::write_posture_events_batch_tx(&mut s.conn, &appender, &borrow(&evs));
+        assert!(r.is_err(), "the injected fault must surface");
+        assert_eq!(
+            appender.calls.get(),
+            4,
+            "rows 0..=2 were staged before the fault"
+        );
+
+        // Nothing from the batch landed — no partial chain, no orphan rows.
+        assert_eq!(chain_view(&s), chain_before);
+        assert_eq!(s.load_all_posture_events().unwrap(), rows_before);
+        assert!(s.verify_audit_chain_integrity().unwrap());
+
+        // The store is still writable afterwards (the tx was released).
+        s.save_posture_events_chained_batch(&borrow(&evs)).unwrap();
+        assert_eq!(chain_view(&s).len(), chain_before.len() + evs.len());
+    }
+}
