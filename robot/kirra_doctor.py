@@ -27,7 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
+import stat
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor import core  # noqa: E402
@@ -52,6 +55,32 @@ def collect(module_names=None, include_all=False, parallel=True):
     return the schema-v1 report dict."""
     mods = select_modules(core.discover_modules(), module_names, include_all)
     return core.run_all(mods, parallel=parallel)
+
+
+def save_report(path, report):
+    """Publish a complete JSON report on the same filesystem as its destination."""
+    destination = Path(os.path.realpath(path))
+    try:
+        mode = destination.stat().st_mode
+    except FileNotFoundError:
+        mode = None
+    if mode is not None:
+        if not stat.S_ISREG(mode):
+            raise OSError(f"not a regular report file: {destination}")
+        if not os.access(destination, os.W_OK):
+            raise PermissionError(f"report is not writable: {destination}")
+
+    # A private staging directory keeps partial data hidden and gives each run
+    # its own file. New reports inherit the usual process umask.
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".kirra-doctor-") as tmp:
+        staged = Path(tmp) / "report.json"
+        with staged.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2, sort_keys=True)
+            stream.flush()
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode & 0o777)
+            os.fsync(stream.fileno())
+        os.replace(staged, destination)
 
 
 def main(argv=None):
@@ -85,12 +114,13 @@ def main(argv=None):
         print(f"kirra_doctor: internal error: {e}", file=sys.stderr)
         return core.EXIT_INTERNAL
 
-    if args.output:
+    exit_code = core.EXIT_FOR[report["status"]]
+    if args.output is not None:
         try:
-            with open(args.output, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2, sort_keys=True)
-        except OSError as e:
+            save_report(args.output, report)
+        except (OSError, TypeError, ValueError) as e:
             print(f"kirra_doctor: could not write {args.output}: {e}", file=sys.stderr)
+            exit_code = core.EXIT_INTERNAL
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -98,7 +128,7 @@ def main(argv=None):
         print(core.speech_summary(report))
     else:
         print(core.human_report(report, verbose=args.verbose, timings=args.timings))
-    return core.EXIT_FOR[report["status"]]
+    return exit_code
 
 
 if __name__ == "__main__":
