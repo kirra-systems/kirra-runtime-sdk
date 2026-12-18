@@ -1,0 +1,23 @@
+# deploy/systemd/kirra-world-sighting-writer.path
+#
+# Starts kirra-world-sighting-writer.service whenever a completed sighting
+# file (*.jsonl) is in the inbox. The drain moves every file out (done/ or
+# failed/), so the glob stops matching and the trigger settles.
+#
+# Not started until the writer's config exists: with no place set there is
+# nothing a sighting could be snapped to, and a drain would only fail every
+# file. After placing /etc/kirra/world/sighting_config.json:
+#   sudo systemctl start kirra-world-sighting-writer.path
+#
+# Opt-in; install/enable via deploy/systemd/install_world.sh.
+
+[Unit]
+Description=Kirra World sighting inbox watch
+ConditionPathExists=/etc/kirra/world/sighting_config.json
+
+[Path]
+PathExistsGlob=/var/lib/kirra/world/inbox/*.jsonl
+Unit=kirra-world-sighting-writer.service
+
+[Install]
+WantedBy=multi-user.target

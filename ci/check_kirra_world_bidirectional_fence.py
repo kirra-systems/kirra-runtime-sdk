@@ -140,6 +140,16 @@ FENCE_A_EXTRA_PACKAGES: dict[str, str] = {
         "the ADR-0041 (WM-2) measurement harness — Kirra World work by purpose, "
         "outside the namespace by design"
     ),
+    "kirra-explain-types": (
+        "the Tier 4 box 4c explanation seam (KIRRA-WM-EXPLAIN-PLACEMENT-001) — "
+        "Kirra World work by purpose, outside the namespace BY DESIGN, because "
+        "`kirra-mick` must be able to depend on it and `is_world_package` is "
+        "name-prefixed. Listing it here is what keeps Fence A over it while "
+        "leaving Fence B able to admit it: this dict feeds "
+        "`check_2_world_outbound` ONLY, deliberately not `is_world_package`. "
+        "Its own neutrality (no kirra-world* dependency, no query handles on "
+        "the wire) is asserted directly by ci/check_explain_artifact_neutral.py"
+    ),
     "wm2-schema-growth": (
         "the KIRRA-WM2-SCHEMA-001 §8.4 bytes/event instrument (ADR-0041 D-20) — "
         "same shape as the harness, and it additionally DEPENDS on "
@@ -257,11 +267,17 @@ SERVICE_ROLES: dict[str, str] = {
     "deploy/systemd/kirra-taj.service": "product",
     "deploy/systemd/kirra-mick.service": "product",
     "deploy/systemd/kirra-mick-chat.service": "product",
+    # Kirra World itself (KIRRA-WM-SIGHTING-001 slice 5). Knowledge-side, so
+    # "product"; Fence A applies to them by name (`kirra-world*`).
+    "deploy/systemd/kirra-world-explain.service": "product",
+    "deploy/systemd/kirra-world-retention.service": "product",
+    "deploy/systemd/kirra-world-sighting-writer.service": "product",
+    "deploy/systemd/kirra-world-sighting-writer.path": "product",
 }
 
 # Directories scanned for units and launch scripts.
 TOPOLOGY_DIRS = ["robot/install", "deploy", "robot"]
-TOPOLOGY_SUFFIXES = {".service", ".timer", ".socket", ".sh", ".env", ".example"}
+TOPOLOGY_SUFFIXES = {".service", ".timer", ".socket", ".path", ".sh", ".env", ".example"}
 
 # Paths never scanned: this checker, its tests, its allowlist, and the ADRs that
 # describe the fence. They necessarily contain the forbidden strings.
@@ -883,7 +899,8 @@ def check_5_python(root: Path, rep: Report) -> None:
 
 _ENV_LINE = re.compile(r"^\s*(?:Environment|EnvironmentFile)\s*=\s*(.+)$", re.MULTILINE)
 _EXEC_LINE = re.compile(r"^\s*(?:ExecStart|ExecStartPre|ExecStop)\s*=\s*(.+)$", re.MULTILINE)
-_DEP_LINE = re.compile(r"^\s*(?:Requires|BindsTo|Wants|PartOf)\s*=\s*(.+)$", re.MULTILINE)
+# `Unit=` is what a .path/.timer unit ACTIVATES, so it is a dependency too.
+_DEP_LINE = re.compile(r"^\s*(?:Requires|BindsTo|Wants|PartOf|Unit)\s*=\s*(.+)$", re.MULTILINE)
 
 
 def topology_files(root: Path) -> list[Path]:
@@ -925,7 +942,7 @@ def check_6_topology(root: Path, rep: Report) -> None:
                         adr="ADR-0039 (Fence B)",
                         repair="A safety service must not receive a Kirra World endpoint, database, or unit dependency.",
                     )
-        elif role is None and path.suffix in {".service", ".timer", ".socket"}:
+        elif role is None and path.suffix in {".service", ".timer", ".socket", ".path"}:
             rep.note(f"unit not in the service-role inventory (unclassified): {rel}")
 
         # Fence A: a Kirra World unit must not be wired to actuation.

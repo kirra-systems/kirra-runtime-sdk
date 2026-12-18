@@ -71,7 +71,7 @@ pub(crate) async fn metrics_endpoint(State(svc): State<Arc<ServiceState>>) -> im
     // an unauthenticated peer, and posture + generation come from ONE cache read
     // (no torn snapshot).
     let (effective_posture, stale_reason, posture_generation) =
-        resolve_posture_snapshot_silent(&svc.posture_cache, POSTURE_CACHE_TTL_MS);
+        resolve_posture_snapshot_silent(&svc.posture_cache, svc.posture_cache_ttl_ms);
 
     // #793 F8: carry the fail-closed CAUSE (not just a bool) so the labeled
     // `kirra_posture_cache_stale{reason=…}` gauge can distinguish stale from

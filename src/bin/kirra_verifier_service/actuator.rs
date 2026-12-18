@@ -142,22 +142,52 @@ pub(crate) async fn handle_actuator_motion_command(
 
         let expires_at_ms = now.saturating_add(ROS_BOUND_RELEASE_LIFETIME_MS);
 
-        let (payload, token) = signer.mint_bound(
-            outcome.enforced_linear_velocity_mps,
-            angular_rad_s,
-            now,
-            expires_at_ms,
-            binding.scan_sequence,
-            binding.camera_sequence,
-            binding.tracker_generation,
-            binding.profile_digest,
-            binding.evidence_digest,
-            binding.proposal_digest,
-        );
+        // #1230 Part A: when the interceptor relayed the consumer's boot epoch,
+        // mint V3 with it signed in (a restarted consumer then refuses this
+        // token structurally); otherwise V2, byte-identical to before.
+        let (version, payload, payload_hex, token, consumer_epoch) = match binding.consumer_epoch {
+            Some(epoch) => {
+                let (p3, token) = signer.mint_bound_v3(
+                    outcome.enforced_linear_velocity_mps,
+                    angular_rad_s,
+                    now,
+                    expires_at_ms,
+                    binding.scan_sequence,
+                    binding.camera_sequence,
+                    binding.tracker_generation,
+                    binding.profile_digest,
+                    binding.evidence_digest,
+                    binding.proposal_digest,
+                    epoch,
+                );
+                (
+                    3,
+                    p3.bound,
+                    hex::encode(p3.encode()),
+                    token,
+                    Some(p3.consumer_epoch),
+                )
+            }
+            None => {
+                let (p2, token) = signer.mint_bound(
+                    outcome.enforced_linear_velocity_mps,
+                    angular_rad_s,
+                    now,
+                    expires_at_ms,
+                    binding.scan_sequence,
+                    binding.camera_sequence,
+                    binding.tracker_generation,
+                    binding.profile_digest,
+                    binding.evidence_digest,
+                    binding.proposal_digest,
+                );
+                (2, p2, hex::encode(p2.encode()), token, None)
+            }
+        };
 
         body["release"] = serde_json::json!({
-            "version": 2,
-            "payload_hex": hex::encode(payload.encode()),
+            "version": version,
+            "payload_hex": payload_hex,
             "token_hex": hex::encode(token.to_bytes()),
             "sequence": payload.sequence,
             "nonce": payload.nonce,
@@ -172,6 +202,11 @@ pub(crate) async fn handle_actuator_motion_command(
             "key_id": signer.key_id(),
             "wheelbase_m": wheelbase_m,
         });
+        if let Some(epoch) = consumer_epoch {
+            // Decimal string: a u64 epoch exceeds JSON's safe-integer range for
+            // JS/float parsers. The signed payload_hex is the trust path anyway.
+            body["release"]["consumer_epoch"] = serde_json::json!(epoch.to_string());
+        }
     }
 
     (StatusCode::OK, Json(body)).into_response()

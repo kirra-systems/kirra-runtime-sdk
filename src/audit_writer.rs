@@ -40,6 +40,13 @@ use crate::verifier::{AppState, FleetPosture};
 /// faster than it fills; "full" indicates real overload.
 pub const AUDIT_QUEUE_BOUND: usize = 2048;
 
+/// #1030 — upper bound on how many ALREADY-QUEUED jobs the writer folds into
+/// one group-commit transaction. The writer never WAITS to fill a batch (a lone
+/// job is written immediately as a one-row transaction, exactly as before); it
+/// only drains what a burst has already queued, so batching adds no latency.
+/// The cap bounds how long one transaction holds the SQLite writer lock.
+pub const AUDIT_BATCH_MAX: usize = 256;
+
 // ---------------------------------------------------------------------------
 // Payload structs — alphabetical field order for byte-identity with the
 // previous `serde_json::json!({...}).to_string()` path.
@@ -146,16 +153,27 @@ pub fn spawn_audit_writer(app: Arc<AppState>) -> mpsc::Sender<AuditWriteJob> {
         // blocking_recv drains the queue serially; per Pass B discovery,
         // single-writer-only is what preserves chain-hash read-then-write
         // atomicity across concurrent verdict tasks.
-        while let Some(job) = rx.blocking_recv() {
+        while let Some(first) = rx.blocking_recv() {
+            // #1030 group commit: fold in whatever a burst has ALREADY queued
+            // (non-blocking `try_recv`, capped) — never wait for more.
+            let mut batch = Vec::with_capacity(1);
+            batch.push(first);
+            while batch.len() < AUDIT_BATCH_MAX {
+                match rx.try_recv() {
+                    Ok(job) => batch.push(job),
+                    Err(_) => break,
+                }
+            }
             let Some(app) = weak.upgrade() else {
                 tracing::info!(
-                    event_type = job.event_type,
+                    event_type = batch[0].event_type,
+                    dropped_jobs = batch.len(),
                     "audit writer: state dropped mid-shutdown — remaining queued jobs \
                      are unwritable (their store is gone); exiting"
                 );
                 break;
             };
-            write_one(&app, job);
+            write_batch(&app, batch);
         }
         tracing::info!("audit writer task exiting (channel closed)");
     });
@@ -165,26 +183,92 @@ pub fn spawn_audit_writer(app: Arc<AppState>) -> mpsc::Sender<AuditWriteJob> {
 /// Single-job write — the only place where `serde_json::to_string` for the
 /// payload runs (the `String` allocation lives HERE, off the verdict path)
 /// and the only place where the store lock is acquired for the deny-arm
-/// audit chain entry.
+/// audit chain entry. #1030: production now goes through [`write_batch`]
+/// (whose one-job arm is exactly this); kept as the test baseline.
+#[cfg(test)]
 fn write_one(app: &AppState, job: AuditWriteJob) {
-    // Serialize off the verdict path. By Pass A + B1 + this pass, the
-    // verdict thread does only `try_send(job)` — no JSON, no lock, no I/O.
-    let event_json = match serde_json::to_string(&job.payload) {
-        Ok(s) => s,
+    if let Some(event_json) = serialize_job(&job) {
+        write_serialized_one(app, &job, &event_json);
+    }
+}
+
+/// Serialize off the verdict path. By Pass A + B1 + this pass, the verdict
+/// thread does only `try_send(job)` — no JSON, no lock, no I/O. `None` (logged)
+/// drops the record, exactly as the one-row path always has.
+fn serialize_job(job: &AuditWriteJob) -> Option<String> {
+    match serde_json::to_string(&job.payload) {
+        Ok(s) => Some(s),
         Err(e) => {
             tracing::error!(
                 error = %e,
                 event_type = job.event_type,
                 "audit writer: payload serialize failed; record dropped"
             );
-            return;
+            None
         }
-    };
+    }
+}
+
+/// #1030 — write a drained batch. One job → the unchanged one-row write. Two
+/// or more → ONE group-commit transaction
+/// (`save_posture_events_chained_batch`: each job still its own signed,
+/// hash-chained row, in queue order, byte-identical to N one-row writes).
+///
+/// FAIL-CLOSED RECOVERY: the group commit is all-or-nothing, so if it fails
+/// NOTHING from it landed — the writer then replays every job as its own
+/// one-row write. A single bad row therefore costs at most itself (the
+/// pre-#1030 per-row loss semantics), never its neighbours, and a fault never
+/// leaves a partial chain. The verdict path is untouched either way: it only
+/// ever `try_send`s.
+fn write_batch(app: &AppState, jobs: Vec<AuditWriteJob>) {
+    let serialized: Vec<(AuditWriteJob, String)> = jobs
+        .into_iter()
+        .filter_map(|job| serialize_job(&job).map(|json| (job, json)))
+        .collect();
+    match serialized.as_slice() {
+        [] => {}
+        [(job, json)] => write_serialized_one(app, job, json),
+        many => {
+            let events: Vec<kirra_persistence::ChainedPostureEvent<'_>> = many
+                .iter()
+                .map(|(job, json)| kirra_persistence::ChainedPostureEvent {
+                    node_id: job.node_id,
+                    event_type: job.event_type,
+                    posture_json: json,
+                    reason: Some(job.reason),
+                    created_at_ms: job.created_at_ms as u64,
+                })
+                .collect();
+            let result = app
+                .store
+                .with(|store| store.save_posture_events_chained_batch(&events));
+            let metrics = &app.observability.fleet_metrics;
+            match result {
+                Ok(()) => metrics.record_audit_batch_commit(many.len()),
+                Err(e) => {
+                    metrics.record_audit_batch_fallback();
+                    tracing::error!(
+                        error = %e,
+                        rows = many.len(),
+                        "audit writer: group commit FAILED (nothing landed) — \
+                         replaying each row as its own write (#1030)"
+                    );
+                    for (job, json) in many {
+                        write_serialized_one(app, job, json);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The one-row chained write (the pre-#1030 path, unchanged).
+fn write_serialized_one(app: &AppState, job: &AuditWriteJob, event_json: &str) {
     app.store.with(|store| {
         if let Err(e) = store.save_posture_event_chained(
             job.node_id,
             job.event_type,
-            &event_json,
+            event_json,
             Some(job.reason),
             job.created_at_ms as u64,
         ) {
@@ -405,5 +489,149 @@ mod queue_behavior_tests {
             matches!(err, tokio::sync::mpsc::error::TrySendError::Closed(_)),
             "expected TrySendError::Closed after receiver drop, got {err:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #1030 — group-commit tests: the batch is a pure commit-count optimisation
+// (same rows, same order, verifiable chain) and fails over to one-row writes.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod group_commit_tests {
+    use super::*;
+    use crate::verifier::VerifierOperationMode;
+    use kirra_persistence::VerifierStore;
+
+    const EVT: &str = "KINEMATIC_ENVELOPE_VIOLATION_TEST";
+
+    fn app() -> Arc<AppState> {
+        let mut store = VerifierStore::new(":memory:").expect("store");
+        store.set_signing_key(ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]));
+        Arc::new(AppState::new(store, VerifierOperationMode::Active))
+    }
+
+    fn job(i: u32) -> AuditWriteJob {
+        AuditWriteJob {
+            event_type: EVT,
+            payload: KinematicViolationPayload {
+                posture_at_rejection: "Nominal",
+                proposed_command: ProposedCommandPayload {
+                    current_steering_angle_deg: 0.0,
+                    current_velocity_mps: 1.0,
+                    delta_time_s: 0.05,
+                    linear_velocity_mps: f64::from(i),
+                    steering_angle_deg: 0.0,
+                },
+                verdict_id: format!("{i:032x}"),
+                violation: "TEST",
+            },
+            created_at_ms: 10_000 + i64::from(i),
+            node_id: "gateway",
+            reason: "test",
+        }
+    }
+
+    /// `(payload, created_at_ms)` of every EVT row, in chain order.
+    fn evt_rows(app: &AppState) -> Vec<(String, u64)> {
+        app.store.with(|s| {
+            s.load_audit_chain_page(10_000, 0, None)
+                .expect("page")
+                .entries
+                .into_iter()
+                .filter(|e| e.event_type == EVT)
+                .map(|e| (e.payload, e.timestamp_ms))
+                .rev() // the page is newest-first; return chain (oldest-first) order
+                .collect()
+        })
+    }
+
+    fn chain_verifies(app: &AppState) -> bool {
+        app.store.with(|s| {
+            let vk = s.audit_verifying_key();
+            s.verify_audit_chain_full(vk.as_ref())
+                .expect("verify")
+                .verified()
+        })
+    }
+
+    #[test]
+    fn batch_lands_every_row_in_queue_order_in_one_commit() {
+        let batched = app();
+        write_batch(&batched, (0..5).map(job).collect());
+        assert_eq!(
+            batched.observability.fleet_metrics.audit_batch_counts(),
+            (1, 5, 0),
+            "five queued jobs → ONE group commit carrying five rows"
+        );
+
+        // Same rows, same order, same bytes as five one-row writes.
+        let sequential = app();
+        for i in 0..5 {
+            write_one(&sequential, job(i));
+        }
+        let rows = evt_rows(&batched);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows, evt_rows(&sequential));
+        for (i, (payload, at)) in rows.iter().enumerate() {
+            let expected = serde_json::to_string(&job(i as u32).payload).unwrap();
+            assert_eq!(payload, &expected, "row {i} payload bytes");
+            assert_eq!(*at, 10_000 + i as u64);
+        }
+        assert!(chain_verifies(&batched), "hash links + signatures verify");
+    }
+
+    #[test]
+    fn single_job_takes_the_unchanged_one_row_path() {
+        let a = app();
+        write_batch(&a, vec![job(1)]);
+        assert_eq!(evt_rows(&a).len(), 1);
+        assert_eq!(
+            a.observability.fleet_metrics.audit_batch_counts(),
+            (0, 0, 0),
+            "a lone job is not a group commit"
+        );
+        assert!(chain_verifies(&a));
+    }
+
+    #[test]
+    fn failed_group_commit_falls_back_to_one_row_writes_without_panicking() {
+        let a = app();
+        // Make EVERY chained write fail: the batch errors (nothing lands), the
+        // writer counts the fallback and replays each row, each of which also
+        // fails and is logged — the writer must survive all of it.
+        a.store.with(|s| s.break_audit_chain_table_for_test());
+        write_batch(&a, (0..3).map(job).collect());
+        assert_eq!(
+            a.observability.fleet_metrics.audit_batch_counts(),
+            (0, 0, 1)
+        );
+    }
+
+    /// End to end through the real writer task: a burst enqueued faster than the
+    /// writer drains lands COMPLETELY, in order, on a verifiable chain —
+    /// whatever batching the scheduler happened to produce.
+    #[tokio::test]
+    async fn writer_task_drains_a_burst_completely_and_in_order() {
+        let a = app();
+        let tx = spawn_audit_writer(Arc::clone(&a));
+        const N: u32 = 600; // > AUDIT_BATCH_MAX, so at least one cap split is possible
+        for i in 0..N {
+            tx.try_send(job(i)).expect("queue has room");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while evt_rows(&a).len() < N as usize {
+            assert!(std::time::Instant::now() < deadline, "writer stalled");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let rows = evt_rows(&a);
+        for (i, (_, at)) in rows.iter().enumerate() {
+            assert_eq!(*at, 10_000 + i as u64, "queue order preserved at row {i}");
+        }
+        assert!(chain_verifies(&a));
+        let (commits, batched_rows, fallbacks) = a.observability.fleet_metrics.audit_batch_counts();
+        assert_eq!(fallbacks, 0);
+        assert!(batched_rows <= u64::from(N));
+        assert!(commits == 0 || batched_rows / commits <= AUDIT_BATCH_MAX as u64);
+        drop(tx);
     }
 }

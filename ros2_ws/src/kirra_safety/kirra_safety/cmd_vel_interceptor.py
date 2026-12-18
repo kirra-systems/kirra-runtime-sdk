@@ -30,7 +30,11 @@ Topic flow:
       | check fleet posture
       | mint the evidence-bound V2 release
   /cmd_vel_safe (geometry_msgs/Twist) [TO motors]
-  /kirra/release (std_msgs/UInt8MultiArray: 272-byte signed frame) [TO consumer]
+  /kirra/release (std_msgs/UInt8MultiArray: 280-byte signed V3 frame) [TO consumer]
+  /kirra/consumer_epoch (std_msgs/UInt64) [FROM consumer] — #1230 Part A: the
+      motor consumer's per-boot epoch, relayed to Kirra as `consumer_epoch` so
+      the release is signed for THIS consumer boot. No epoch seen yet -> stop,
+      no request (fail-closed).
   /kirra/enforcement_action (std_msgs/String) [FOR monitoring]
 """
 
@@ -41,11 +45,12 @@ import threading
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from std_msgs.msg import String, Float64, UInt8MultiArray
+from std_msgs.msg import String, Float64, UInt8MultiArray, UInt64
 
 from kirra_safety.bound_proposal import parse_bound_proposal
 from kirra_safety.enforcement_decision import (
     decide_enforcement, Forward, wheelbase_consistent, release_frame,
+    valid_consumer_epoch,
 )
 from kirra_safety.cycle_events import CycleEventWriter, release_event_from_payload_hex
 from kirra_safety.perception_cap import apply_perception_cap, DISABLED
@@ -94,6 +99,8 @@ class CmdVelInterceptor(Node):
         # Ed25519 verify over exactly these bytes, plus its own evidence-
         # identity checks, are the trust path.
         self.declare_parameter('release_topic', '/kirra/release')
+        # #1230 Part A: where the motor consumer publishes its per-boot epoch.
+        self.declare_parameter('consumer_epoch_topic', '/kirra/consumer_epoch')
         # #1215 cycle-record emission (OFF by default = byte-identical). This
         # node witnesses the RELEASE stage: it decodes, read-only, the same
         # 176-byte payload it already relays verbatim. Fail-soft + latching —
@@ -164,6 +171,10 @@ class CmdVelInterceptor(Node):
         )
         self._release_relay_announced = False
         self._release_malformed_announced = False
+        # #1230 Part A: the latest epoch the motor consumer published (None
+        # until one arrives — no request is made without it).
+        self._consumer_epoch = None
+        self._no_epoch_announced = False
 
         # Latched log for a persistently malformed proposal stream: proposals
         # arrive at rate, so an unfixed doer would otherwise warn every cycle.
@@ -180,6 +191,14 @@ class CmdVelInterceptor(Node):
             input_topic,
             self._on_cmd_vel,
             10,
+        )
+        # Volatile, depth 1 (rclpy default QoS): only the CURRENT epoch matters,
+        # and the consumer re-sends it every control period.
+        self._sub_epoch = self.create_subscription(
+            UInt64,
+            self.get_parameter('consumer_epoch_topic').value,
+            self._on_consumer_epoch,
+            1,
         )
         if self._use_perception_cap:
             self._sub_cap = self.create_subscription(
@@ -202,6 +221,17 @@ class CmdVelInterceptor(Node):
             f'(fallback={self._fallback}, timeout={self._timeout_s*1000:.0f}ms). '
             f'Proposals without a valid release_binding are refused (fail-closed).'
         )
+
+    def _on_consumer_epoch(self, msg):
+        """#1230 Part A: remember the consumer's latest boot epoch. A new value
+        means the consumer restarted; every later request carries it, so the
+        verifier signs for the new boot. An invalid value clears the epoch
+        (fail-closed: no request until a valid one arrives)."""
+        epoch = valid_consumer_epoch(getattr(msg, 'data', None))
+        if epoch is not None and epoch != self._consumer_epoch:
+            self.get_logger().info(
+                f'consumer boot epoch {epoch:#018x} — releases now bound to it')
+        self._consumer_epoch = epoch
 
     def _headers(self):
         return {
@@ -340,6 +370,24 @@ class CmdVelInterceptor(Node):
         # signs, so any normalization here would sign an identity the doer
         # never authored.
         proposed['release_binding'] = release_binding
+
+        # #1230 Part A: the consumer's boot epoch rides ALONGSIDE the binding
+        # (the binding itself stays the doer's, verbatim). Without one there
+        # is no release the consumer could accept, so make no request at all.
+        epoch = getattr(self, '_consumer_epoch', None)
+        if epoch is None:
+            self._publish_stop('NO_CONSUMER_EPOCH')
+            self._publish_action('BLOCKED:NO_CONSUMER_EPOCH')
+            if not getattr(self, '_no_epoch_announced', False):
+                self._no_epoch_announced = True
+                self.get_logger().warn(
+                    'no motor-consumer boot epoch seen on '
+                    f'{self.get_parameter("consumer_epoch_topic").value} — '
+                    'stopping, fail-closed (no request made); latched until '
+                    'an epoch arrives')
+            return
+        self._no_epoch_announced = False
+        proposed['consumer_epoch'] = epoch
 
         try:
             gw_t0 = time.monotonic()
@@ -485,7 +533,7 @@ class CmdVelInterceptor(Node):
             writer.emit(event)
 
     def _relay_release(self, release):
-        """Republish the gateway 200's release object as the 272-byte V2 wire
+        """Republish the gateway 200's release object as the 280-byte V3 wire
         frame the verifying motor consumer parses. Strictness lives in the pure
         `release_frame`; a None (absent, malformed, or non-V2-length release)
         publishes nothing — starving the consumer into decel is the fail-closed

@@ -105,7 +105,7 @@ KIRRA_ADMIN_TOKEN=… KIRRA_SUPERVISOR_RESET_KEY=… scripts/orin_bringup.sh --s
 ```
 
 (`KIRRA_ADMIN_TOKEN` and `KIRRA_SUPERVISOR_RESET_KEY` are required and fail-closed — absent/empty
-→ admin routes 503. See the root `CLAUDE.md` env table.)
+→ admin routes 503. See the env table in `docs/KIRRA_REFERENCE.md`.)
 
 ## 3. Topology — single-box vs two-box
 

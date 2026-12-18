@@ -561,3 +561,6 @@ mod tests {
         println!("live model chose: {intent:?}");
     }
 }
+
+pub mod explain_client;
+pub mod explain_render;

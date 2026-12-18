@@ -297,6 +297,8 @@ def _node(requests_stub, **over):
 
     n._taj = 'http://taj.test'
     n._planner = 'http://planner.test'
+    n._map_id = ''
+    n._place = None
     n._mick = ''
     n._mick_seq = 0
     n._mick_ignored = set()

@@ -46,7 +46,9 @@ use kirra_actuation_consumer::{
     BoundFrameOutcome, BoundMotorConsumer, ConsumerConfig, FrameOutcome, MotorConsumer,
     MotorSerial, RosBoundCommandRefusal, RosReleaseRefusal, KEY_MISMATCH_ALARM_EXPLANATION,
 };
-use kirra_release_token::ros_bound_command::ROS_BOUND_COMMAND_PAYLOAD_LEN;
+use kirra_release_token::ros_bound_command::{
+    ROS_BOUND_COMMAND_PAYLOAD_LEN, ROS_BOUND_COMMAND_V3_PAYLOAD_LEN,
+};
 use kirra_release_token::ros_twist::ROS_TWIST_PAYLOAD_LEN;
 use kirra_release_token::{ReleaseDenied, ReleaseToken};
 
@@ -54,6 +56,8 @@ use kirra_release_token::{ReleaseDenied, ReleaseToken};
 /// ctypes binding and any C consumer agree with the Rust truth).
 pub const KIRRA_PAYLOAD_LEN: usize = ROS_TWIST_PAYLOAD_LEN; // 32
 pub const KIRRA_BOUND_PAYLOAD_LEN: usize = ROS_BOUND_COMMAND_PAYLOAD_LEN; // 176
+/// #1230 Part A — the epoch-bound V3 payload length.
+pub const KIRRA_BOUND_V3_PAYLOAD_LEN: usize = ROS_BOUND_COMMAND_V3_PAYLOAD_LEN; // 184
 pub const KIRRA_TOKEN_LEN: usize = 96;
 pub const KIRRA_VK_LEN: usize = 32;
 pub const KIRRA_DIGEST_LEN: usize = 32;
@@ -208,6 +212,22 @@ pub struct KirraBoundHealth {
     pub silent: u8,
 }
 
+/// #1230 restart-epoch telemetry. A SEPARATE struct (and entry point) rather
+/// than new fields on [`KirraBoundHealth`], so an older ctypes mirror that
+/// allocates the old `KirraBoundHealth` size can never be overrun by a newer
+/// library.
+#[repr(C)]
+pub struct KirraBoundEpochHealth {
+    /// This consumer's per-boot epoch (what it publishes), or 0 if V2-only.
+    pub consumer_epoch: u64,
+    /// Part B — refused as minted before this process booted (code 111).
+    pub token_predates_boot: u64,
+    /// Part A — refused as signed for another consumer epoch (code 112).
+    pub token_epoch_mismatch: u64,
+    /// Part A — an epoch-less V2 frame refused by an epoch-armed consumer (113).
+    pub epoch_binding_required: u64,
+}
+
 // Refusal-class codes (wire-stable; mirror `RosReleaseRefusal`).
 const REF_NO_TOKEN: i32 = 0;
 const REF_DIGEST_MISMATCH: i32 = 1;
@@ -245,6 +265,11 @@ const BOUND_REF_PERCEPTION_FRAME_SUPERSEDED: i32 = 110;
 /// means the loop is slow; 111 means a restart happened and pre-boot traffic
 /// is being correctly discarded.
 const BOUND_REF_TOKEN_PREDATES_BOOT: i32 = 111;
+/// #1230 Part A: the V3 token was signed for a different consumer epoch — a
+/// previous process (restart) or another consumer. Structural, clock-free.
+const BOUND_REF_TOKEN_EPOCH_MISMATCH: i32 = 112;
+/// #1230 Part A: an epoch-less V2 frame reached an epoch-armed consumer.
+const BOUND_REF_EPOCH_BINDING_REQUIRED: i32 = 113;
 
 fn bound_refusal_code(refusal: &RosBoundCommandRefusal) -> i32 {
     match refusal {
@@ -256,6 +281,8 @@ fn bound_refusal_code(refusal: &RosBoundCommandRefusal) -> i32 {
         RosBoundCommandRefusal::Undecodable(_) => BOUND_REF_UNDECODABLE,
         RosBoundCommandRefusal::FutureIssued { .. } => BOUND_REF_FUTURE_ISSUED,
         RosBoundCommandRefusal::TokenPredatesBoot { .. } => BOUND_REF_TOKEN_PREDATES_BOOT,
+        RosBoundCommandRefusal::TokenEpochMismatch { .. } => BOUND_REF_TOKEN_EPOCH_MISMATCH,
+        RosBoundCommandRefusal::EpochBindingRequired => BOUND_REF_EPOCH_BINDING_REQUIRED,
         RosBoundCommandRefusal::Expired { .. } => BOUND_REF_EXPIRED,
         RosBoundCommandRefusal::LifetimeTooLong { .. } => BOUND_REF_LIFETIME_TOO_LONG,
         RosBoundCommandRefusal::SequenceNotAdvanced { .. } => BOUND_REF_SEQUENCE_NOT_ADVANCED,
@@ -347,6 +374,105 @@ pub unsafe extern "C" fn kirra_bound_consumer_new(
     vx_max: f64,
     vz_max: f64,
 ) -> *mut KirraBoundConsumer {
+    build_bound_consumer(
+        vk,
+        expected_profile_digest,
+        maximum_token_lifetime_ms,
+        boot_wall_ms,
+        control_period_ms,
+        missed_periods,
+        stop_decel_mps2,
+        vx_max,
+        vz_max,
+        None,
+    )
+}
+
+/// #1230 Part A — construct an EPOCH-ARMED evidence-bound consumer.
+///
+/// Same arguments and fail-closed rules as [`kirra_bound_consumer_new`]. The
+/// per-boot consumer epoch is drawn HERE, inside Rust, from the OS random
+/// generator — the caller cannot choose, fix, or reuse it. Read it back with
+/// [`kirra_bound_consumer_epoch`] and publish it so the governor can bind it
+/// into V3 releases. The handle admits ONLY V3 frames signed for that epoch
+/// ([`kirra_bound_consumer_on_frame_v3`]) and refuses every V2 frame (code
+/// 113). Returns NULL if the OS random generator fails (fail-closed: no
+/// handle with a guessable epoch).
+///
+/// # Safety
+/// As [`kirra_bound_consumer_new`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn kirra_bound_consumer_new_epoch_bound(
+    vk: *const u8,
+    expected_profile_digest: *const u8,
+    maximum_token_lifetime_ms: u64,
+    boot_wall_ms: u64,
+    control_period_ms: u64,
+    missed_periods: u32,
+    stop_decel_mps2: f64,
+    vx_max: f64,
+    vz_max: f64,
+) -> *mut KirraBoundConsumer {
+    let Some(epoch) = draw_consumer_epoch() else {
+        return core::ptr::null_mut();
+    };
+    build_bound_consumer(
+        vk,
+        expected_profile_digest,
+        maximum_token_lifetime_ms,
+        boot_wall_ms,
+        control_period_ms,
+        missed_periods,
+        stop_decel_mps2,
+        vx_max,
+        vz_max,
+        Some(epoch),
+    )
+}
+
+/// Draw a nonzero per-boot epoch from the OS CSPRNG. `None` on RNG failure.
+/// A zero draw (probability 2^-64) is redrawn rather than mapped, so the
+/// distribution stays uniform over the nonzero range.
+fn draw_consumer_epoch() -> Option<core::num::NonZeroU64> {
+    for _ in 0..4 {
+        let mut buf = [0u8; 8];
+        getrandom::fill(&mut buf).ok()?;
+        if let Some(epoch) = core::num::NonZeroU64::new(u64::from_le_bytes(buf)) {
+            return Some(epoch);
+        }
+    }
+    None
+}
+
+/// The epoch an epoch-armed handle publishes, or 0 for NULL / a V2-only
+/// handle. 0 is never a valid epoch, so a caller cannot mistake it for one.
+///
+/// # Safety
+/// `h` is NULL or a live handle from a `kirra_bound_consumer_new*` call.
+#[no_mangle]
+pub unsafe extern "C" fn kirra_bound_consumer_epoch(h: *const KirraBoundConsumer) -> u64 {
+    if h.is_null() {
+        return 0;
+    }
+    (*h).inner
+        .consumer_epoch()
+        .map_or(0, core::num::NonZeroU64::get)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn build_bound_consumer(
+    vk: *const u8,
+    expected_profile_digest: *const u8,
+    maximum_token_lifetime_ms: u64,
+    boot_wall_ms: u64,
+    control_period_ms: u64,
+    missed_periods: u32,
+    stop_decel_mps2: f64,
+    vx_max: f64,
+    vz_max: f64,
+    consumer_epoch: Option<core::num::NonZeroU64>,
+) -> *mut KirraBoundConsumer {
     if vk.is_null() || expected_profile_digest.is_null() {
         return core::ptr::null_mut();
     }
@@ -391,14 +517,26 @@ pub unsafe extern "C" fn kirra_bound_consumer_new(
         pending: None,
     };
 
-    match BoundMotorConsumer::new(
-        governor_vk,
-        profile_digest,
-        maximum_token_lifetime_ms,
-        boot_wall_ms,
-        cfg,
-        serial,
-    ) {
+    let built = match consumer_epoch {
+        Some(epoch) => BoundMotorConsumer::new_epoch_bound(
+            governor_vk,
+            profile_digest,
+            maximum_token_lifetime_ms,
+            boot_wall_ms,
+            epoch,
+            cfg,
+            serial,
+        ),
+        None => BoundMotorConsumer::new(
+            governor_vk,
+            profile_digest,
+            maximum_token_lifetime_ms,
+            boot_wall_ms,
+            cfg,
+            serial,
+        ),
+    };
+    match built {
         Ok(inner) => Box::into_raw(Box::new(KirraBoundConsumer { inner })),
         Err(_) => core::ptr::null_mut(),
     }
@@ -687,11 +825,82 @@ pub unsafe extern "C" fn kirra_bound_consumer_on_frame(
     };
 
     consumer.reset_capture();
-
-    let result = match consumer
+    let outcome = consumer
         .inner
-        .on_bound_frame(&payload_bytes, token_obj.as_ref(), now_ms)
-    {
+        .on_bound_frame(&payload_bytes, token_obj.as_ref(), now_ms);
+    core::ptr::write(out, bound_frame_result(consumer, outcome));
+}
+
+/// #1230 Part A — ingest one epoch-bound V3 frame (184-byte payload).
+///
+/// Same contract as [`kirra_bound_consumer_on_frame`]; the epoch match is
+/// enforced in Rust (refusal code 112 on mismatch).
+///
+/// # Safety
+/// - `h` is a live bound-consumer handle.
+/// - `payload` points to exactly `KIRRA_BOUND_V3_PAYLOAD_LEN` readable bytes.
+/// - `token` is NULL, or points to exactly `KIRRA_TOKEN_LEN` readable bytes.
+/// - `out` points to writable `KirraBoundFrameResult`.
+#[no_mangle]
+pub unsafe extern "C" fn kirra_bound_consumer_on_frame_v3(
+    h: *mut KirraBoundConsumer,
+    payload: *const u8,
+    token: *const u8,
+    token_len: usize,
+    now_ms: u64,
+    out: *mut KirraBoundFrameResult,
+) {
+    if out.is_null() {
+        return;
+    }
+    // Fail-closed default FIRST: refused, no write.
+    core::ptr::write(out, refused_bound_result(-1));
+    if h.is_null() || payload.is_null() {
+        return;
+    }
+    let consumer = &mut *h;
+
+    let mut payload_bytes = [0u8; KIRRA_BOUND_V3_PAYLOAD_LEN];
+    core::ptr::copy_nonoverlapping(
+        payload,
+        payload_bytes.as_mut_ptr(),
+        KIRRA_BOUND_V3_PAYLOAD_LEN,
+    );
+    let token_obj = if token.is_null() || token_len != KIRRA_TOKEN_LEN {
+        None
+    } else {
+        let mut token_bytes = [0u8; KIRRA_TOKEN_LEN];
+        core::ptr::copy_nonoverlapping(token, token_bytes.as_mut_ptr(), KIRRA_TOKEN_LEN);
+        Some(ReleaseToken::from_bytes(&token_bytes))
+    };
+
+    consumer.reset_capture();
+    let outcome = consumer
+        .inner
+        .on_bound_frame_v3(&payload_bytes, token_obj.as_ref(), now_ms);
+    core::ptr::write(out, bound_frame_result(consumer, outcome));
+}
+
+fn refused_bound_result(refusal_code: i32) -> KirraBoundFrameResult {
+    KirraBoundFrameResult {
+        kind: 2,
+        refusal_code,
+        write: 0,
+        sequence: 0,
+        nonce: 0,
+        scan_sequence: 0,
+        tracker_generation: 0,
+        linear: 0.0,
+        angular: 0.0,
+    }
+}
+
+/// Map a bound-consumer outcome to the C result (shared by V2 and V3).
+fn bound_frame_result(
+    consumer: &KirraBoundConsumer,
+    outcome: BoundFrameOutcome,
+) -> KirraBoundFrameResult {
+    match outcome {
         BoundFrameOutcome::Released {
             sequence,
             nonce,
@@ -734,9 +943,7 @@ pub unsafe extern "C" fn kirra_bound_consumer_on_frame(
             linear: 0.0,
             angular: 0.0,
         },
-    };
-
-    core::ptr::write(out, result);
+    }
 }
 
 /// Run the V2 liveness clock.
@@ -843,6 +1050,47 @@ pub unsafe extern "C" fn kirra_bound_consumer_health(
             consecutive_signature_invalid: health.consecutive_signature_invalid,
             key_mismatch_alarm: u8::from(health.key_mismatch_alarm),
             silent: u8::from(health.silent),
+        },
+    );
+}
+
+/// #1230 — snapshot the restart-epoch telemetry (see [`KirraBoundEpochHealth`]).
+/// Zeroed first, so a NULL handle reads as "no epoch, nothing refused".
+///
+/// # Safety
+/// `h` is NULL or a live bound-consumer handle; `out` points to a writable
+/// `KirraBoundEpochHealth`.
+#[no_mangle]
+pub unsafe extern "C" fn kirra_bound_consumer_epoch_health(
+    h: *const KirraBoundConsumer,
+    out: *mut KirraBoundEpochHealth,
+) {
+    if out.is_null() {
+        return;
+    }
+    core::ptr::write(
+        out,
+        KirraBoundEpochHealth {
+            consumer_epoch: 0,
+            token_predates_boot: 0,
+            token_epoch_mismatch: 0,
+            epoch_binding_required: 0,
+        },
+    );
+    if h.is_null() {
+        return;
+    }
+    let consumer = &(*h).inner;
+    let refusals = consumer.health().refusals;
+    core::ptr::write(
+        out,
+        KirraBoundEpochHealth {
+            consumer_epoch: consumer
+                .consumer_epoch()
+                .map_or(0, core::num::NonZeroU64::get),
+            token_predates_boot: refusals.token_predates_boot,
+            token_epoch_mismatch: refusals.token_epoch_mismatch,
+            epoch_binding_required: refusals.epoch_binding_required,
         },
     );
 }
@@ -1946,6 +2194,167 @@ mod tests {
             // encoding likewise returns NULL via the `from_bytes` Err arm.
             let h4 = kirra_consumer_new(core::ptr::null(), 200, 100, 3, 1.0, 0.15, 0.4);
             assert!(h4.is_null(), "null key pointer must fail closed");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // #1230 Part A — epoch-armed handle over the C ABI
+    // ------------------------------------------------------------------
+
+    unsafe fn new_epoch_consumer() -> *mut KirraBoundConsumer {
+        kirra_bound_consumer_new_epoch_bound(
+            sk().verifying_key().as_bytes().as_ptr(),
+            PROFILE_DIGEST.as_ptr(),
+            200,
+            0,
+            100,
+            3,
+            1.0,
+            0.15,
+            0.4,
+        )
+    }
+
+    fn v3_frame(
+        epoch: u64,
+        sequence: u64,
+        issued_at_ms: u64,
+    ) -> ([u8; KIRRA_BOUND_V3_PAYLOAD_LEN], [u8; KIRRA_TOKEN_LEN]) {
+        use kirra_release_token::ros_bound_command::{
+            issue_ros_bound_command_v3_release, RosBoundCommandPayloadV3,
+        };
+        let p = RosBoundCommandPayloadV3 {
+            bound: RosBoundCommandPayload {
+                sequence,
+                nonce: sequence,
+                issued_at_ms,
+                expires_at_ms: issued_at_ms + 200,
+                linear_mps: 0.25,
+                angular_rad_s: 0.1,
+                scan_sequence: 77,
+                camera_sequence: Some(88),
+                tracker_generation: 3,
+                profile_digest: PROFILE_DIGEST,
+                evidence_digest: [0x22; 32],
+                proposal_digest: [0x33; 32],
+            },
+            consumer_epoch: epoch,
+        };
+        (
+            p.encode(),
+            issue_ros_bound_command_v3_release(&p, &sk()).to_bytes(),
+        )
+    }
+
+    #[test]
+    fn epoch_bound_handles_draw_distinct_nonzero_epochs_inside_rust() {
+        unsafe {
+            let a = new_epoch_consumer();
+            let b = new_epoch_consumer();
+            assert!(!a.is_null() && !b.is_null());
+            let (ea, eb) = (kirra_bound_consumer_epoch(a), kirra_bound_consumer_epoch(b));
+            assert_ne!(ea, 0);
+            assert_ne!(eb, 0);
+            assert_ne!(ea, eb, "each boot draws a fresh epoch");
+
+            // A V2-only handle and NULL both report 0 (never a valid epoch).
+            let v2 = new_bound_consumer();
+            assert_eq!(kirra_bound_consumer_epoch(v2), 0);
+            assert_eq!(kirra_bound_consumer_epoch(core::ptr::null()), 0);
+
+            kirra_bound_consumer_free(a);
+            kirra_bound_consumer_free(b);
+            kirra_bound_consumer_free(v2);
+        }
+    }
+
+    #[test]
+    fn epoch_bound_handle_releases_its_epoch_and_refuses_restart_and_downgrade() {
+        unsafe {
+            let h = new_epoch_consumer();
+            let epoch = kirra_bound_consumer_epoch(h);
+            let mut out = refused_bound_result(-1);
+
+            // Pre-restart token (another epoch): 112, no write.
+            let (old, old_tok) = v3_frame(epoch ^ 1, 10, 10_000);
+            kirra_bound_consumer_on_frame_v3(
+                h,
+                old.as_ptr(),
+                old_tok.as_ptr(),
+                KIRRA_TOKEN_LEN,
+                10_050,
+                &mut out,
+            );
+            assert_eq!((out.kind, out.refusal_code, out.write), (2, 112, 0));
+
+            // V2 downgrade: 113, no write.
+            let (v2, v2_tok) = bound_frame(11, 11, 10_000, 77);
+            kirra_bound_consumer_on_frame(
+                h,
+                v2.as_ptr(),
+                v2_tok.as_ptr(),
+                KIRRA_TOKEN_LEN,
+                10_050,
+                &mut out,
+            );
+            assert_eq!((out.kind, out.refusal_code, out.write), (2, 113, 0));
+
+            // This epoch's token: released, write=1 — no bootstrap deadlock.
+            let (own, own_tok) = v3_frame(epoch, 12, 10_000);
+            kirra_bound_consumer_on_frame_v3(
+                h,
+                own.as_ptr(),
+                own_tok.as_ptr(),
+                KIRRA_TOKEN_LEN,
+                10_060,
+                &mut out,
+            );
+            assert_eq!((out.kind, out.write, out.sequence), (0, 1, 12));
+            assert_eq!(out.linear, 0.15, "clamped to the demo envelope vx_max");
+
+            let mut eh = KirraBoundEpochHealth {
+                consumer_epoch: 0,
+                token_predates_boot: 9,
+                token_epoch_mismatch: 9,
+                epoch_binding_required: 9,
+            };
+            kirra_bound_consumer_epoch_health(h, &mut eh);
+            assert_eq!(eh.consumer_epoch, epoch);
+            assert_eq!(eh.token_epoch_mismatch, 1);
+            assert_eq!(eh.epoch_binding_required, 1);
+            assert_eq!(eh.token_predates_boot, 0);
+
+            kirra_bound_consumer_free(h);
+        }
+    }
+
+    #[test]
+    fn v3_entry_point_fails_closed_on_null_inputs() {
+        unsafe {
+            let mut out = KirraBoundFrameResult {
+                kind: 0,
+                refusal_code: 0,
+                write: 1,
+                sequence: 1,
+                nonce: 1,
+                scan_sequence: 1,
+                tracker_generation: 1,
+                linear: 1.0,
+                angular: 1.0,
+            };
+            kirra_bound_consumer_on_frame_v3(
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+                0,
+                &mut out,
+            );
+            assert_eq!(
+                (out.kind, out.write),
+                (2, 0),
+                "stale write=1 must be cleared"
+            );
         }
     }
 }

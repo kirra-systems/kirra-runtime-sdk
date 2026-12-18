@@ -38,13 +38,15 @@ fn asset(id: &str) -> FabricAsset {
 fn state(cached: Option<CachedFleetPosture>) -> Arc<ServiceState> {
     let store = VerifierStore::new(":memory:").expect("in-memory store");
     let app = Arc::new(AppState::new(store, VerifierOperationMode::Active));
-    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(cached));
+    let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(
+        crate::test_posture::with_test_ttl(cached),
+    ));
     let fabric_router = Arc::new(FabricRouter::new());
     fabric_router.register_asset(&asset(LOCAL));
     Arc::new(ServiceState {
         app,
         posture_cache,
-        posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+        posture_cache_ttl_ms: crate::test_posture::TEST_POSTURE_TTL_MS,
         started_at_ms: now_ms(),
         audit_verifying_key: None,
         fabric_router,
