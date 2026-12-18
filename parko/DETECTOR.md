@@ -25,7 +25,7 @@ The subscription uses sensor-data QoS with depth one. Use synchronized Unix capt
 
 ## Odometry in the control node
 
-`parko_ros2_node` uses its existing `PARKO_POSE_TOPIC` subscription to `nav_msgs/msg/Odometry` for the commit-zone map anchor. Supply a localized pose with `header.frame_id` equal to `map`. An ordinary `odom` frame needs an upstream transform. The node uses only finite planar position and preserves the existing arrival-time freshness budget. Producer latency remains the localization system's responsibility. A wrong frame, invalid planar position or closed stream clears the anchor. An armed commit-zone gate treats missing or expired anchors as unknown and stops. Camera detections do not feed the motion policy.
+`parko_ros2_node` uses its existing `PARKO_POSE_TOPIC` subscription to `nav_msgs/msg/Odometry` for the commit-zone map anchor. The default expected frame is `map`. For R2, pin `PARKO_POSE_MAP_ID` to the exact ID emitted by `map_pose_relay` for the surveyed commit-zone map. The subscriber accepts best-effort sensor QoS and retains only the latest pose. An ordinary `odom` frame needs an upstream transform. The node uses only finite planar position and preserves the existing arrival-time freshness budget. Producer latency remains the localization system's responsibility. A wrong frame, invalid planar position or closed stream clears the anchor. An armed commit-zone gate treats missing or expired anchors as unknown and stops. Camera detections do not feed the motion policy.
 
 ## JSON wire contract
 

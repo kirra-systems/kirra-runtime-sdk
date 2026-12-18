@@ -80,6 +80,11 @@ where
     // fail-closed: an armed gate whose calibration baseline is missing or
     // unloadable aborts startup here, before any task spawns, rather than
     // running with a monitor that silently isn't watching.
+    let pose_map = crate::commit_zone_producer::PoseMapId::new(
+        std::env::var_os("PARKO_POSE_MAP_ID")
+            .map(|s| s.into_string().map_err(|_| "invalid PARKO_POSE_MAP_ID"))
+            .transpose()?,
+    )?;
     let drain_ood = crate::ood_feed::ood_feed_from_env()?;
     match &drain_ood {
         Some(_) => tracing::info!(
@@ -318,8 +323,12 @@ where
     // configured, so future map-anchored producers share the channel.
     let latest_pose: Arc<StdMutex<Option<StampedScene<EgoPose>>>> = Arc::new(StdMutex::new(None));
     if let Some(topic) = &config.pose_topic {
-        let pose_stream =
-            node.subscribe::<r2r::nav_msgs::msg::Odometry>(topic, r2r::QosProfile::default())?;
+        // map_pose_relay publishes BEST_EFFORT. Keep only the newest pose.
+        let qos = r2r::QosProfile {
+            depth: 1,
+            ..r2r::QosProfile::sensor_data()
+        };
+        let pose_stream = node.subscribe::<r2r::nav_msgs::msg::Odometry>(topic, qos)?;
         let cell = Arc::clone(&latest_pose);
         tokio::spawn(async move {
             use futures::StreamExt;
@@ -330,7 +339,7 @@ where
                 // Replace even on rejection. A previous valid fix must not
                 // mask a frame change or invalid localization.
                 if let Ok(mut g) = cell.lock() {
-                    *g = EgoPose::from_odometry(&msg.header.frame_id, &sample, arrival);
+                    *g = pose_map.anchor(&msg.header.frame_id, &sample, arrival);
                 }
             }
             if let Ok(mut g) = cell.lock() {
