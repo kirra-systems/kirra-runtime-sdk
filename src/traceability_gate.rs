@@ -61,22 +61,22 @@ pub const DELEGATED_SGS: &[u8] = &[4, 5, 6];
 /// now gated, not just documented.
 pub fn walk_safety_tags() -> Vec<SafetyTag> {
     let mut tags = Vec::new();
-    let root = std::env::var("CARGO_MANIFEST_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    for sub in &[
-        root.join("src"),
-        root.join("crates"),
-        root.join("parko").join("crates"),
-    ] {
-        if sub.exists() {
-            walk_dir(sub, &mut tags);
-        }
-    }
+    visit_sources(&["src", "crates", "parko/crates"], |path, content| {
+        parse_file(path, content, &mut tags);
+    });
     tags
 }
 
-fn walk_dir(dir: &Path, tags: &mut Vec<SafetyTag>) {
+fn visit_sources(roots: &[&str], mut visit: impl FnMut(&Path, &str)) {
+    let root = std::env::var("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    for &sub in roots {
+        walk_rust_dir(&root.join(sub), &mut visit);
+    }
+}
+
+fn walk_rust_dir(dir: &Path, visit: &mut impl FnMut(&Path, &str)) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -89,10 +89,10 @@ fn walk_dir(dir: &Path, tags: &mut Vec<SafetyTag>) {
             continue;
         }
         if path.is_dir() {
-            walk_dir(&path, tags);
+            walk_rust_dir(&path, visit);
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                parse_file(&path, &content, tags);
+                visit(&path, &content);
             }
         }
     }
@@ -107,41 +107,10 @@ fn walk_dir(dir: &Path, tags: &mut Vec<SafetyTag>) {
 #[must_use]
 pub fn walk_test_fn_names() -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let root = std::env::var("CARGO_MANIFEST_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    for sub in &[
-        root.join("src"),
-        root.join("crates"),
-        root.join("parko"),
-        root.join("tests"),
-    ] {
-        if sub.exists() {
-            walk_fn_dir(sub, &mut names);
-        }
-    }
+    visit_sources(&["src", "crates", "parko", "tests"], |_, content| {
+        extract_fn_names(content, &mut names);
+    });
     names
-}
-
-fn walk_fn_dir(dir: &Path, names: &mut BTreeSet<String>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with('.') || name == "target" {
-            continue;
-        }
-        if path.is_dir() {
-            walk_fn_dir(&path, names);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                extract_fn_names(&content, names);
-            }
-        }
-    }
 }
 
 /// Extract `fn <ident>` names from a source string. Matches `fn ` at a word
