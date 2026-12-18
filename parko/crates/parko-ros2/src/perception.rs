@@ -196,13 +196,14 @@ impl<'a> CameraInput<'a> {
             return Err(invalid("invalid camera timestamp"));
         }
         let stamp = sec as u64 * 1000 + u64::from(nanosec / 1_000_000);
-        self.detector.observe_mapped(id, stamp, now_ms, budget_ms, || {
-            let sample = decode(self.encoding)
-                .map_err(|e| BackendError::ExecutionFailure(format!("camera decode: {e:?}")))?;
-            self.mapping
-                .to_tensor(&sample.borrowed())
-                .map_err(|e| BackendError::ExecutionFailure(format!("camera mapping: {e:?}")))
-        })
+        self.detector
+            .observe_mapped(id, stamp, now_ms, budget_ms, || {
+                let sample = decode(self.encoding)
+                    .map_err(|e| BackendError::ExecutionFailure(format!("camera decode: {e:?}")))?;
+                self.mapping
+                    .to_tensor(&sample.borrowed())
+                    .map_err(|e| BackendError::ExecutionFailure(format!("camera mapping: {e:?}")))
+            })
     }
 }
 

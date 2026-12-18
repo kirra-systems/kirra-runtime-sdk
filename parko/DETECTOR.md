@@ -41,4 +41,4 @@ The output topic `/parko/detector/detections` echoes the frame ID and timestamp 
 
 ## Tests
 
-Run `cargo test -p parko-ros2 perception::tests`. With ORT installed and `ORT_DYLIB_PATH` set, run `PARKO_ONNX_REQUIRE_ORT=1 cargo test -p parko-ros2 --features onnx-backend --test detector_ort`. The tiny identity graph checks wiring and suppression by confidence. Validate accuracy and timing separately with the deployed model and target.
+Run `cargo test -p parko-ros2 perception::tests`. With ORT installed and `ORT_DYLIB_PATH` set, run `PARKO_ONNX_REQUIRE_ORT=1 cargo test -p parko-ros2 --features onnx-backend --test detector_ort`. The tiny Flatten graph checks both input paths, including padded BGR rows, channel order and confidence filtering. Validate accuracy and timing separately with the deployed model and target.
