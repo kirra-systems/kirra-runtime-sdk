@@ -1896,6 +1896,16 @@ jobs:
           # later pair) without waiting, and pins that a 429 is INFRASTRUCTURE
           # and never pins a digest.
           python3 robot/mick_chat_model_smoketest_test.py
+          # R2 floor-run evidence tooling (host only, no verifier/ROS/robot):
+          # the refusal drill's PASS/FAIL judges (an Allow at the requested
+          # speed, a deny with no verdict id, a checker that refuses the
+          # in-corridor control all FAIL), the verdict-latency percentile +
+          # Prometheus-delta helpers and the INDICATIVE-never-WCET label, and
+          # the evidence bundler's chain-linkage / verdict-in-chain checks plus
+          # an offline end-to-end bundle. See docs/hardware/R2_FLOOR_EVIDENCE_RUNBOOK.md.
+          python3 robot/refusal_drill_test.py
+          python3 robot/verdict_latency_test.py
+          python3 robot/evidence_bundle_test.py
           # Opt-in per-turn latency staging. Injected clock only — no sleeps, so
           # it cannot flake on a loaded runner. Pins that it is OFF by default and
           # inert when off, that the summary carries stage names + integers and
