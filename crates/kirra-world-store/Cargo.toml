@@ -19,7 +19,7 @@ publish = false
 [dependencies]
 kirra-world = { path = "../kirra-world" }
 kirra-audit-hash = { path = "../kirra-audit-hash" }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 sha2 = "0.10"
 # WM_SCOPE §4 puts ULID generation HERE by design: "the core owns the type and

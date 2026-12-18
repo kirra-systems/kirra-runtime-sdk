@@ -31,7 +31,7 @@ kirra-contract-channel = { path = "../../crates/kirra-contract-channel" }
 # `inline.rs`. Same direction (spike -> SDK crates); the #275 isolation holds.
 kirra-inline-governor = { path = "../../crates/kirra-inline-governor" }
 kirra-core = { path = "../../crates/kirra-core" }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # CPU affinity (sched_setaffinity) + SCHED_FIFO for the latency_bench busy-wait /
 # isolated-core mode — the deployment lowest-latency lever. Unix-only; the spike
 # is a host (Linux) tool. Already in the tree transitively via iceoryx2.

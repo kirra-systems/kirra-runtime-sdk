@@ -650,9 +650,9 @@ pub use ota_campaigns::{
 };
 mod posture;
 pub use posture::{
-    assert_posture_engine_state_store_contract, is_busy_error, InMemPostureStateError,
-    InMemoryPostureEngineStateStore, PostureEngineStateStore, DURABLE_BUSY_BACKOFF,
-    DURABLE_BUSY_RETRIES,
+    assert_posture_engine_state_store_contract, is_busy_error, ChainedPostureEvent,
+    InMemPostureStateError, InMemoryPostureEngineStateStore, PostureEngineStateStore,
+    DURABLE_BUSY_BACKOFF, DURABLE_BUSY_RETRIES,
 };
 mod principals;
 // ADR-0035 Stage 2 (trait-seam inversion) — the API-principal storage trait + its

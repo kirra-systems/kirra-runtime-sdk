@@ -46,7 +46,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 # --- Stage 3b: the attestation module's crypto (issue #73) ---
 # Ed25519 verify + SPKI/DER public-key parsing (`pkcs8` feature) — the vetted
 # primitive the whole repo's attestation/federation path uses.
-ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
+ed25519-dalek = { version = "3", features = ["rand_core", "pkcs8"] }
 # hex-decoding the presented signature proof.
 hex = "0.4"
 # `verifying_key_id` + `parse_ed25519_public_pem` — the shared key-id/PEM helpers

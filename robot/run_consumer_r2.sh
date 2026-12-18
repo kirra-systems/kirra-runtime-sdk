@@ -122,6 +122,6 @@ if [ -z "${KIRRA_CONSUMER_LIB:-}" ] \
 fi
 
 echo "── KIRRA consumer: r2_ackermann, VK=${KIRRA_GOVERNOR_VK_HEX:0:16}…, profile=${KIRRA_PROFILE_DIGEST:0:16}…, port=$KIRRA_MOTOR_PORT, domain=$ROS_DOMAIN_ID"
-echo "   (evidence-bound V2: 272-byte frames only; V1 128-byte frames are refused)"
+echo "   (epoch-bound V3: 280-byte frames only; V2 272-byte and V1 128-byte frames are refused)"
 echo "   (car-type 5 will be set + read back at init; Ctrl-C to stop)"
 exec python3 "$REPO/robot/kirra_motor_consumer.py"

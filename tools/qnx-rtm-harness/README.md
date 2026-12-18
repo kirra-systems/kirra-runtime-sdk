@@ -1,5 +1,9 @@
 # KIRRA QNX RTM Harness (#271)
 
+> **Frozen (2026-12-18).** There is no QNX target or customer yet. No new features; its CI runs weekly in
+> `.github/workflows/frozen-weekly.yml` instead of on every PR. See
+> [`docs/FROZEN.md`](../../docs/FROZEN.md) for what that means and how to thaw it.
+
 C++ **shim** (driver) → Rust **judge** (checker) over a frozen `extern "C"`
 contract ABI, with an automated **FDIT / RTM fault-injection** matrix that proves
 **verdict correctness** across **9 rows — 8 injected fault classes plus a

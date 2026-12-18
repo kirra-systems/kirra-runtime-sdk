@@ -51,6 +51,7 @@ fn release(scan: u64, seq: u64) -> ReleaseEvent {
         t_wall_ms: 1_040 + scan,
         stage_duration_ms: 8,
         gateway_capture_ref: None,
+        consumer_epoch: None,
     }
 }
 
@@ -628,5 +629,32 @@ mod replay {
             .unwrap()
             .gateway_capture_ref
             .is_none());
+    }
+}
+
+/// #1230 Part A: a V3 release line carries the signed consumer epoch, and the
+/// recorder RETAINS it through parse + join + round trip so an audit can tell
+/// which consumer boot a release was bound to. A V2 / pre-#1230 line (no
+/// field) still parses, with the epoch absent.
+#[test]
+fn a_release_consumer_epoch_is_retained_and_its_absence_still_parses() {
+    let mut r = release(9, 300);
+    r.consumer_epoch = Some(0x1230_dead_beef);
+    let line = serde_json::to_string(&StageEvent::Release(r.clone())).unwrap();
+    assert!(line.contains(&format!("\"consumer_epoch\":{}", 0x1230_dead_beef_u64)));
+    let (parsed, errors) = parse_events_jsonl(&line);
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(parsed, vec![StageEvent::Release(r.clone())]);
+
+    let legacy = serde_json::to_string(&StageEvent::Release(release(9, 300))).unwrap();
+    assert!(
+        !legacy.contains("consumer_epoch"),
+        "absent stays absent on the wire"
+    );
+    let (parsed, errors) = parse_events_jsonl(&legacy);
+    assert!(errors.is_empty(), "{errors:#?}");
+    match &parsed[..] {
+        [StageEvent::Release(back)] => assert_eq!(back.consumer_epoch, None),
+        other => panic!("unexpected {other:?}"),
     }
 }

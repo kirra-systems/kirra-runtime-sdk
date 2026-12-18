@@ -96,13 +96,24 @@
 //!   the wrapper by definition, since there would be nothing else for them to
 //!   live in.
 //! * `ImportMapLayer` — map layers are unstarted and gated on a consumer.
+//!
+//! # `RecordSighting` is not `RecordObservation`
+//!
+//! The objection above to `RecordObservation` is that it would either pass the
+//! trust-bearing fields through or choose them. [`RecordSighting`] does
+//! neither: it carries a [`SightingClaim`], which only `decide_sighting` can
+//! produce, and the store door it wraps pins writer class, claim status, kind
+//! and predicate from `KIRRA-WM-SIGHTING-001`'s rulings. The decision lives in
+//! the domain and the pinning in the store; this command only carries.
 
 use kirra_world::adjudication::{ForgetEntity, IdentityAdjudication, MergeEntities, SplitEntity};
 use kirra_world::same_as_adjudication::SameAsAdjudication;
 use kirra_world::same_as_candidate::SameAsCandidate;
+use kirra_world::sighting::SightingClaim;
 use kirra_world_store::adjudication_record::AdjudicationRow;
 use kirra_world_store::candidate_record::CandidateRow;
 use kirra_world_store::same_as_adjudication_record::SameAsAdjudicationRequest;
+use kirra_world_store::sighting_record::SightingRow;
 use kirra_world_store::{StoreError, WorldStore};
 
 mod sealed {
@@ -283,5 +294,30 @@ impl WorldCommand for RecordForget<'_> {
     fn execute(self, engine: &mut CommandEngine<'_>) -> Result<Self::Outcome, StoreError> {
         let adjudication = IdentityAdjudication::Forget(self.forget);
         engine.store().append_adjudication(&self.row, &adjudication)
+    }
+}
+
+/// **Something was seen at a named place.** `KIRRA-WM-SIGHTING-001` slice 2 —
+/// the first production writer of `last_seen_at`.
+///
+/// Carries a [`SightingClaim`], never its parts: a claim exists only once
+/// `kirra_world::sighting::decide_sighting` has admitted it, so a refused
+/// detection (low score, untrusted localization, near no place, a tie) cannot
+/// be expressed as this command. The store door pins everything else — see
+/// `WorldStore::append_sighting`.
+pub struct RecordSighting<'a> {
+    /// Where this sighting sits in the log.
+    pub row: SightingRow<'a>,
+    /// The sighting, already admitted by the domain.
+    pub claim: SightingClaim,
+}
+
+impl sealed::Sealed for RecordSighting<'_> {}
+
+impl WorldCommand for RecordSighting<'_> {
+    type Outcome = i64;
+
+    fn execute(self, engine: &mut CommandEngine<'_>) -> Result<Self::Outcome, StoreError> {
+        engine.store().append_sighting(&self.row, &self.claim)
     }
 }

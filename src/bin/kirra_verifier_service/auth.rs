@@ -440,13 +440,13 @@ mod g7_transport_security_router_tests {
             require_secure_transport: require,
             forwarded_proto_header: "x-forwarded-proto".to_string(),
         };
-        let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(Some(
-            CachedFleetPosture::new(FleetPosture::Nominal),
-        )));
+        let fresh = Some(CachedFleetPosture::new(FleetPosture::Nominal));
+        let fresh = crate::test_posture::with_test_ttl(fresh);
+        let posture_cache: SharedPostureCache = Arc::new(std::sync::RwLock::new(fresh));
         Arc::new(ServiceState {
             app: Arc::new(app),
             posture_cache,
-            posture_cache_ttl_ms: kirra_verifier::posture_cache::POSTURE_CACHE_TTL_MS,
+            posture_cache_ttl_ms: crate::test_posture::TEST_POSTURE_TTL_MS,
             started_at_ms: now_ms(),
             audit_verifying_key: None,
             fabric_router: Arc::new(kirra_verifier::fabric::router::FabricRouter::new()),

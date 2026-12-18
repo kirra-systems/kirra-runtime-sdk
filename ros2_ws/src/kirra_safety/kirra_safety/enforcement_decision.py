@@ -108,28 +108,49 @@ def wheelbase_consistent(param_m, reported_m):
 # Live-loop relay — gateway `release` object -> /kirra/release wire frame
 # ---------------------------------------------------------------------------
 
-# ADR-0033 wire shape, evidence-bound V2: payload(176) || token(96) = one
-# 272-byte governed frame. The payload is `RosBoundCommandPayload::encode`
-# (crates/kirra-release-token/src/ros_bound_command.rs) — the enforced twist
-# PLUS the perception/profile/proposal identity it was authored against; the
+# ADR-0033 wire shape, epoch-bound V3 (#1230 Part A): payload(184) ||
+# token(96) = one 280-byte governed frame. The payload is
+# `RosBoundCommandPayloadV3::encode`
+# (crates/kirra-release-token/src/ros_bound_command.rs) — the evidence-bound V2
+# image (the enforced twist PLUS the perception/profile/proposal identity it
+# was authored against) followed by the motor consumer's per-boot epoch; the
 # token is digest(32) || signature(64) over exactly those bytes.
 #
-# The 32-byte V1 `RosTwistPayload` is NOT accepted here. V1 remains in the
-# Rust library as compatibility code, but it carries no evidence binding, so
-# admitting it on this live path would be a silent downgrade: an attacker (or
-# a stale verifier) could strip the evidence identity and still get a frame
-# the relay would happily forward. A V1-length payload therefore fails the
-# length check below and nothing is published.
-RELEASE_PAYLOAD_LEN = 176
+# Neither the 32-byte V1 `RosTwistPayload` nor the 176-byte V2 payload is
+# accepted here. V1 carries no evidence binding; V2 carries no consumer epoch,
+# so a V2 token minted before a consumer restart would stay usable after it.
+# The epoch-armed consumer refuses both anyway; this relay refuses to even
+# offer them, so a stale verifier or a request that lost its epoch cannot put
+# a downgraded frame on the wire.
+RELEASE_PAYLOAD_LEN = 184
 RELEASE_TOKEN_LEN = 96
+
+_U64_MAX = (1 << 64) - 1
+
+
+def valid_consumer_epoch(value):
+    """The consumer's published boot epoch as a plain int, or None.
+
+    #1230 Part A. The interceptor relays this value to the verifier, which
+    signs it into the V3 release. Fail-closed: anything other than an int in
+    1..2**64-1 (bool refused — `True` is an int subclass) is None, and the
+    caller then makes no request at all. This is CARRIAGE, not trust: a wrong
+    epoch can only make the consumer refuse, because the consumer compares
+    against the epoch it holds in memory, never one it received.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value <= 0 or value > _U64_MAX:
+        return None
+    return value
 
 
 def release_frame(release):
-    """Build the 272-byte `payload(176) || token(96)` V2 wire frame from a
+    """Build the 280-byte `payload(184) || token(96)` V3 wire frame from a
     gateway 200's `release` object, or return None when no valid frame exists.
 
     STRICT: `release` must be a dict whose `payload_hex` / `token_hex` are hex
-    strings decoding to EXACTLY 176 and 96 bytes. Anything else -> None, and
+    strings decoding to EXACTLY 184 and 96 bytes. Anything else -> None, and
     the relay publishes NOTHING — the verifying motor consumer then starves
     into its decel-to-zero, the same fail-closed outcome as a verifier with no
     signer provisioned. Never publish a "best effort" frame: the consumer's

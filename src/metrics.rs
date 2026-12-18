@@ -296,6 +296,15 @@ pub struct FleetSafetyMetrics {
     /// #793 F6 — total `/metrics` scrapes served (a liveness/observability
     /// signal: a scraper that stops is detectable as this flat-lining).
     metrics_scrapes: AtomicU64,
+    /// #1030 — deny-arm audit-writer GROUP COMMITS (multi-row transactions) and
+    /// the rows they carried. `rows / commits` is the realised batching factor;
+    /// both stay 0 while the queue never backs up (a lone job is a one-row write).
+    audit_batch_commits: AtomicU64,
+    audit_batch_rows: AtomicU64,
+    /// #1030 — group commits whose transaction FAILED and were replayed one row
+    /// at a time (so one bad row cannot take its neighbours down). MUST be 0 in a
+    /// healthy deployment.
+    audit_batch_fallbacks: AtomicU64,
     /// WP-05 (MGA G-10) — end-to-end HTTP request latency on the verifier
     /// plane (recorded by the binary's request-observability middleware,
     /// OUTSIDE the pure verdict kernel; includes posture-gate denials and
@@ -366,6 +375,27 @@ impl FleetSafetyMetrics {
     /// live peer heartbeat was advancing).
     pub fn record_ha_promotion_abort(&self) {
         self.ha_promotion_aborts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// #1030 — count one committed audit-writer group commit of `rows` rows.
+    pub fn record_audit_batch_commit(&self, rows: usize) {
+        self.audit_batch_commits.fetch_add(1, Ordering::Relaxed);
+        self.audit_batch_rows
+            .fetch_add(rows as u64, Ordering::Relaxed);
+    }
+
+    /// #1030 — count a failed group commit that fell back to one-row writes.
+    pub fn record_audit_batch_fallback(&self) {
+        self.audit_batch_fallbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// #1030 — `(commits, rows, fallbacks)` of the audit-writer group commit.
+    pub fn audit_batch_counts(&self) -> (u64, u64, u64) {
+        (
+            self.audit_batch_commits.load(Ordering::Relaxed),
+            self.audit_batch_rows.load(Ordering::Relaxed),
+            self.audit_batch_fallbacks.load(Ordering::Relaxed),
+        )
     }
 
     #[cfg(test)]
@@ -581,6 +611,31 @@ impl FleetSafetyMetrics {
             "counter",
             "Total /metrics scrapes served by this instance",
             &[("", self.metrics_scrapes.load(Ordering::Relaxed))],
+        );
+        // #1030 — audit-writer group commit (batching factor + fallbacks).
+        family(
+            &mut out,
+            "audit_batch_commits_total",
+            "counter",
+            "Deny-arm audit-writer group commits (several queued audit rows in ONE \
+             transaction) (#1030)",
+            &[("", self.audit_batch_commits.load(Ordering::Relaxed))],
+        );
+        family(
+            &mut out,
+            "audit_batch_rows_total",
+            "counter",
+            "Audit rows written through audit-writer group commits (#1030); \
+             rows/commits is the realised batching factor",
+            &[("", self.audit_batch_rows.load(Ordering::Relaxed))],
+        );
+        family(
+            &mut out,
+            "audit_batch_fallbacks_total",
+            "counter",
+            "Audit-writer group commits whose transaction failed and were replayed \
+             one row at a time (#1030) — MUST be 0 in a healthy deployment",
+            &[("", self.audit_batch_fallbacks.load(Ordering::Relaxed))],
         );
         // #793 F6 — the inner Degraded/kinematic actuator gate's DenyBreach
         // denials by DenyCode. A bounded, fixed-cardinality family: one series
@@ -947,6 +1002,9 @@ mod fleet_metrics_tests {
             "post_incident_write_failures_total",
             "incident_durability_failures_total",
             "command_source_write_failures_total",
+            "audit_batch_commits_total",
+            "audit_batch_rows_total",
+            "audit_batch_fallbacks_total",
         ] {
             assert!(
                 text.contains(&format!("# HELP kirra_{family} ")),
@@ -1123,6 +1181,9 @@ mod fleet_metrics_tests {
         m.record_gate_denial(GateDenialReason::LockedOut);
         m.record_gate_denial(GateDenialReason::LockedOut);
         m.record_ha_promotion();
+        m.record_audit_batch_commit(3);
+        m.record_audit_batch_commit(4);
+        m.record_audit_batch_fallback();
 
         let text = m.format_prometheus("n", &snap(FleetPosture::Nominal, false));
         for expected in [
@@ -1138,6 +1199,9 @@ mod fleet_metrics_tests {
             "kirra_post_incident_write_failures_total{node_id=\"n\"} 13\n",
             "kirra_incident_durability_failures_total{node_id=\"n\"} 15\n",
             "kirra_command_source_write_failures_total{node_id=\"n\"} 14\n",
+            "kirra_audit_batch_commits_total{node_id=\"n\"} 2\n",
+            "kirra_audit_batch_rows_total{node_id=\"n\"} 7\n",
+            "kirra_audit_batch_fallbacks_total{node_id=\"n\"} 1\n",
         ] {
             assert!(
                 text.contains(expected),

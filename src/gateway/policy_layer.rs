@@ -48,7 +48,7 @@ fn now_ms() -> u64 {
 /// actuator-envelope gate.
 ///
 /// Auth-M1: this delegates to `resolve_posture_with_reason` at the single TTL
-/// authority (`POSTURE_CACHE_TTL_MS`), so a STALE cache fails closed to LockedOut
+/// authority (`svc.posture_cache_ttl_ms` = `POSTURE_CACHE_TTL_MS` in production, #1226), so a STALE cache fails closed to LockedOut
 /// here too — not just empty/poisoned. Previously the inner gate served a stale
 /// `Nominal`/`Degraded` as current and relied entirely on the outer
 /// `enforce_posture_routing` gate to catch staleness; now the inner safety gate is
@@ -60,7 +60,7 @@ fn now_ms() -> u64 {
 fn resolve_posture(svc: &ServiceState) -> FleetPosture {
     let (posture, _reason) = crate::posture_engine_v2::resolve_posture_with_reason(
         &svc.posture_cache,
-        crate::posture_cache::POSTURE_CACHE_TTL_MS,
+        svc.posture_cache_ttl_ms,
     );
     posture
 }
@@ -166,7 +166,7 @@ pub struct EnforcementOutcome {
 /// Evidence/proposal identity supplied with an actuator request.
 ///
 /// This metadata has no authority by itself. After fail-closed validation, the
-/// governor binds it into the signed V2 motor-release payload.
+/// governor binds it into the signed V2 (or, with `consumer_epoch`, V3) payload.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ActuatorReleaseBinding {
     pub scan_sequence: u64,
@@ -202,13 +202,16 @@ pub struct ValidatedActuatorReleaseBinding {
     pub profile_digest: [u8; 32],
     pub evidence_digest: [u8; 32],
     pub proposal_digest: [u8; 32],
+    /// #1230 Part A — `Some` → mint V3 bound to this consumer epoch.
+    pub consumer_epoch: Option<std::num::NonZeroU64>,
 }
 
 impl ActuatorReleaseBinding {
-    fn validate(&self) -> Option<ValidatedActuatorReleaseBinding> {
+    fn validate(&self, consumer_epoch: Option<u64>) -> Option<ValidatedActuatorReleaseBinding> {
         if self.scan_sequence == 0
             || self.tracker_generation == 0
             || self.camera_sequence == Some(0)
+            || consumer_epoch == Some(0)
         {
             return None;
         }
@@ -220,6 +223,7 @@ impl ActuatorReleaseBinding {
             profile_digest: decode_lowercase_sha256(&self.profile_digest)?,
             evidence_digest: decode_lowercase_sha256(&self.evidence_digest)?,
             proposal_digest: decode_lowercase_sha256(&self.proposal_digest)?,
+            consumer_epoch: consumer_epoch.and_then(std::num::NonZeroU64::new),
         })
     }
 }
@@ -235,6 +239,11 @@ pub struct ActuatorMotionCommandRequest {
 
     #[serde(default)]
     pub release_binding: Option<ActuatorReleaseBinding>,
+
+    /// #1230 Part A: the consumer's per-boot epoch (relayed beside the verbatim
+    /// binding). Present → mint V3; absent → V2. 0 / non-u64 / no binding → 400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer_epoch: Option<u64>,
 }
 
 /// The enforcement action a 200 response carries (deny is a 4xx, not a 200).
@@ -416,7 +425,11 @@ pub async fn enforce_actuator_safety_envelope(
         serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
 
     let validated_release_binding = match actuator_request.release_binding.as_ref() {
-        Some(binding) => Some(binding.validate().ok_or(StatusCode::BAD_REQUEST)?),
+        Some(b) => Some(
+            b.validate(actuator_request.consumer_epoch)
+                .ok_or(StatusCode::BAD_REQUEST)?,
+        ),
+        None if actuator_request.consumer_epoch.is_some() => return Err(StatusCode::BAD_REQUEST),
         None => None,
     };
 
@@ -560,6 +573,7 @@ pub async fn enforce_actuator_safety_envelope(
             let serialized = serde_json::to_vec(&ActuatorMotionCommandRequest {
                 command: clamped_cmd,
                 release_binding: actuator_request.release_binding.clone(),
+                consumer_epoch: actuator_request.consumer_epoch,
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             parts
@@ -580,6 +594,7 @@ pub async fn enforce_actuator_safety_envelope(
             let serialized = serde_json::to_vec(&ActuatorMotionCommandRequest {
                 command: clamped_cmd,
                 release_binding: actuator_request.release_binding.clone(),
+                consumer_epoch: actuator_request.consumer_epoch,
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             parts.extensions.insert(EnforcementOutcome::clamp_steering(
@@ -608,6 +623,7 @@ pub async fn enforce_actuator_safety_envelope(
             let serialized = serde_json::to_vec(&ActuatorMotionCommandRequest {
                 command: clamped_cmd,
                 release_binding: actuator_request.release_binding.clone(),
+                consumer_epoch: actuator_request.consumer_epoch,
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             parts.extensions.insert(EnforcementOutcome::clamp_both(

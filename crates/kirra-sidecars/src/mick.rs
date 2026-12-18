@@ -150,6 +150,7 @@ pub enum IntentOutcome {
 /// serve loop that drives it.
 pub struct IntentService<M: ModelClient> {
     brain: LlmBrain<M>,
+    literal_sim_stop: bool,
     limiter: RateLimiter,
     last: Option<AcceptedIntent>,
     seq: u64,
@@ -165,12 +166,19 @@ impl<M: ModelClient> IntentService<M> {
     pub fn new(brain: LlmBrain<M>) -> Self {
         Self {
             brain,
+            literal_sim_stop: false,
             limiter: RateLimiter::new(MICK_RATE_BURST, MICK_RATE_PER_S),
             last: None,
             seq: 0,
             non_motion_fenced: 0,
             announced_kind: None,
         }
+    }
+
+    /// The local workbench simulator has no model server. Admit only its
+    /// canonical stop phrase directly through the existing sequenced latch.
+    pub fn enable_simulator_stop(&mut self) {
+        self.literal_sim_stop = true;
     }
 
     /// Handle one typed-text request at `now_ms`. On success the accepted
@@ -182,6 +190,17 @@ impl<M: ModelClient> IntentService<M> {
         req: &IntentRequest,
         now_ms: u64,
     ) -> Result<IntentOutcome, &'static str> {
+        self.handle_text_with_clock(req, || now_ms)
+    }
+
+    /// Sample the service clock at receipt for rate limiting and again at
+    /// acceptance, after inference or resolution, for the published latch.
+    pub fn handle_text_with_clock(
+        &mut self,
+        req: &IntentRequest,
+        clock: impl Fn() -> u64,
+    ) -> Result<IntentOutcome, &'static str> {
+        let now_ms = clock();
         if !self.limiter.admit(now_ms) {
             return Err("MICK_RATE_LIMITED");
         }
@@ -211,7 +230,11 @@ impl<M: ModelClient> IntentService<M> {
             // it consumed, so a stalled seq is a no-op there by construction.
             return Ok(IntentOutcome::NonMotion(kind));
         }
-        let (intent, slice) = self.brain.decide_request(&ctx, &req.text)?;
+        let (intent, slice) = if self.literal_sim_stop && req.text == "mick stop" {
+            (MickIntent::Hold, r#"{"intent":"hold"}"#.to_owned())
+        } else {
+            self.brain.decide_request(&ctx, &req.text)?
+        };
         // The slice must stand alone as a JSON object for verbatim
         // re-publication (`to_wire`). `parse_llm_json` guarantees this; if
         // that invariant ever breaks, refuse LOUDLY here — an unpublishable
@@ -225,7 +248,7 @@ impl<M: ModelClient> IntentService<M> {
         self.seq += 1;
         let accepted = AcceptedIntent {
             seq: self.seq,
-            at_ms: now_ms,
+            at_ms: clock(),
             intent_json: slice,
         };
         self.last = Some(accepted.clone());
@@ -260,6 +283,23 @@ mod tests {
             text: text.to_string(),
             context: None,
         }
+    }
+
+    #[test]
+    fn literal_simulator_stop_latches_only_the_exact_phrase_without_a_model() {
+        let mut svc = service("unusable model output");
+        assert!(svc.handle_text(&req("mick stop"), 1000).is_err());
+        svc.enable_simulator_stop();
+        assert!(svc.handle_text(&req("mick do not stop"), 2000).is_err());
+        assert!(svc.last().is_none());
+        let Ok(IntentOutcome::Accepted(MickIntent::Hold, accepted)) =
+            svc.handle_text(&req("mick stop"), 3000)
+        else {
+            panic!("expected an admitted simulator hold");
+        };
+        assert_eq!(accepted.seq, 1);
+        assert_eq!(accepted.at_ms, 3000);
+        assert_eq!(svc.last(), Some(&accepted));
     }
 
     #[test]
