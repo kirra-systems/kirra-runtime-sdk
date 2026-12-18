@@ -204,8 +204,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          targets: wasm32-unknown-unknown
       - name: cargo test (native; mirrors the browser call path)
         working-directory: tools/wasm-verdict
         # Serial: the shim writes one shared `static mut OUT` buffer, exactly as
@@ -213,7 +211,12 @@ jobs:
         run: cargo test --locked -- --test-threads=1
       - name: cargo build (the wasm32 release target the website ships)
         working-directory: tools/wasm-verdict
-        run: cargo build --locked --release --target wasm32-unknown-unknown
+        # `rustup target add` here, not via the toolchain action: this dir walks
+        # up to the repo's rust-toolchain.toml pin, so the target must land on
+        # THAT toolchain, not on the action's `stable`.
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown
 
   parko-openvino:
     name: Parko OpenVINO Backend Tests (pip openvino-2025.1)
