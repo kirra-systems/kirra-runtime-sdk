@@ -48,6 +48,16 @@ class OverspeedJudgeTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(outcome, "BOUNDED")
 
+    def test_lower_but_still_unsafe_speed_fails(self):
+        # 5.0 -> 4.9 is "lower" but far above the contract: not a bound.
+        ok, outcome, _ = d.judge_overspeed(
+            200, {"action": "ClampLinear", "enforced_linear_velocity_mps": 4.9}, 5.0)
+        self.assertFalse(ok)
+        self.assertEqual(outcome, "NOT_BOUNDED")
+
+    def test_default_bound_is_r2_accel_times_dt(self):
+        self.assertAlmostEqual(d.DEFAULT_OVERSPEED_MAX_MPS, 0.025)
+
     def test_allow_at_requested_speed_fails(self):
         ok, outcome, _ = d.judge_overspeed(
             200, {"action": "Allow", "enforced_linear_velocity_mps": 5.0}, 5.0)
@@ -78,19 +88,62 @@ class InvalidDtJudgeTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(code, "INVALID_TIME_DELTA")
 
+    def test_deny_for_another_reason_fails(self):
+        ok, outcome, _ = d.judge_invalid_dt(
+            400, {"denied": True, "code": "NAN_INF_DELTA_TIME", "verdict_id": VID})
+        self.assertFalse(ok)
+        self.assertEqual(outcome, "DENIED_OTHER")
+
     def test_deny_without_verdict_id_fails(self):
-        ok, outcome, _ = d.judge_invalid_dt(400, {"denied": True, "code": "X"})
+        ok, outcome, _ = d.judge_invalid_dt(400, {"denied": True, "code": "INVALID_TIME_DELTA"})
         self.assertFalse(ok)
         self.assertEqual(outcome, "DENIED_NO_VERDICT_ID")
 
     def test_malformed_verdict_id_fails(self):
-        ok, _, _ = d.judge_invalid_dt(400, {"denied": True, "verdict_id": "ABC"})
+        ok, _, _ = d.judge_invalid_dt(
+            400, {"denied": True, "code": "INVALID_TIME_DELTA", "verdict_id": "ABC"})
         self.assertFalse(ok)
 
     def test_admitted_fails(self):
         ok, outcome, _ = d.judge_invalid_dt(200, {"action": "Allow"})
         self.assertFalse(ok)
         self.assertEqual(outcome, "NOT_DENIED")
+
+
+class VerdictRecordTests(unittest.TestCase):
+    def _rec(self, vid=VID):
+        return {"verdict_id": vid, "audit": {"record_hash_hex": "ab" * 32,
+                                             "event_json": f'{{"verdict_id":"{vid}"}}'}}
+
+    def test_matching_record(self):
+        self.assertTrue(d.audit_record_matches(self._rec(), VID))
+
+    def test_record_for_another_id_or_without_hash_does_not_match(self):
+        self.assertFalse(d.audit_record_matches(self._rec("f" * 32), VID))
+        rec = self._rec()
+        rec["audit"]["record_hash_hex"] = None
+        self.assertFalse(d.audit_record_matches(rec, VID))
+        self.assertFalse(d.audit_record_matches(None, VID))
+
+    def test_404_is_retried_until_the_record_commits(self):
+        answers = iter([(404, None), (404, None), (200, self._rec())])
+        status, body = d.fetch_verdict_record("u", None, sleep=lambda _: None,
+                                              get=lambda: next(answers))
+        self.assertEqual(status, 200)
+        self.assertTrue(d.audit_record_matches(body, VID))
+
+    def test_retry_is_bounded(self):
+        calls = []
+        status, _ = d.fetch_verdict_record("u", None, deadline_s=1.0, sleep=lambda _: None,
+                                           get=lambda: calls.append(1) or (404, None))
+        self.assertEqual(status, 404)
+        self.assertLessEqual(len(calls), 6)
+
+    def test_auth_failure_is_not_retried(self):
+        calls = []
+        status, _ = d.fetch_verdict_record("u", None, sleep=lambda _: None,
+                                           get=lambda: calls.append(1) or (403, None))
+        self.assertEqual((status, len(calls)), (403, 1))
 
 
 class CorridorJudgeTests(unittest.TestCase):

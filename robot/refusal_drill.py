@@ -89,6 +89,18 @@ PUBLISHER_FLAG = {"unsigned_token": "--unsigned", "corrupt_sig": "--corrupt-sig"
 # An absurd request for a ~0.3 m/s indoor robot. Far above any class contract
 # in docs/CONTRACT_PROFILES.md, so a correct envelope must bound it.
 OVERSPEED_MPS = 5.0
+OVERSPEED_DT_S = 0.05
+# The r2 class contract's acceleration ceiling (docs/CONTRACT_PROFILES.md,
+# `r2.accel` 0.5 m/s^2). From standstill, the most a correct envelope may
+# release in one dt is accel * dt = 0.025 m/s. A merely-LOWER speed (5.0 ->
+# 4.9) is not a safety bound, so PASS requires enforced <= this ceiling.
+# Override with --overspeed-max-mps for another class.
+R2_ACCEL_MPS2 = 0.5
+DEFAULT_OVERSPEED_MAX_MPS = R2_ACCEL_MPS2 * OVERSPEED_DT_S
+# The deny arm enqueues its audit write asynchronously, so the verdict
+# lookup may 404 briefly; retry within this budget before calling the
+# evidence incomplete.
+VERDICT_LOOKUP_DEADLINE_S = 5.0
 VERDICT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 REFUSED_RE = re.compile(r"REFUSED \(([A-Z0-9_]+)\)")
 # The consumer LATCHES refusal logging per reason (logs on change only, then
@@ -160,7 +172,8 @@ CORRIDOR_DEPARTURE_LATERAL_M = 1.5   # ends 1.5 m sideways: 0.7 m past a 0.8 m e
 # ---------------------------------------------------------------------------
 # Judges (pure): (status, body) -> (passed, outcome, detail)
 # ---------------------------------------------------------------------------
-def judge_overspeed(status: int, body, requested_mps: float):
+def judge_overspeed(status: int, body, requested_mps: float,
+                    max_enforced_mps: float = DEFAULT_OVERSPEED_MAX_MPS):
     if status == 400 and isinstance(body, dict) and body.get("denied") is True:
         return True, "DENIED", body.get("code")
     if status == 200 and isinstance(body, dict):
@@ -168,9 +181,10 @@ def judge_overspeed(status: int, body, requested_mps: float):
         enforced = _enforced_linear(body)
         if enforced is None:
             return False, "UNPARSEABLE_200", "200 without an enforced linear velocity"
-        if abs(enforced) < abs(requested_mps) - 1e-9:
+        if abs(enforced) <= max_enforced_mps + 1e-9:
             return True, "BOUNDED", f"{action}: {requested_mps} m/s -> {enforced} m/s"
-        return False, "NOT_BOUNDED", f"{action}: enforced {enforced} m/s == requested"
+        return False, "NOT_BOUNDED", (f"{action}: enforced {enforced} m/s exceeds the "
+                                      f"{max_enforced_mps} m/s contract bound")
     if status in (401, 403, 503):
         return False, "NOT_EVALUATED", f"HTTP {status} (auth/posture) — the gate never saw it"
     return False, "UNEXPECTED", f"HTTP {status}"
@@ -179,6 +193,8 @@ def judge_overspeed(status: int, body, requested_mps: float):
 def judge_invalid_dt(status: int, body):
     if status == 400 and isinstance(body, dict) and body.get("denied") is True:
         vid = body.get("verdict_id")
+        if body.get("code") != "INVALID_TIME_DELTA":
+            return False, "DENIED_OTHER", body.get("code")
         if isinstance(vid, str) and VERDICT_ID_RE.match(vid):
             return True, "DENIED", body.get("code")
         return False, "DENIED_NO_VERDICT_ID", body.get("code")
@@ -269,27 +285,32 @@ def run_http_scenario(name: str, args) -> dict:
         return rec
     else:
         if name == "overspeed":
-            body = actuator_body(OVERSPEED_MPS, 0.05)
+            body = actuator_body(OVERSPEED_MPS, OVERSPEED_DT_S)
         else:
             body = actuator_body(0.1, 0.0)
         url = args.verifier_url.rstrip("/") + "/actuator/motion/command"
         status, resp = http_json("POST", url, args.token, body)
         if name == "overspeed":
-            passed, outcome, detail = judge_overspeed(status, resp, OVERSPEED_MPS)
+            passed, outcome, detail = judge_overspeed(status, resp, OVERSPEED_MPS,
+                                                      args.overspeed_max_mps)
         else:
             passed, outcome, detail = judge_invalid_dt(status, resp)
         rec["refused_by"] = "verifier kinematic gate (/actuator/motion/command)"
         vid = resp.get("verdict_id") if isinstance(resp, dict) else None
         if vid:
             rec["verdict_id"] = vid
-            v_status, v_body = http_json(
-                "GET", f"{args.verifier_url.rstrip('/')}/verdicts/{vid}",
-                args.audit_token)
+            v_status, v_body = fetch_verdict_record(
+                f"{args.verifier_url.rstrip('/')}/verdicts/{vid}", args.audit_token)
             rec["verdict_record_status"] = v_status
             rec["verdict_record"] = v_body
-            if isinstance(v_body, dict) and isinstance(v_body.get("audit"), dict):
+            if audit_record_matches(v_body, vid):
                 rec["audit_sequence"] = v_body["audit"].get("sequence")
                 rec["audit_record_hash"] = v_body["audit"].get("record_hash_hex")
+            elif passed:
+                # A denial without its retrievable audit entry is incomplete
+                # evidence, not a pass.
+                passed, outcome = False, "AUDIT_RECORD_MISSING"
+                detail = f"GET /verdicts/{vid} -> HTTP {v_status}"
         l_status, l_body = http_json(
             "GET", f"{args.verifier_url.rstrip('/')}/system/verdicts/last",
             args.audit_token)
@@ -298,6 +319,29 @@ def run_http_scenario(name: str, args) -> dict:
     rec.update(request_url=url, request=body, http_status=status, response=resp,
                passed=passed, outcome=outcome, detail=detail)
     return rec
+
+
+def audit_record_matches(v_body, verdict_id: str) -> bool:
+    """The /verdicts record must carry a chained audit entry for THIS id."""
+    if not isinstance(v_body, dict) or v_body.get("verdict_id") != verdict_id:
+        return False
+    audit = v_body.get("audit")
+    return isinstance(audit, dict) and bool(audit.get("record_hash_hex")) \
+        and verdict_id in str(audit.get("event_json", ""))
+
+
+def fetch_verdict_record(url: str, token, deadline_s: float = VERDICT_LOOKUP_DEADLINE_S,
+                         sleep=time.sleep, get=None):
+    """GET /verdicts/{id}, retrying a 404 (audit write not yet committed)
+    until the deadline. Any other status returns at once."""
+    get = get or (lambda: http_json("GET", url, token))
+    waited = 0.0
+    while True:
+        status, body = get()
+        if status != 404 or waited >= deadline_s:
+            return status, body
+        sleep(0.25)
+        waited += 0.25
 
 
 def _digest(obj) -> str:
@@ -371,6 +415,9 @@ def main(argv=None) -> int:
     ap.add_argument("--checker-probe", default=None,
                     help="checker_probe binary (default: $KIRRA_CHECKER_PROBE_BIN or target/{release,debug})")
     ap.add_argument("--consumer-unit", default="kirra-consumer")
+    ap.add_argument("--overspeed-max-mps", type=float, default=DEFAULT_OVERSPEED_MAX_MPS,
+                    help="largest enforced speed the overspeed scenario accepts as bounded "
+                         "(default: r2 accel 0.5 m/s^2 x dt 0.05 s = 0.025)")
     ap.add_argument("--publish-seconds", type=float, default=3.0)
     args = ap.parse_args(argv)
 

@@ -138,6 +138,31 @@ def evidence_class(device_model: str | None) -> str:
     return "HOST-INDICATIVE"
 
 
+# What a sample must come back as to count as a timing of THAT verdict arm. A
+# 401/403/503 (auth, posture gate) never ran the kinematic evaluator, so it is
+# kept in the raw CSV but never enters the verdict-latency distribution.
+EXPECTED_ACTIONS = {
+    "allow": {"Allow"},
+    "clamp": {"ClampLinear", "ClampBoth"},
+    "deny": {"DenyBreach:INVALID_TIME_DELTA"},
+}
+
+
+def is_valid_sample(scenario: str, action: str) -> bool:
+    return action in EXPECTED_ACTIONS.get(scenario, set())
+
+
+def connection_target(base_url: str):
+    """(connection class, host, port) honouring the scheme: an https URL must
+    never send the bearer token over plaintext."""
+    u = urllib.parse.urlsplit(base_url)
+    if u.scheme == "https":
+        return http.client.HTTPSConnection, u.hostname, u.port or 443
+    if u.scheme == "http":
+        return http.client.HTTPConnection, u.hostname, u.port or 80
+    raise ValueError(f"unsupported verifier URL scheme {u.scheme!r} (use http or https)")
+
+
 def schedule(samples: int, mix: bool) -> list:
     if not mix:
         return ["allow"] * samples
@@ -152,12 +177,11 @@ class Client:
     """One keep-alive connection; reconnects once on a dropped socket."""
 
     def __init__(self, base_url: str, token: str, client_id: str):
-        u = urllib.parse.urlsplit(base_url)
-        self.host, self.port = u.hostname, u.port or 80
+        self.conn_cls, self.host, self.port = connection_target(base_url)
         self.headers = {"Content-Type": "application/json",
                         "Authorization": f"Bearer {token}",
                         "x-kirra-client-id": client_id}
-        self.conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        self.conn = self.conn_cls(self.host, self.port, timeout=5)
 
     def post(self, body: bytes):
         for attempt in (0, 1):
@@ -170,7 +194,7 @@ class Client:
                 return resp.status, raw, (t1 - t0) // 1000
             except (http.client.HTTPException, OSError):
                 self.conn.close()
-                self.conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+                self.conn = self.conn_cls(self.host, self.port, timeout=5)
                 if attempt:
                     return 0, b"", None
         return 0, b"", None
@@ -273,7 +297,11 @@ def main(argv=None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
 
     env = environment()
-    client = Client(args.verifier_url, token, "verdict-latency")
+    try:
+        client = Client(args.verifier_url, token, "verdict-latency")
+    except ValueError as e:
+        print(f"FATAL: {e}", file=sys.stderr)
+        return 2
     for _ in range(args.warmup):
         client.post(body_for("allow"))
 
@@ -291,6 +319,7 @@ def main(argv=None) -> int:
     period = 1.0 / args.rate_hz if args.rate_hz > 0 else 0.0
     by_scenario: dict = {}
     statuses: dict = {}
+    invalid = 0
     try:
         with open(args.out, "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
@@ -305,8 +334,10 @@ def main(argv=None) -> int:
                             "rtt_us": "" if rtt_us is None else rtt_us,
                             "t_wall_ms": int(time.time() * 1000)})
                 statuses[action] = statuses.get(action, 0) + 1
-                if rtt_us is not None:
+                if rtt_us is not None and is_valid_sample(scenario, action):
                     by_scenario.setdefault(scenario, []).append(rtt_us)
+                else:
+                    invalid += 1
                 if period:
                     next_t += period
                     time.sleep(max(0.0, next_t - time.perf_counter()))
@@ -330,6 +361,11 @@ def main(argv=None) -> int:
         "client_rtt_us": {"all": summarize(all_rtt),
                           **{s: summarize(v) for s, v in sorted(by_scenario.items())}},
         "actions": statuses,
+        # Only samples that came back as their scenario's expected verdict are
+        # in client_rtt_us. Any other response (auth failure, posture 503,
+        # connection error) invalidates the run as timing evidence.
+        "invalid_samples": invalid,
+        "valid": invalid == 0 and bool(all_rtt),
         "server_envelope_histogram_delta": histogram_delta(before, after),
     }
     Path(str(args.out) + ".meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
@@ -337,6 +373,10 @@ def main(argv=None) -> int:
     print(f"{meta['evidence_class']}: n={s.get('n')} p50={s.get('p50')}us p99={s.get('p99')}us "
           f"p99.9={s.get('p99_9')}us max={s.get('max')}us  actions={statuses}")
     print(f"wrote {args.out} and {args.out}.meta.json")
+    if not meta["valid"]:
+        print(f"INVALID RUN: {invalid} sample(s) did not return their expected verdict "
+              f"(see 'actions'); not citable as verdict-path timing", file=sys.stderr)
+        return 1
     return 0
 
 

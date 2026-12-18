@@ -77,6 +77,26 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(set(v.schedule(8, False)), {"allow"})
         self.assertEqual(len(v.schedule(5, True)), 5)
 
+    def test_only_expected_verdicts_are_valid_samples(self):
+        self.assertTrue(v.is_valid_sample("allow", "Allow"))
+        self.assertTrue(v.is_valid_sample("clamp", "ClampLinear"))
+        self.assertTrue(v.is_valid_sample("deny", "DenyBreach:INVALID_TIME_DELTA"))
+        for scenario in v.SCENARIOS:
+            self.assertFalse(v.is_valid_sample(scenario, "HTTP_503"))
+            self.assertFalse(v.is_valid_sample(scenario, "HTTP_401"))
+            self.assertFalse(v.is_valid_sample(scenario, "CONNECTION_FAILED"))
+        self.assertFalse(v.is_valid_sample("allow", "ClampLinear"))
+
+    def test_https_url_never_downgrades_to_plaintext(self):
+        cls, host, port = v.connection_target("https://verifier.local")
+        self.assertIs(cls, v.http.client.HTTPSConnection)
+        self.assertEqual((host, port), ("verifier.local", 443))
+        cls, _, port = v.connection_target("http://localhost:8090")
+        self.assertIs(cls, v.http.client.HTTPConnection)
+        self.assertEqual(port, 8090)
+        with self.assertRaises(ValueError):
+            v.connection_target("ftp://x")
+
     def test_action_of(self):
         self.assertEqual(v.action_of(200, b'{"action":"Allow"}'), "Allow")
         self.assertEqual(v.action_of(400, b'{"denied":true,"code":"X"}'), "DenyBreach:X")

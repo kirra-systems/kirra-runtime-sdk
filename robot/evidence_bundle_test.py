@@ -71,7 +71,7 @@ class EndToEndTests(unittest.TestCase):
         timing = tmp / "t.csv"
         timing.write_text("seq,rtt_us\n0,100\n")
         Path(str(timing) + ".meta.json").write_text(json.dumps(
-            {"evidence_class": "TARGET-INDICATIVE", "client_rtt_us": {"all": {"n": 1, "p50": 100}},
+            {"evidence_class": "TARGET-INDICATIVE", "valid": True, "client_rtt_us": {"all": {"n": 1, "p50": 100}},
              "run_parameters": {"load_workers": 0, "cpu_stress": 0}}))
         video = tmp / "v.mp4"
         video.write_bytes(b"\x00" * 1024)
@@ -111,6 +111,43 @@ class EndToEndTests(unittest.TestCase):
             r = self._run(tmp / "bundle", *self._inputs(tmp, verdict_in_chain=False))
             self.assertEqual(r.returncode, 1)
             self.assertIn("not found in the exported chain", r.stdout)
+
+    def test_missing_refusals_jsonl_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            inputs = self._inputs(tmp, verdict_in_chain=True)
+            (inputs[1] / "refusals.jsonl").unlink()
+            r = self._run(tmp / "bundle", *inputs)
+            self.assertEqual(r.returncode, 2)
+            self.assertFalse((tmp / "bundle").exists())
+
+    def test_duplicate_timing_basenames_are_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            export, ref, timing, video = self._inputs(tmp, verdict_in_chain=True)
+            other = tmp / "x"
+            other.mkdir()
+            (other / timing.name).write_text("seq,rtt_us\n")
+            r = subprocess.run(
+                [sys.executable, str(Path(b.__file__)), "--out", str(tmp / "bundle"),
+                 "--audit-export", str(export), "--refusals", str(ref),
+                 "--timing", str(timing), "--timing", str(other / timing.name)],
+                capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("share a file name", r.stderr)
+            self.assertFalse((tmp / "bundle").exists())
+
+    def test_invalid_timing_run_warns_and_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            inputs = self._inputs(tmp, verdict_in_chain=True)
+            meta = Path(str(inputs[2]) + ".meta.json")
+            m = json.loads(meta.read_text())
+            m["valid"] = False
+            meta.write_text(json.dumps(m))
+            r = self._run(tmp / "bundle", *inputs)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("not valid timing evidence", r.stdout)
 
     def test_never_overwrites(self):
         with tempfile.TemporaryDirectory() as t:

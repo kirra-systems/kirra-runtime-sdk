@@ -118,6 +118,15 @@ def verdict_ids_in_chain(verdict_ids: list, ordered: list) -> dict:
     return {vid: found.get(vid) for vid in verdict_ids}
 
 
+def duplicate_basenames(paths: list) -> list:
+    seen, dupes = set(), []
+    for p in paths:
+        if p.name in seen and p.name not in dupes:
+            dupes.append(p.name)
+        seen.add(p.name)
+    return dupes
+
+
 def refusal_verdict_ids(refusals_jsonl: Path) -> list:
     ids = []
     if refusals_jsonl.exists():
@@ -253,12 +262,22 @@ def main(argv=None) -> int:
         print(f"FATAL: {out} exists and is not empty — evidence is never overwritten", file=sys.stderr)
         return 2
     missing = [str(p) for p in [*args.video, *args.timing] if not p.exists()]
-    if args.refusals and not (args.refusals / "summary.json").exists():
-        missing.append(str(args.refusals / "summary.json"))
+    if args.refusals:
+        # Both: the verdict ids checked against the ledger come from
+        # refusals.jsonl, so a bundle without it would skip that check silently.
+        for name in ("refusals.jsonl", "summary.json"):
+            if not (args.refusals / name).exists():
+                missing.append(str(args.refusals / name))
     if args.audit_export and not args.audit_export.exists():
         missing.append(str(args.audit_export))
     if missing:
         print(f"FATAL: missing inputs: {missing}", file=sys.stderr)
+        return 2
+    collisions = duplicate_basenames(args.timing) + \
+        (duplicate_basenames(args.video) if args.copy_video else [])
+    if collisions:
+        print(f"FATAL: inputs share a file name and would overwrite each other in the "
+              f"bundle: {collisions} — rename them first", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
 
@@ -299,7 +318,7 @@ def main(argv=None) -> int:
                 shutil.copy2(meta_path, out / "timing" / meta_path.name)
                 meta = json.loads(meta_path.read_text())
                 rp = meta.get("run_parameters", {})
-                rec.update(evidence_class=meta.get("evidence_class"),
+                rec.update(evidence_class=meta.get("evidence_class"), valid=meta.get("valid"),
                            summary=meta.get("client_rtt_us", {}).get("all"),
                            load=f"{rp.get('load_workers')} / {rp.get('cpu_stress')}")
             manifest["timing"].append(rec)
@@ -345,6 +364,10 @@ def main(argv=None) -> int:
     for vid, hit in manifest.get("verdict_ids_in_chain", {}).items():
         if hit is None:
             problems.append(f"verdict_id {vid} not found in the exported chain")
+    for t in manifest["timing"]:
+        if t.get("valid") is not True:
+            problems.append(f"{t['file']} is not valid timing evidence (missing meta or "
+                            f"non-verdict responses in the run)")
     if args.refusals and not manifest["refusals"].get("all_passed"):
         problems.append("refusal drill did not pass every scenario")
     print(f"bundle written: {out} ({len(files) + 1} files)")
