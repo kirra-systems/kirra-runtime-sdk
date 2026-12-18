@@ -283,7 +283,7 @@ pub struct VehicleReq {
     pub lateral_clearance_target_m: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrajPt {
     pub x: f64,
     pub y: f64,
@@ -1157,37 +1157,8 @@ pub fn handle_plan_with_destinations(
         left: pts(&req.left),
         right: pts(&req.right),
     };
-    let objects: Vec<PerceivedObject> = req
-        .objects
-        .iter()
-        .map(|o| PerceivedObject {
-            id: o.id,
-            pos: Point { x_m: o.x, y_m: o.y },
-            velocity_mps: o.vx.hypot(o.vy),
-            heading_rad: o.vy.atan2(o.vx),
-            vel: Point {
-                x_m: o.vx,
-                y_m: o.vy,
-            },
-        })
-        .collect();
-
-    let pedestrians: Vec<PerceivedPedestrian> = req
-        .pedestrians
-        .iter()
-        .map(|pedestrian| PerceivedPedestrian {
-            id: pedestrian.id,
-            pos: Point {
-                x_m: pedestrian.x,
-                y_m: pedestrian.y,
-            },
-            vel: Point {
-                x_m: pedestrian.vx,
-                y_m: pedestrian.vy,
-            },
-            age_s: pedestrian.age_s,
-        })
-        .collect();
+    let objects = perceived_objects(req);
+    let pedestrians = perceived_pedestrians(req);
 
     let pedestrian_scene = PedestrianScene {
         pedestrians: &pedestrians,
@@ -1420,6 +1391,137 @@ pub fn handle_plan_with_destinations(
         reason_code: reason.map(|r| r.code().to_string()),
         reason: reason.map(|r| r.explain().to_string()),
         destination: grounded.as_ref().map(destination_wire),
+    })
+}
+
+/// The request's tracked objects as the checker's `PerceivedObject`s. Shared by
+/// `/plan` and [`check_injected_trajectory`] so both judge the SAME world.
+fn perceived_objects(req: &PlanRequest) -> Vec<PerceivedObject> {
+    req.objects
+        .iter()
+        .map(|o| PerceivedObject {
+            id: o.id,
+            pos: Point { x_m: o.x, y_m: o.y },
+            velocity_mps: o.vx.hypot(o.vy),
+            heading_rad: o.vy.atan2(o.vx),
+            vel: Point {
+                x_m: o.vx,
+                y_m: o.vy,
+            },
+        })
+        .collect()
+}
+
+/// The request's tracked pedestrians as the checker's `PerceivedPedestrian`s.
+fn perceived_pedestrians(req: &PlanRequest) -> Vec<PerceivedPedestrian> {
+    req.pedestrians
+        .iter()
+        .map(|pedestrian| PerceivedPedestrian {
+            id: pedestrian.id,
+            pos: Point {
+                x_m: pedestrian.x,
+                y_m: pedestrian.y,
+            },
+            vel: Point {
+                x_m: pedestrian.vx,
+                y_m: pedestrian.vy,
+            },
+            age_s: pedestrian.age_s,
+        })
+        .collect()
+}
+
+/// The checker's verdict on an INJECTED trajectory (refusal drills).
+#[derive(Debug, Serialize)]
+pub struct InjectedCheck {
+    pub verdict: String,
+    /// `Accept` / `Clamp` → true; `MRCFallback` / `Pending` → false.
+    pub admitted: bool,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    /// Always `true`: like `/plan`, this is the slow-loop checker's verdict,
+    /// never actuation authority.
+    pub advisory: bool,
+}
+
+/// Run the slow-loop CHECKER on a caller-supplied trajectory, bypassing the
+/// doer — the refusal drill's "out of corridor" injection
+/// (`robot/refusal_drill.py`). The Occy planner never proposes a departure on
+/// its own, so demonstrating that the checker refuses one needs the departing
+/// proposal handed to it directly.
+///
+/// Same world construction and the same `validate_trajectory_slow_explained`
+/// call as `/plan` (corridor, objects, pedestrians, `vehicle_config`, Nominal,
+/// trusted frame). Deliberately NOT wired to any HTTP route: it is reached only
+/// through the offline `checker_probe` CLI, so it adds no network surface and
+/// this crate stays fenced from actuation. Non-finite input is a seam
+/// rejection (fail-closed), exactly like `/plan`.
+pub fn check_injected_trajectory(
+    req: &PlanRequest,
+    trajectory: &[TrajPt],
+) -> Result<InjectedCheck, SeamRejection> {
+    validate_finite(req)?;
+    if trajectory.iter().any(|p| {
+        ![p.x, p.y, p.heading, p.v, p.t]
+            .iter()
+            .all(|f| f.is_finite())
+    }) {
+        return Err(SeamRejection {
+            code: "NONFINITE_INPUT",
+            detail: "injected trajectory contains a NaN/Inf; refused at the seam".to_string(),
+        });
+    }
+    let corr = ReqCorridor {
+        left: pts(&req.left),
+        right: pts(&req.right),
+    };
+    let objects = perceived_objects(req);
+    let pedestrians = perceived_pedestrians(req);
+    let pedestrian_scene = PedestrianScene {
+        pedestrians: &pedestrians,
+        params: VruRssParams::default(),
+        barriers: &[],
+    };
+    let points: Vec<kirra_core::trajectory::TrajectoryPoint> = trajectory
+        .iter()
+        .map(|p| kirra_core::trajectory::TrajectoryPoint {
+            pose: Pose {
+                x_m: p.x,
+                y_m: p.y,
+                heading_rad: p.heading,
+            },
+            velocity_mps: p.v,
+            time_from_start_s: p.t,
+        })
+        .collect();
+    let (verdict, reason) = validate_trajectory_slow_explained(
+        &points,
+        &corr,
+        &objects,
+        &vehicle_config(req),
+        None,
+        FleetPosture::Nominal,
+        None,
+        None,
+        None,
+        Some(&pedestrian_scene),
+        FrameTrust::Trusted,
+    );
+    Ok(InjectedCheck {
+        verdict: match verdict {
+            TrajectoryVerdict::Accept => "Accept",
+            TrajectoryVerdict::Clamp => "Clamp",
+            TrajectoryVerdict::MRCFallback => "MRCFallback",
+            TrajectoryVerdict::Pending => "Pending",
+        }
+        .to_string(),
+        admitted: matches!(
+            verdict,
+            TrajectoryVerdict::Accept | TrajectoryVerdict::Clamp
+        ),
+        reason_code: reason.map(|r| r.code().to_string()),
+        reason: reason.map(|r| r.explain().to_string()),
+        advisory: true,
     })
 }
 
@@ -2360,5 +2462,92 @@ mod tests {
             sentence.len() > 40,
             "the sentence must be specific, not a generic marker: {sentence}"
         );
+    }
+}
+
+#[cfg(test)]
+mod injected_check_tests {
+    //! The refusal drill's out-of-corridor injection: the SAME world must
+    //! admit an in-corridor trajectory and refuse a departing one, so the
+    //! refusal is about the departure and not a checker that refuses everything.
+    use super::*;
+
+    fn r2_world() -> PlanRequest {
+        let xs = [-0.5, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        PlanRequest {
+            approach_place: false,
+            perception_frame_id: None,
+            ego: EgoReq {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+                speed: 0.0,
+            },
+            goal: Xy { x: 3.0, y: 0.0 },
+            cruise: 0.2,
+            left: xs.iter().map(|&x| [x, 0.8]).collect(),
+            right: xs.iter().map(|&x| [x, -0.8]).collect(),
+            objects: vec![],
+            pedestrians: vec![],
+            predicted_vrus: vec![],
+            vehicle: Some(VehicleReq {
+                class: Some("r2".to_string()),
+                wheelbase_m: Some(0.229),
+                half_length_m: Some(0.17),
+                half_width_m: Some(0.11),
+                max_speed_mps: Some(1.0),
+                max_steering_deg: Some(39.0),
+                rss_lateral_alignment_tolerance_m: Some(0.15),
+                lateral_clearance_target_m: Some(0.15),
+            }),
+            intent: None,
+            object_goal: None,
+            destination: None,
+            targets: vec![],
+            targets_stamp_ms: None,
+            now_ms: None,
+        }
+    }
+
+    /// 11 poses over 5 s at 0.2 m/s; `lateral_m` is the final sideways offset.
+    fn trajectory(lateral_m: f64) -> Vec<TrajPt> {
+        (0..=10)
+            .map(|i| {
+                let s = f64::from(i) / 10.0;
+                TrajPt {
+                    x: 2.0 * s,
+                    y: lateral_m * s * s,
+                    heading: (2.0 * lateral_m * s / 2.0).atan(),
+                    v: 0.2,
+                    t: 5.0 * s,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_corridor_trajectory_is_admitted() {
+        let check = check_injected_trajectory(&r2_world(), &trajectory(0.0)).expect("evaluated");
+        assert!(check.admitted, "{check:?}");
+        assert!(check.advisory);
+    }
+
+    #[test]
+    fn departing_trajectory_is_refused_as_containment_breach() {
+        let check = check_injected_trajectory(&r2_world(), &trajectory(1.5)).expect("evaluated");
+        assert!(!check.admitted, "{check:?}");
+        assert_eq!(check.verdict, "MRCFallback");
+        assert_eq!(
+            check.reason_code.as_deref(),
+            Some("TRAJECTORY_CONTAINMENT_BREACH")
+        );
+    }
+
+    #[test]
+    fn non_finite_injection_is_a_seam_rejection() {
+        let mut traj = trajectory(0.0);
+        traj[3].y = f64::NAN;
+        let rej = check_injected_trajectory(&r2_world(), &traj).expect_err("must refuse");
+        assert_eq!(rej.code, "NONFINITE_INPUT");
     }
 }
