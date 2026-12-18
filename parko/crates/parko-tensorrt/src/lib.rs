@@ -195,6 +195,11 @@ pub struct TrtBackend {
 }
 
 impl TrtBackend {
+    /// Validate the original session signature for fixed-shape detector use.
+    pub fn validate_detector_signature(&self) -> Result<(), BackendError> {
+        self.core.validate_detector_signature()
+    }
+
     /// Construct with the default config (resolved engine-cache path, full
     /// precision). Jetson-gated at runtime: needs a TensorRT-enabled ORT lib.
     pub fn new(model_path: &str) -> Result<Self, BackendError> {

@@ -165,18 +165,42 @@ and docs present, not the issue tracker.)
   lagging SPIs confirm the argument's residual assumptions still hold.
 - **The audit chain is the source of record.** Every SPI below is computed over
   events in the hash-chained `audit_log_chain` table (read via
-  `VerifierStore::load_all_posture_events`). Because the chain is hash-linked
+  `VerifierStore::visit_verified_audit_window`). Because the chain is hash-linked
   and signed, an SPI value is **tamper-evident**: it cannot be quietly lowered
   by deleting inconvenient events without breaking the chain.
 - **Integrity precondition.** An SPI rollup is only trustworthy if the chain
   verifies. Every rollup MUST first run `verify_audit_chain_full(Some(vk))` and
-  assert `chain_intact && signature_valid`; a failed verification is itself the
+  check `verified()` (linkage, signatures and anchor head); a failed verification is itself the
   highest-severity lagging SPI (SPI-G06) and **invalidates the rollup window**.
 - **WCET firewall.** The kinematic gateway hot path (`validate_vehicle_command`)
   is O(1) and writes **no** audit row per command — this is deliberate (SG-001/002
   WCET budget). SPIs about *gateway-level* clamps are therefore **gaps** (§5.3),
   not silent claims; command-disposition SPIs that *are* available come from the
   fabric/adapter layer, which audits each verdict outside the WCET path.
+
+#### Live verifier rollup
+
+An auditor can request `GET /system/audit/spi?since_ms=1000&until_ms=2000`
+over the same protected transport as `/system/audit/verify`. Both bounds are
+optional UTC epoch milliseconds. The lower bound is inclusive (default 0)
+and the upper bound exclusive (default open). Each request verifies the full
+local chain and reads the selected events in one SQLite snapshot on the
+blocking read path. Use this for periodic review, as cost scales with chain length.
+Pending writes and other nodes' ledgers are outside this snapshot.
+
+The report includes the head hash, full chain size, signed v2 row count,
+excluded row count, and `indicators` keyed by registry ID. Each entry reports
+a count or ratio, threshold, breach and reason for any unavailable value.
+Null thresholds await field calibration. Counts have no time or node-hour
+normalization. L05 and G01 count transitions by destination. L01 needs the
+Parko chain and L06 needs a defined recovery pairing rule. Neither is inferred
+from local totals. An empty window or any unsigned or legacy row in the window
+suppresses operational values. A missing denominator suppresses only that ratio.
+
+HTTP 400 indicates invalid bounds, 503 a missing verification key, and 500
+a failed query. A failed chain check returns 409 with G06 breached and all
+operational values null. A verified chain alone does not establish complete
+sensor coverage. Check each value's availability before using it.
 
 ### 5.2 SPI catalogue
 

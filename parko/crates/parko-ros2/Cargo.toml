@@ -123,3 +123,8 @@ proptest = "1"
 name = "parko_ros2_node"
 path = "src/bin/parko_ros2_node.rs"
 required-features = ["ros2"]
+
+[[bin]]
+name = "parko_detector_node"
+path = "src/bin/parko_detector_node.rs"
+required-features = ["ros2"]

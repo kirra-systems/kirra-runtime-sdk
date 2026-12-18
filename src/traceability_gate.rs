@@ -60,17 +60,24 @@ pub const DELEGATED_SGS: &[u8] = &[4, 5, 6];
 /// generated matrix stay in lock-step — a kernel-crate tag (under `crates/`) is
 /// now gated, not just documented.
 pub fn walk_safety_tags() -> Vec<SafetyTag> {
+    safety_tags_at(&workspace_root())
+}
+
+fn safety_tags_at(root: &Path) -> Vec<SafetyTag> {
     let mut tags = Vec::new();
-    visit_sources(&["src", "crates", "parko/crates"], |path, content| {
+    visit_sources(root, &["src", "crates", "parko/crates"], |path, content| {
         parse_file(path, content, &mut tags);
     });
     tags
 }
 
-fn visit_sources(roots: &[&str], mut visit: impl FnMut(&Path, &str)) {
-    let root = std::env::var("CARGO_MANIFEST_DIR")
+fn workspace_root() -> PathBuf {
+    std::env::var("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn visit_sources(root: &Path, roots: &[&str], mut visit: impl FnMut(&Path, &str)) {
     for &sub in roots {
         walk_rust_dir(&root.join(sub), &mut visit);
     }
@@ -106,8 +113,12 @@ fn walk_rust_dir(dir: &Path, visit: &mut impl FnMut(&Path, &str)) {
 /// extra fn names only ever admit a reference, never wrongly reject one.
 #[must_use]
 pub fn walk_test_fn_names() -> BTreeSet<String> {
+    test_fn_names_at(&workspace_root())
+}
+
+fn test_fn_names_at(root: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    visit_sources(&["src", "crates", "parko", "tests"], |_, content| {
+    visit_sources(root, &["src", "crates", "parko", "tests"], |_, content| {
         extract_fn_names(content, &mut names);
     });
     names
@@ -288,6 +299,33 @@ fn parse_safety_line(line: &str) -> Option<(Vec<u8>, String, Vec<String>)> {
 #[cfg(test)]
 mod ci_gate_tests {
     use super::*;
+
+    #[test]
+    fn source_scans_keep_distinct_roots_and_exclude_generated_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (dir, name) in [
+            ("src", "app"),
+            ("crates/a/src", "core"),
+            ("parko/crates/b/src", "control"),
+            ("parko/examples", "example"),
+            ("tests", "fixture"),
+            ("src/.hidden", "hidden"),
+            ("parko/crates/b/target", "generated"),
+            ("other", "unrelated"),
+        ] {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            let source = format!("// SAFETY: SG1 | REQ: {name} | TEST: {name}\nfn {name}() {{}}");
+            std::fs::write(path.join("sample.rs"), source).unwrap();
+        }
+        let tags: BTreeSet<_> = safety_tags_at(root).into_iter().map(|t| t.req).collect();
+        let expected = BTreeSet::from(["app", "core", "control"].map(String::from));
+        assert_eq!(tags, expected);
+        let mut names = expected;
+        names.extend(["example", "fixture"].map(String::from));
+        assert_eq!(test_fn_names_at(root), names);
+    }
 
     #[test]
     fn every_enforced_sg_has_at_least_one_tagged_site() {

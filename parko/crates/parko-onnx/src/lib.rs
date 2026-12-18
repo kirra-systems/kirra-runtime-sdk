@@ -22,6 +22,11 @@ pub struct OrtBackend {
 }
 
 impl OrtBackend {
+    /// Validate the original session signature for fixed-shape detector use.
+    pub fn validate_detector_signature(&self) -> Result<(), BackendError> {
+        self.core.validate_detector_signature()
+    }
+
     /// Construct with the default execution posture (single-threaded,
     /// bitwise-reproducible). The thread count is the only configurable knob;
     /// see [`OrtBackend::with_threads`].

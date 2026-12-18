@@ -35,6 +35,7 @@ pub mod image_shim;
 pub mod imu_shim;
 pub mod odometry_shim;
 pub mod ood_feed;
+pub mod perception;
 pub mod platform_profile;
 pub mod pointcloud2_shim;
 pub mod posture_state;
