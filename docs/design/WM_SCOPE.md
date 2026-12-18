@@ -4091,6 +4091,10 @@ line is part of this scope, not a footnote to it.
 
 ### Finding — `parko-kirra` is a checker that the dev-edge exclusion treats as a doer
 
+> **Resolved 2026-12-18** by `KIRRA-WM-FENCE-DEV-EDGE-001` /
+> [ADR-0043](../adr/0043-kirra-world-fence-dev-edge-doer-allowlist.md): option 2
+> below. The finding is kept as the reasoning behind the ruling.
+
 Surfaced by the Tier 2.5 placement survey and recorded **here rather than in
 §5.5**, because it is not Tier 2.5's to fix and folding it in would make that
 milestone's acceptance hostage to an unrelated question.
@@ -6322,3 +6326,64 @@ recommendation from how comparable stacks handle each).**
 Open: which detector feeds the R2 (nothing produces labelled detections there
 today), whether map-frame localization exists or only odometry, and which named
 places the robot's calibrated registry holds.
+
+### Three rulings from the issue tracker — 2026-12-18
+
+Ruled by **Justin Looney** on the recommendations in issues #1528, #1529 and
+#1536. Recorded here because rulings stay in this log; the issues are closed
+against this section.
+
+#### `KIRRA-WM-EVENTS-001` — event emission: the answers are fixed, nothing is built (#1528)
+
+This answers the ten questions `KIRRA-WM-TIER5-CQRS-001` required before any
+event code. It does **not** authorize event code: rule 1 still applies, and no
+consumer needs events today ("where is X?" is answered by asking).
+
+1. **Who may subscribe:** World-side processes and Mick's presentation path
+   only. Never a safety-closure crate (Fence B already refuses the dependency).
+2. **What an event is:** a notification that something changed. Not evidence,
+   and not a derived signal anyone may act on without asking the query engine.
+3. **Replayable:** no. The append-only log is the record; replay is a replay
+   of the log.
+4. **Durable:** no. A missed event is recovered by querying, never by redelivery.
+5. **May influence proposal generation:** no. A consumer that wants to plan
+   from a change asks a query through `QueryEngine`, under rule 5, like every
+   other reader.
+6. **May reach checker inputs:** no, under any circumstances.
+7. **Transport:** on the robot only (in-process or loopback). No fleet or network
+   transport without a new ruling.
+8. **Ordering:** by generation, as everything else in World is ordered.
+9. **Under compaction:** nothing to do — events are not stored.
+10. **The gate against a new outbound route gaining authority:** the
+    bidirectional fence and the answer-boundary check extend to every outbound
+    channel; an event channel is added to them in the same PR that creates it.
+
+#### `KIRRA-WM-OPERATOR-ASSERTION-001` — operator teaching gets its own writer class (#1529)
+
+Option (c) of the recommendation. This unblocks 5d; the build is tracked as its
+own issue and still needs a consumer under rule 1.
+
+- **Writer class:** `operator`, distinct from `sensor` and from the LLM's
+  candidate-only class (ADR-0040).
+- **Provenance:** cites the person who said it, never a sensor.
+- **Admission:** confirmed on write. It does not go through the candidate
+  path: the operator is already the only authorized adjudicator
+  (`KIRRA-WM-PROMOTION-001`), so requiring them to approve their own statement
+  would add a step and no check.
+- **Against sensed evidence:** it does not outrank later evidence. Freshness is
+  ruled per claim kind (`KIRRA-WM-FRESHNESS-POLICY-001`; the row is added with
+  the code, no default), and a later confirmed sensor observation of the same
+  subject supersedes it in current answers.
+- **Contradictions:** never resolved silently. `Explain` shows both the
+  assertion and the evidence that superseded it.
+- **Corrections:** a correction is a new assertion that supersedes the old one;
+  the log stays append-only.
+
+#### `KIRRA-WM-FENCE-DEV-EDGE-001` — Fence B names its doers (#1536)
+
+Option 2 of §11, recorded as
+[ADR-0043](../adr/0043-kirra-world-fence-dev-edge-doer-allowlist.md). Fence B now
+follows dev-dependency edges except onto four named doers (`kirra-planner`,
+`kirra-taj`, `kirra-sidecars`, `kirra-mick`). `parko-kirra` is walked, and so is
+any crate added later unless it is argued onto the list. Closure: 21 workspace
+packages from 10 roots, still **INTACT**.
