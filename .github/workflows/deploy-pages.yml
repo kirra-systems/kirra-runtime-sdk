@@ -61,7 +61,7 @@ jobs:
       # only, no backend). Never fails the deploy: on any error the site still
       # publishes and only the /console demo is unavailable.
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 20
       - name: Build console static demo
