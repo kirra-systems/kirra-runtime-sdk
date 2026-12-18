@@ -2,6 +2,11 @@
 
 > **Short version:** [`WM_DECISIONS.md`](WM_DECISIONS.md) lists every ruling and
 > the current state in one page. This file is the full dated log behind it.
+>
+> **Open work is tracked in GitHub issues**, labelled
+> [`kirra-world`](https://github.com/kirra-systems/kirra-runtime-sdk/issues?q=is%3Aopen+label%3Akirra-world)
+> (list in `WM_DECISIONS.md` → "Open work"). The unticked boxes below are the
+> history of how each item was reached; many were closed later in the log.
 
 | | |
 |---|---|
