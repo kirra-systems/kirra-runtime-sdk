@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use ort::{
     session::Session,
-    value::{Tensor, TensorElementType, ValueType},
+    tensor::TensorElementType,
+    value::{Tensor, ValueType},
 };
 
 use parko_core::backend::{BackendError, ModelHandle, PrecisionMode, TensorBatch, TensorStorage};
