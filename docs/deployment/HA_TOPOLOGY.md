@@ -2,6 +2,11 @@
 
 **Document ID:** KIRRA-DEPLOY-HA-TOPOLOGY-001
 **Status:** Active
+
+> **Frozen (2026-12-18): the Postgres backend.** #1030 is complete and single-robot
+> pilots run on SQLite, so the `postgres` feature takes no new features and its
+> `postgres-conformance` lane runs weekly in `.github/workflows/frozen-weekly.yml`.
+> See [`docs/FROZEN.md`](../FROZEN.md).
 **Addresses:** A2 (#1030) · **Cross-refs:** `docs/adr/0005-availability-model.md`,
 `docs/adr/0038-postgres-shared-state-hybrid.md`,
 `docs/v1_active_passive_runbook.md`, `docs/v1_dr_drill_transcript.md`, EP-02
