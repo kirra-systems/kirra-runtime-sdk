@@ -108,6 +108,14 @@
       "class": "bounded",
       "why": "Tier 4 box 4a. Bounded by the ARGUMENT: `limit`, refused above MAX_CITATIONS_PAGE and at 0, applied as SQL LIMIT with one extra probe row so truncation is reported rather than inferred. It is bounded BECAUSE it was made so -- nothing else bounds it. No schema constraint, no domain rule and no other argument limits how many observations one event may cite, so the whole-array read this replaced was structurally unbounded while looking fine at the API: the exact shape of the three defects in the header. Classifying it `unbounded` and leaving 4b to bound it would have been the 'move the unbounded call behind another helper' move 3d ruled out."
     },
+    "retention_survey": {
+      "class": "operational",
+      "why": "Maintenance diagnostic for the retention policy. Reports eligibility and blockers for compaction without exposing claim history to domain queries."
+    },
+    "run_retention_pass": {
+      "class": "operational",
+      "why": "Retention maintenance. Applies the survey decision and may mutate the store via compact_range."
+    },
     "compact_range": {
       "class": "operational",
       "why": "Retention mutation."
