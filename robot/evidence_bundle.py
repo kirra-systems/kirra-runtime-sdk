@@ -352,9 +352,10 @@ def main(argv=None) -> int:
     if args.verifier_url:
         base = args.verifier_url.rstrip("/")
         raw, pages, err = export_chain(base, token, args.audit_since_ms)
-        _, verify = _get_json(f"{base}/system/audit/verify", token)
+        verify_status, verify = _get_json(f"{base}/system/audit/verify", token)
         entries = order_and_dedupe(raw)
         audit = {"source": f"{base}/system/audit/export", "pages": pages, "verify": verify,
+                 "verify_http_status": verify_status,
                  "since_ms": args.audit_since_ms, "error": err}
     elif args.audit_export:
         lines = args.audit_export.read_text().splitlines()
@@ -381,6 +382,11 @@ def main(argv=None) -> int:
     (out / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.relative_to(out)}\n" for p in files))
 
     problems = []
+    if args.verifier_url and (verify_status != 200 or not isinstance(verify, dict)
+                              or verify.get("verified") is not True):
+        problems.append(f"live audit verification did not pass (HTTP {verify_status})")
+    if verdict_ids and audit is None:
+        problems.append("refusal verdict IDs require an audit export or live verifier")
     if audit and audit.get("error"):
         problems.append(audit["error"])
     if audit and not audit["linkage"]["linked"]:

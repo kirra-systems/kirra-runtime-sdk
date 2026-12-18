@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -111,6 +112,25 @@ class EndToEndTests(unittest.TestCase):
             r = self._run(tmp / "bundle", *self._inputs(tmp, verdict_in_chain=False))
             self.assertEqual(r.returncode, 1)
             self.assertIn("not found in the exported chain", r.stdout)
+
+    def test_live_verifier_must_explicitly_verify_the_chain(self):
+        for status, result, expected in ((200, {"verified": True}, 0),
+                                         (200, {"verified": False}, 1),
+                                         (200, {}, 1), (503, None, 1)):
+            with self.subTest(status=status, result=result), tempfile.TemporaryDirectory() as t:
+                responses = [(200, {"entries": chain(2)}), (status, result)]
+                with patch.object(b, "_get_json", side_effect=responses):
+                    code = b.main(["--out", t, "--verifier-url", "http://localhost"])
+                self.assertEqual(code, expected)
+                audit = json.loads((Path(t) / "MANIFEST.json").read_text())["audit"]
+                self.assertEqual(audit["verify_http_status"], status)
+                self.assertEqual(audit["verify"], result)
+
+    def test_refusal_verdict_ids_need_an_audit_source(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            _, ref, _, _ = self._inputs(tmp, verdict_in_chain=True)
+            self.assertEqual(b.main(["--out", str(tmp / "bundle"), "--refusals", str(ref)]), 1)
 
     def test_missing_refusals_jsonl_is_refused(self):
         with tempfile.TemporaryDirectory() as t:
