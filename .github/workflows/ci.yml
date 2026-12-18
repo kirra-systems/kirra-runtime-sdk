@@ -51,8 +51,8 @@ concurrency:
 
 # Cargo network resilience. crates.io downloads on GitHub runners
 # intermittently die with curl "[16] Error in the HTTP2 framing layer"
-# mid-transfer. The repo convention is no rust-cache, so every run fetches
-# from scratch and is fully exposed to the flake. Disabling HTTP/2
+# mid-transfer. Jobs without the dependency cache (see CACHE below) fetch
+# from scratch and are fully exposed to the flake. Disabling HTTP/2
 # multiplexing (fall back to HTTP/1.1) removes the framing-layer fault, and
 # the retries absorb any remaining transient blips. Applies to all jobs.
 env:
@@ -120,20 +120,28 @@ jobs:
           arguments: --locked
           manifest-path: ./parko/Cargo.toml
 
-  # #775 F2 — enforce the M-6 action-pinning policy (SECURITY.md): every
-  # third-party action reference MUST be a 40-hex commit SHA, never a mutable
-  # tag. A repointed `@v3` on cosign-installer (which the release job runs while
-  # holding the OIDC signing identity) or `@v2` on cargo-deny-action (which IS
-  # this gate) would otherwise silently deliver attacker code. `--check` is
-  # network-free (no writes, no ls-remote) — it just greps for unpinned refs.
-  # Dependabot (.github/dependabot.yml, github-actions ecosystem) maintains the
-  # SHAs as new versions ship.
-  action-pinning:
-    name: action-pinning gate (M-6 SHA pins)
+  # Quick gates: five network-free, toolchain-free checks that each took
+  # 6-40 s. They used to be five separate jobs, and each one waited for its own
+  # runner slot (the public-repo limit is shared by every job of every PR run),
+  # so the queue cost more than the checks. Every step is unchanged; each
+  # section after the first runs with `if: !cancelled()` so a red gate early in
+  # the job never hides the result of a later one, and any red step still
+  # fails the job.
+  quick-gates:
+    name: Quick gates (action pins, version order, M3 closure, EP-09 constants, Parko install, RCL)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # ── formerly job `action-pinning`: action-pinning gate (M-6 SHA pins)
+      # #775 F2 — enforce the M-6 action-pinning policy (SECURITY.md): every
+      # third-party action reference MUST be a 40-hex commit SHA, never a mutable
+      # tag. A repointed `@v3` on cosign-installer (which the release job runs while
+      # holding the OIDC signing identity) or `@v2` on cargo-deny-action (which IS
+      # this gate) would otherwise silently deliver attacker code. `--check` is
+      # network-free (no writes, no ls-remote) — it just greps for unpinned refs.
+      # Dependabot (.github/dependabot.yml, github-actions ecosystem) maintains the
+      # SHAs as new versions ship.
       - name: All workflow actions must be SHA-pinned
         run: scripts/pin-actions.sh --check
       # A4 (#1049) — the version line must never sort backwards again (the
@@ -142,23 +150,69 @@ jobs:
       # a >= 2.0.0 MAJOR clears it. Network-free; a backward bump reds here.
       - name: Version-ordering gate (A4 — never sort backwards)
         run: python3 ci/check_version_ordering.py
-
-  # M3 (#1042) — cross-distro closure-comparator self-test. The Humble↔Jazzy
-  # wire-safety argument rests on the curated `.msg` closures being byte-identical
-  # across distros. The bench tool (crossdistro_hash_check.sh) needs real dual-distro
-  # msg shares, so it is not itself per-PR gateable — but its NEW closure-inclusive
-  # comparator (closure_diff.py, which walks the full recursive closure incl. base
-  # messages, not just the curated leaf) has its LOGIC gated here: the self-test runs
-  # it over committed fixture trees and proves it detects a nested base-message drift
-  # the old leaf-only step-3 missed. Pure python3, no ROS — never flakes.
-  msgsync-closure-selftest:
-    name: cross-distro closure comparator self-test (M3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # ── formerly job `msgsync-closure-selftest`: cross-distro closure comparator self-test (M3)
+      # M3 (#1042) — cross-distro closure-comparator self-test. The Humble↔Jazzy
+      # wire-safety argument rests on the curated `.msg` closures being byte-identical
+      # across distros. The bench tool (crossdistro_hash_check.sh) needs real dual-distro
+      # msg shares, so it is not itself per-PR gateable — but its NEW closure-inclusive
+      # comparator (closure_diff.py, which walks the full recursive closure incl. base
+      # messages, not just the curated leaf) has its LOGIC gated here: the self-test runs
+      # it over committed fixture trees and proves it detects a nested base-message drift
+      # the old leaf-only step-3 missed. Pure python3, no ROS — never flakes.
       - name: closure_diff.py catches nested drift the leaf-only check misses
+        if: ${{ !cancelled() }}
         run: bash scripts/curated_interface/closure_diff_selftest.sh
+      # ── formerly job `safety-constants`: Safety-constants provenance gate (EP-09)
+      # Every VALIDATION-PENDING safety constant (RSS terms, redundancy
+      # tolerances, CTRV bounds, VRU caps, …) is pinned in
+      # ci/safety_constants_manifest.json with its provenance and sign-off
+      # status. This job verifies the declared values still match the manifest —
+      # a silent retune of a safety constant reds CI until the manifest is
+      # re-signed alongside it. The RELEASE path runs the same script with
+      # KIRRA_RELEASE_GATE=1, which additionally FAILS while any entry is still
+      # `pending` — no placeholder can reach a release.
+      - name: declared constants match the signed manifest
+        if: ${{ !cancelled() }}
+        run: python3 ci/check_safety_constants.py
+      - name: release gate refuses pending constants (red-path self-test)
+        if: ${{ !cancelled() }}
+        # Prove the release-blocking arm actually fires: with KIRRA_RELEASE_GATE=1
+        # the script must exit non-zero exactly when a `pending` entry exists.
+        # Once every constant is signed off this inverts automatically (release
+        # mode passes and this step asserts that instead).
+        run: |
+          set -euo pipefail
+          pending=$(python3 -c "import json; print(sum(1 for c in json.load(open('ci/safety_constants_manifest.json'))['constants'] if c['status'] == 'pending'))")
+          if [ "$pending" -gt 0 ]; then
+            if KIRRA_RELEASE_GATE=1 python3 ci/check_safety_constants.py; then
+              echo "release gate FAILED TO BLOCK with $pending pending constants" >&2
+              exit 1
+            fi
+            echo "release gate correctly blocks ($pending constants pending sign-off)"
+          else
+            KIRRA_RELEASE_GATE=1 python3 ci/check_safety_constants.py
+            echo "all constants signed off — release gate green"
+          fi
+      # ── formerly job `parko-install-framework`: Parko Multi-Backend Install Framework (shell, no hardware)
+      - name: Framework self-test
+        if: ${{ !cancelled() }}
+        # Pure shell — no hardware, root, or network. Asserts the target-
+        # parameterized installer's behavior: dispatch correctness, honest
+        # vendor-SDK stub slots, fail-closed refusals (no silent backend
+        # substitution), and non-skippable safety gates. On-silicon validation
+        # per target is hardware-gated and NOT run here.
+        run: bash scripts/test-install-parko-backend.sh
+      # ── formerly job `robot-command-language`: Robot Command Language (shell, local bare remotes)
+      - name: Command self-test
+        if: ${{ !cancelled() }}
+        # Pure shell + local git. Every case builds a throwaway repo with a LOCAL
+        # BARE remote in a temp dir, so there is no network access and no
+        # dependency on this checkout's state. Asserts exit status AND resulting
+        # repository state for both phrases, their refusals, and the dispatcher —
+        # plus that no prohibited destructive git operation (reset --hard, clean,
+        # stash, force-push, auto-commit) appears in the command source.
+        # See docs/ROBOT_COMMAND_LANGUAGE.md.
+        run: bash scripts/test-robot-command.sh
 
   # WS-3.1 — the scenario-KPI gate: thresholds unsafe_miss_rate /
   # admissibility / hazard_recall over the generated deterministic corpus
@@ -173,6 +227,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: KPI gate (unsafe_miss_rate / admissibility / hazard_recall)
         # WP-23: the deterministic sweep PLUS the seeded Monte-Carlo campaign at
         # the per-PR sampled-subset size (95% CI bounds). The full 10⁴–10⁵ corpus
@@ -263,6 +324,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           toolchain: "1.89.0"
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo check on the MSRV floor — root workspace (locked)
         run: cargo +1.89.0 check --workspace --locked
       - name: cargo check on the MSRV floor — parko workspace (locked)
@@ -280,6 +348,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests
         # --locked: build the committed Cargo.lock exactly; never re-resolve on
         # the runner (a fresh resolve pulls drifting transitives — see the
@@ -394,6 +469,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: rustdoc build gate (public API docs; broken intra-doc links fail)
         # -D warnings turns any rustdoc warning (broken intra-doc link, unclosed
         # HTML tag, private-item link from public docs) into a hard error, so the
@@ -407,41 +489,6 @@ jobs:
         # Compiles examples/c/kirra_ffi_demo.c against include/kirra.h + the
         # libkirra_verifier cdylib and runs it — keeps the C ABI examples from rotting.
         run: ./examples/c/build_and_run.sh
-
-  safety-constants:
-    name: Safety-constants provenance gate (EP-09)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # Every VALIDATION-PENDING safety constant (RSS terms, redundancy
-    # tolerances, CTRV bounds, VRU caps, …) is pinned in
-    # ci/safety_constants_manifest.json with its provenance and sign-off
-    # status. This job verifies the declared values still match the manifest —
-    # a silent retune of a safety constant reds CI until the manifest is
-    # re-signed alongside it. The RELEASE path runs the same script with
-    # KIRRA_RELEASE_GATE=1, which additionally FAILS while any entry is still
-    # `pending` — no placeholder can reach a release.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: declared constants match the signed manifest
-        run: python3 ci/check_safety_constants.py
-      - name: release gate refuses pending constants (red-path self-test)
-        # Prove the release-blocking arm actually fires: with KIRRA_RELEASE_GATE=1
-        # the script must exit non-zero exactly when a `pending` entry exists.
-        # Once every constant is signed off this inverts automatically (release
-        # mode passes and this step asserts that instead).
-        run: |
-          set -euo pipefail
-          pending=$(python3 -c "import json; print(sum(1 for c in json.load(open('ci/safety_constants_manifest.json'))['constants'] if c['status'] == 'pending'))")
-          if [ "$pending" -gt 0 ]; then
-            if KIRRA_RELEASE_GATE=1 python3 ci/check_safety_constants.py; then
-              echo "release gate FAILED TO BLOCK with $pending pending constants" >&2
-              exit 1
-            fi
-            echo "release gate correctly blocks ($pending constants pending sign-off)"
-          else
-            KIRRA_RELEASE_GATE=1 python3 ci/check_safety_constants.py
-            echo "all constants signed off — release gate green"
-          fi
 
   checker-coverage:
     name: Checker decision coverage — gated floors (EP-07; true MC/DC toolchain-blocked, #65)
@@ -473,7 +520,10 @@ jobs:
         with:
           components: llvm-tools-preview
       - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov
+        # Prebuilt, checksum-verified binary (was a from-source `cargo install`).
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov
       - name: Gate the checker crates (root workspace)
         run: |
           set -euo pipefail
@@ -503,6 +553,11 @@ jobs:
 
   coverage:
     name: Branch Coverage (workspace)
+    # Upload-only (Codecov, fail_ci_if_error: false): it gates nothing, so it
+    # runs on main pushes and manual dispatch, not on every PR, where it held a
+    # runner for ~7 min per run. The GATED coverage floors are the separate
+    # `checker-coverage` job, which still runs on every PR.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Bumped 30→45: when --mcdc is unsupported the instrumented workspace test
     # suite runs TWICE (mcdc attempt, then branch fallback). Instrumented runs
@@ -548,7 +603,10 @@ jobs:
           toolchain: nightly-2026-08-20
           components: llvm-tools-preview
       - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov
+        # Prebuilt, checksum-verified binary (was a from-source `cargo install`).
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov
       - name: Workspace branch coverage (attempts MC/DC, falls back — #65)
         # DECISION (EP-07 / issue #65): true MC/DC is TOOLCHAIN-BLOCKED — current
         # nightly rejects `-Zcoverage-options=mcdc` (only block|branch|condition
@@ -664,6 +722,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@efcb852328a9f50117170cc43094fb6f09eaf1ae # nightly
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: fuzz -> target
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
       - name: Verify the fuzz workspace lockfile is up to date
@@ -679,13 +745,30 @@ jobs:
         # automatically (adding a target without it being run is the silent-cap
         # failure mode this plan forbids). -max_total_time bounds wall clock;
         # a found crash artifact fails the step via cargo-fuzz's exit code.
+        # The targets run CONCURRENTLY, one per runner core, each for the same
+        # full 60 s it always had (they used to run back to back: 4 x 60 s).
+        # Every target's exit status is checked; any panic/crash in ANY target
+        # still reds the lane, and each target's full log is printed.
         run: |
           set -euo pipefail
-          for t in $(cargo fuzz list); do
-            echo "::group::fuzz $t"
-            cargo fuzz run "$t" -- -max_total_time=60 -rss_limit_mb=4096
+          mapfile -t targets < <(cargo fuzz list)
+          test "${#targets[@]}" -gt 0 || { echo "no fuzz targets listed"; exit 1; }
+          declare -A pid_of
+          for t in "${targets[@]}"; do
+            cargo fuzz run "$t" -- -max_total_time=60 -rss_limit_mb=4096 > "fuzz-$t.log" 2>&1 &
+            pid_of[$t]=$!
+          done
+          failed=()
+          for t in "${targets[@]}"; do
+            if wait "${pid_of[$t]}"; then status=ok; else status=FAILED; failed+=("$t"); fi
+            echo "::group::fuzz $t ($status)"
+            cat "fuzz-$t.log"
             echo "::endgroup::"
           done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "fuzz targets failed: ${failed[*]}" >&2
+            exit 1
+          fi
 
   # WP-08 (MGA G-6) — mutation gate on the CHECKER. Runs cargo-mutants ONLY
   # over the mutants lying in this PR's diff of the checker sources
@@ -796,6 +879,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run WCET gate tests
         # Authoritative WCET measurement. Runs on stable, non-instrumented,
         # without llvm-cov. The coverage job above skips these tests because
@@ -1205,6 +1295,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           components: clippy
+      # CACHE: dependency build cache (Swatinem/rust-cache keys on Cargo.lock,
+      # the toolchain and the job, and never caches the workspace's own crates,
+      # so every first-party line is still compiled and tested each run). Only
+      # main SAVES, so PR branches read a warm cache without evicting it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Quality guardrails (ratchet — line count / panic budget / ownership)
         # Pure-Python, no toolchain needed, so it runs first and fails fast/cheap.
         # Pins per-file line count, code-only panic/unwrap/expect counts, and the
@@ -1866,11 +1963,14 @@ jobs:
           cargo build --locked -p kirra-consumer-ffi
           KIRRA_SIM_BIN_DIR="$PWD/target/debug" python3 -m pytest ros2_ws/src/kirra_safety/test/ -q
       - name: Install cargo-audit
-        # `--locked` pins cargo-audit's OWN committed lockfile so a transitive dep
-        # that later bumps its MSRV above our pinned toolchain (e.g. kstring 2.0.3
-        # requiring rustc 1.96 while we pin 1.94) cannot break this install. Without
-        # it cargo resolves deps to latest-compatible and the tool fails to build.
-        run: cargo install cargo-audit --locked
+        # Prebuilt release binary (checksum-verified by install-action) instead
+        # of `cargo install cargo-audit --locked`, which compiled the tool from
+        # source on every run (~3 min of this job's critical path). A prebuilt
+        # binary also cannot be broken by a transitive dep bumping its MSRV past
+        # our pinned toolchain, which is what `--locked` used to guard against.
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit
       - name: Clippy
         # --all-targets lints tests/benches/examples too — test-code lint debt
         # had been slipping past the lib+bins-only default (review follow-up).
@@ -1951,36 +2051,6 @@ jobs:
             helm-lint-report.txt
             audit-report.txt
             quality-guardrails-report.txt
-
-  parko-install-framework:
-    name: Parko Multi-Backend Install Framework (shell, no hardware)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Framework self-test
-        # Pure shell — no hardware, root, or network. Asserts the target-
-        # parameterized installer's behavior: dispatch correctness, honest
-        # vendor-SDK stub slots, fail-closed refusals (no silent backend
-        # substitution), and non-skippable safety gates. On-silicon validation
-        # per target is hardware-gated and NOT run here.
-        run: bash scripts/test-install-parko-backend.sh
-
-  robot-command-language:
-    name: Robot Command Language (shell, local bare remotes)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Command self-test
-        # Pure shell + local git. Every case builds a throwaway repo with a LOCAL
-        # BARE remote in a temp dir, so there is no network access and no
-        # dependency on this checkout's state. Asserts exit status AND resulting
-        # repository state for both phrases, their refusals, and the dispatcher —
-        # plus that no prohibited destructive git operation (reset --hard, clean,
-        # stash, force-push, auto-commit) appears in the command source.
-        # See docs/ROBOT_COMMAND_LANGUAGE.md.
-        run: bash scripts/test-robot-command.sh
 
   ros2-adapter-build:
     name: ros2 adapter build (--features ros2)
