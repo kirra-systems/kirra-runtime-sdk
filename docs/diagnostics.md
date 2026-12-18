@@ -197,6 +197,11 @@ hourly; interval via drop-in). Staged NOT enabled by
 `install_robot_units.sh`; enable deliberately:
 `sudo systemctl enable --now kirra-doctor.timer`.
 
+With `--output`, Doctor replaces the saved report only after the new JSON has
+been written and flushed to disk. A save failure preserves the previous report,
+prints the error on stderr, and exits with code 3. The current diagnostic
+results are still printed on stdout.
+
 ## Remote exposure (follow-up, designed)
 
 The verifier already serves the posture-exempt observability GETs
