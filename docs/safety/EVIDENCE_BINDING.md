@@ -151,7 +151,7 @@ That residue is AOU-TIMESYNC-001's, and it stays the integrator's: only a
 disciplined time distribution closes it. The guard converts one silent failure
 into a loud one; it does not discharge the assumption.
 
-### 4.7 Restart is a new trust epoch — and pre-restart tokens survive it
+### 4.7 Restart is a new trust epoch — enforced by a signed boot epoch
 
 The consumer's release gate holds three watermarks — last released `sequence`,
 last released `nonce`, and the newest released `(tracker_generation,
@@ -173,43 +173,72 @@ one respect that was persisted, while sequence, nonce and frame watermarks
 silently reset. A partial guarantee here is worse than none, because it invites
 exactly the wrong mental model.
 
-Most of what re-establishment requires already holds. Fresh evidence is observed
-after restart, a token is minted against it, startup generation and frame
-identity are nonzero and accepted by the full chain (#1214), and the gate
-enforces its watermarks from the first post-restart release.
+**The invariant (#1230 Part A, wire V3).** A token minted for a previous
+consumer process is refused after a restart **regardless of its remaining
+signed lifetime and regardless of what the wall clock did**, with the distinct
+refusal `TokenEpochMismatch` (FFI code 112). The mechanism:
 
-**One requirement holds only at the interim tier (#1230 Part B).** The gate now
-carries the consumer's boot instant (`boot_wall_ms`, captured once at process
-start), and any token MINTED before it is refused with the distinct
-`TokenPredatesBoot` (FFI code 111) — regardless of remaining signed lifetime.
-The post-restart replay window therefore no longer scales with the configurable
-`KIRRA_FRESHNESS_WINDOW_MS`: with a correctly recorded boot instant it is zero,
-and the historical coupling (raise the lifetime, widen the replay window by the
-same amount) is severed. The boundary is strict — a token minted at exactly the
-boot instant is the current epoch — and re-establishment stays deadlock-free:
-the first post-boot mint is admitted on the first cycle.
+1. At startup the motor consumer's Rust core draws a random, nonzero `u64`
+   **boot epoch** from the OS CSPRNG (`kirra_bound_consumer_new_epoch_bound`).
+   Python never chooses it; it is never persisted and never reused.
+2. The consumer publishes it on `/kirra/consumer_epoch` (`std_msgs/UInt64`,
+   volatile, depth 1, re-sent every control period).
+3. The ROS interceptor relays it as the top-level `consumer_epoch` field of
+   `POST /actuator/motion/command`, alongside the doer's `release_binding`
+   (which stays verbatim). No epoch seen yet → the interceptor stops and makes
+   no request.
+4. The verifier mints the **V3** payload: the 176-byte V2 image followed by
+   `consumer_epoch` (184 bytes), under its own digest and signature domains
+   (`KIRRA-ROS-BOUND-COMMAND-{DIGEST,RELEASE}-V3`), so V2 and V3 bytes can never
+   be substituted for each other. `consumer_epoch: 0`, a non-u64 value, or an
+   epoch with no binding is a 400 — never a silent V2 mint.
+5. The epoch-armed gate (`RosBoundCommandGate::new_epoch_bound`) verifies the
+   signature, decodes, then compares the signed epoch to the one it holds in
+   memory — **before** the profile, timing and watermark checks, so a
+   foreign-epoch token never moves a watermark.
 
-**The honest remainder, which is why #1230 stays open.** The comparison is
-time-anchored on the shared host clock (sound on the ADR-0033 single-host
-topology, where verifier and consumer share one clock domain). A backward wall
-step DURING the restart can place the recorded boot instant before the mint it
-should fence, restoring the pre-Part-B behaviour — pinned as an
-expected-but-undesired test exactly as the original gap was. The structural fix
-(Part A) binds a per-boot epoch into the SIGNED payload, which no clock step
-can forge: wire revision V3 per ADR-0033, a new consumer-published epoch
-channel attached by the interceptor, refusal `TokenEpochMismatch`. Until it
-lands, `restart_trust_epoch.rs` carries both the flipped assertions and the
-remaining-gap pin.
+Why this is structural rather than incidental: the comparison is exact equality
+against a value that exists only in the current process's memory. There is no
+clock in it, so a backward wall step during the restart — the case that defeated
+the Part B boot fence — no longer re-opens the window
+(`a_backward_clock_step_across_restart_no_longer_reopens_the_window`).
+
+**Downgrade is closed.** An epoch-armed consumer refuses every V2 frame
+(`EpochBindingRequired`, code 113): an epoch-less V2 token minted before the
+restart would otherwise be replayable around the binding. The relay and the
+Python wire parse refuse 176/272-byte V2 frames too; only the 184/280-byte V3
+frame is carried on the live path.
+
+**Spoofing the epoch topic cannot admit anything.** The epoch is not a secret.
+A forged or stale value on `/kirra/consumer_epoch` can only make the verifier
+mint tokens the consumer refuses (availability, fail-closed), because the
+consumer never compares against a received epoch.
+
+**No bootstrap deadlock.** For at most one publish period after a restart the
+interceptor may still relay the old epoch; those tokens are refused (112) and
+the SS-002 stop ramp holds the robot. The first mint carrying the new epoch is
+admitted on its first cycle, and the gate then enforces its watermarks normally
+(`the_first_token_for_the_new_epoch_is_admitted_and_then_enforced`).
+
+**Defence in depth.** The Part B boot fence (`boot_wall_ms`,
+`TokenPredatesBoot`, code 111) stays active as a second layer. It is
+time-anchored and therefore blind to a backward step during the restart; that
+limitation now applies only to V2-only gates, and is pinned as such
+(`a_v2_only_gate_is_still_blind_to_a_backward_clock_step_across_restart`). The
+deployed consumer is epoch-armed.
 
 **Operational consequences.**
 
 - Restarting the motor consumer while the system clock is being corrected, or
-  immediately after a suspected replay, discards exactly the state that was
-  defending against it. Treat a consumer restart with the care of an initial
-  bring-up.
-- `KIRRA_FRESHNESS_WINDOW_MS` is not only a freshness bound. It is also the
-  post-restart replay window, and raising it widens that window by the same
-  amount.
+  immediately after a suspected replay, still discards the in-memory watermarks;
+  it no longer re-admits pre-restart tokens. Treat a consumer restart with the
+  care of an initial bring-up anyway.
+- `KIRRA_FRESHNESS_WINDOW_MS` bounds in-epoch token lifetime. Before #1230 it
+  was ALSO the post-restart replay window (raising it widened that window by
+  the same amount); with the signed boot epoch, post-restart replay is refused
+  whatever its value. On a V2-only gate (legacy, not the deployed consumer) it
+  still bounds post-restart exposure, together with the boot fence. Keep it as
+  small as the deployment tolerates.
 
 ### 4.6 The bench minter binds nothing real
 

@@ -1,0 +1,15 @@
+{
+  "map": "r2-lab-v1",
+  "frame": "map",
+  "places": [
+    {"key": "workbench", "x_m": 2.0, "y_m": 0.0},
+    {"key": "dock_a", "x_m": 0.0, "y_m": 3.5}
+  ],
+  "policy": {
+    "min_score": 0.5,
+    "snap_radius_m": 1.0,
+    "tie_epsilon_m": 0.05,
+    "max_pose_skew_ms": 100,
+    "odometry_drift_rate": 0.05
+  }
+}

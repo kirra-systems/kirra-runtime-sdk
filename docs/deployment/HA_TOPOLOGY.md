@@ -2,6 +2,11 @@
 
 **Document ID:** KIRRA-DEPLOY-HA-TOPOLOGY-001
 **Status:** Active
+
+> **Frozen (2026-12-18): the Postgres backend.** #1030 is complete and single-robot
+> pilots run on SQLite, so the `postgres` feature takes no new features and its
+> `postgres-conformance` lane runs weekly in `.github/workflows/frozen-weekly.yml`.
+> See [`docs/FROZEN.md`](../FROZEN.md).
 **Addresses:** A2 (#1030) · **Cross-refs:** `docs/adr/0005-availability-model.md`,
 `docs/adr/0038-postgres-shared-state-hybrid.md`,
 `docs/v1_active_passive_runbook.md`, `docs/v1_dr_drill_transcript.md`, EP-02
@@ -121,14 +126,36 @@ multi-host HA topology.
 
 The posture engine already **coalesces** recalculation bursts
 (`start_posture_engine_worker` drains all buffered triggers then recalculates
-once) — but that coalescing stops at the in-memory posture computation; the
-*persistence* of high-rate posture events is not yet batched. At fleet scale the
-next lever is to **extend coalescing into the write path** (batch/merge high-rate
-posture-event and adoption writes into fewer transactions). This is a tracked
-follow-up of A2 (#1030), separable from the topology choice above and lower-risk
-on Topology B (Postgres absorbs the write rate far better than one SQLite
-connection). It is **not** on the actuation path and does not change any
-fail-closed semantics.
+once). #1030 extends coalescing into the **write path** where the commit rate
+actually spikes — the deny-arm audit writer (`src/audit_writer.rs`), which a
+fault storm (a planner emitting a stream of invalid commands) drives at the
+command rate:
+
+- **Group commit.** After taking a job, the single writer task drains whatever
+  is *already* queued (non-blocking, capped at `AUDIT_BATCH_MAX` = 256) and
+  writes it in ONE `BEGIN IMMEDIATE` transaction via
+  `VerifierStore::save_posture_events_chained_batch`. It never waits to fill a
+  batch, so a lone event is written exactly as before (one-row transaction, no
+  added latency).
+- **Byte-identical chain.** Every event is still its own posture row and its own
+  signed, hash-chained audit entry, staged in queue order through the same code
+  the one-row path uses — the chain is byte-identical to N one-row commits
+  (pinned by `posture_batch_group_commit_tests`).
+- **Fail-closed recovery.** The batch is all-or-nothing (no partial chain). If it
+  fails, the writer replays each job as its own one-row write, so one bad row
+  costs at most itself — the pre-#1030 per-row loss semantics.
+- **Observability.** `/metrics` exposes `kirra_audit_batch_commits_total`,
+  `kirra_audit_batch_rows_total` (rows/commits = realised batching factor) and
+  `kirra_audit_batch_fallbacks_total` (MUST be 0 when healthy).
+
+Deliberately **not** batched: the posture engine's stamped
+`POSTURE_CACHE_REFRESHED`/transition rows (each commits its own generation
+high-water in the same transaction, #771 F2, and the engine already coalesces
+them), and AV telemetry timestamps (the 2 s telemetry watchdog reads them; a
+delayed flush could raise false faults). The audit ledger is per-instance local
+SQLite on both topologies (ADR-0038), so this lever applies to Topology A and B
+alike. None of it is on the actuation path or changes any fail-closed semantics
+— the verdict path still only `try_send`s.
 
 ---
 

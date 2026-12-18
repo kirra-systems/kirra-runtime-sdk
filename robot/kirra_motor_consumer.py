@@ -7,8 +7,14 @@ thing that opens the motor board (`/dev/myserial`) and the ONLY thing that calls
 `Rosmaster.set_car_motion`. A command is actuated ONLY if the Rust verify core
 (libkirra_consumer_ffi, ADR-0033 decision (c)) releases it.
 
-🔴 EVIDENCE-BOUND V2 ONLY. This node consumes the 272-byte V2 frame
-(payload(176) || token(96)) whose signed payload carries not just the enforced
+🔴 EPOCH-BOUND V3 ONLY (#1230 Part A). This node consumes the 280-byte V3
+frame (payload(184) || token(96)): the evidence-bound V2 payload followed by
+this process's per-boot epoch, which the Rust core draws at startup and this
+node publishes on KIRRA_CONSUMER_EPOCH_TOPIC for the governor to sign in. A
+token signed for any other epoch (i.e. minted before a restart) is refused
+structurally (TOKEN_EPOCH_MISMATCH), whatever the wall clock did; a 272-byte
+V2 frame is malformed here. The V2 rules below all still apply inside V3:
+the evidence-bound payload carries not just the enforced
 twist but the perception scan/camera/tracker identity, the platform profile
 digest and the Occy proposal digest it was authored against. The core verifies
 the Ed25519 signature over exactly those bytes AND that the evidence identity
@@ -30,8 +36,10 @@ would be a second, UNFENCED writer to the motor board. This node owning
 `/dev/myserial` (exclusive) is the structural guarantee.
 
 Wire input: topic KIRRA_RELEASE_TOPIC (default /kirra/release),
-`std_msgs/UInt8MultiArray`, data = payload(176) || token(96) — exactly 272
+`std_msgs/UInt8MultiArray`, data = payload(184) || token(96) — exactly 280
 bytes. Any other length is malformed and ignored (no motor write).
+Wire output: topic KIRRA_CONSUMER_EPOCH_TOPIC (default /kirra/consumer_epoch),
+`std_msgs/UInt64`, this boot's epoch, re-sent every control period.
 
 Config — ALL required, NO defaults (fail-closed; a missing var aborts):
     KIRRA_GOVERNOR_VK_HEX      64-hex Ed25519 public key this consumer pins
@@ -48,9 +56,10 @@ Config — ALL required, NO defaults (fail-closed; a missing var aborts):
                                the post-restart replay window — a pre-restart
                                token stayed acceptable for its whole remaining
                                lifetime after a restart cleared the watermarks.
-                               The boot fence (TokenPredatesBoot) removed that
-                               second role; keep it small anyway — it still
-                               bounds in-epoch token lifetime.
+                               The boot fence (TokenPredatesBoot) and then the
+                               signed boot epoch (TokenEpochMismatch, Part A)
+                               removed that second role; keep it small anyway
+                               — it still bounds in-epoch token lifetime.
                                V2 enforces the signed `expires_at_ms`; this is
                                the upper bound on how long a mint may be valid
                                (a signer cannot hand itself an eternal token).
@@ -65,6 +74,9 @@ Config — ALL required, NO defaults (fail-closed; a missing var aborts):
                                refuse. Not read in r2_ackermann mode.
 Optional:
     KIRRA_RELEASE_TOPIC        (default /kirra/release)
+    KIRRA_CONSUMER_EPOCH_TOPIC (default /kirra/consumer_epoch) — #1230 Part A
+                               boot-epoch publication, relayed by the
+                               interceptor to the governor
     KIRRA_CONSUMER_LIB         explicit path to libkirra_consumer_ffi.so
     KIRRA_ALLOW_ROOT           "1" acknowledges running as uid 0. Default:
                                REFUSED. Root breaks DDS shared-memory delivery
@@ -110,6 +122,7 @@ from kirra_ffi import (  # noqa: E402
     bound_refusal_name,
     parse_profile_digest_hex,
     split_bound_frame,
+    split_bound_v3_frame,
 )
 from r2_drive import (  # noqa: E402
     ClosedLoopSpeedMatcher,
@@ -231,13 +244,20 @@ def decide_bound_frame(consumer, data: bytes, now_ms_val: int) -> FrameDecision:
     itself — refusing bytes that are not a V2 frame at all, so the FFI is never
     handed a short buffer.
     """
-    parsed = split_bound_frame(data)
+    # #1230 Part A: an epoch-armed core takes ONLY the 280-byte V3 frame. A
+    # 272-byte V2 frame is malformed on that path (never handed to the core as
+    # V2 — that would be a downgrade around the boot-epoch binding).
+    epoch_bound = getattr(consumer, "epoch_bound", False) is True
+    parsed = split_bound_v3_frame(data) if epoch_bound else split_bound_frame(data)
     if parsed is None:
         # Includes a 128-byte V1 frame: refused, never downgraded.
         return FrameDecision(False, 0.0, 0.0, f"MALFORMED_FRAME_{len(data)}B")
 
     payload, token = parsed
-    res = consumer.on_frame(payload, token, now_ms_val)
+    if epoch_bound:
+        res = consumer.on_frame_v3(payload, token, now_ms_val)
+    else:
+        res = consumer.on_frame(payload, token, now_ms_val)
     if res.write == 1:
         return FrameDecision(True, res.linear, res.angular, None)
     return FrameDecision(False, 0.0, 0.0, bound_refusal_name(res.refusal_code))
@@ -267,6 +287,11 @@ def format_bound_health(health) -> str:
         for name in _BOUND_HEALTH_FIELDS
         if getattr(health, name, 0)
     ]
+    # #1230: restart-epoch counters, when the caller attached them (an
+    # epoch-bound core reports them through a separate FFI struct).
+    for name in ("token_epoch_mismatch", "epoch_binding_required", "token_predates_boot"):
+        if getattr(health, name, 0):
+            parts.append(f"{name}={getattr(health, name)}")
     if getattr(health, "silent", 0) == 1:
         parts.append("silent=1")
     if getattr(health, "key_mismatch_alarm", 0) == 1:
@@ -353,8 +378,10 @@ def make_frame_handler(
         else:
             _flush_suppressed()
             state["reason"] = decision.reason
-            warn(f"REFUSED ({decision.reason}) — no motor write; "
-                 f"{format_bound_health(health)}")
+            diag = format_bound_health(health)
+            if getattr(consumer, "epoch_bound", False) is True:
+                diag += " | " + format_bound_health(consumer.epoch_health())
+            warn(f"REFUSED ({decision.reason}) — no motor write; {diag}")
 
         # 🔴 #892 loud, DISTINCT key-mismatch diagnostic (latched once).
         if health.key_mismatch_alarm == 1 and not state["alarm"]:
@@ -601,6 +628,11 @@ def main() -> int:
     # Part A on the issue.
     boot_wall_ms = int(time.time() * 1000)
 
+    # #1230 Part A: the core is EPOCH-ARMED. Rust draws this process's random
+    # boot epoch (never persisted, never chosen here); the core admits only
+    # V3 frames signed for it and refuses V2 outright. The boot fence above
+    # stays as a second layer. The epoch is published below so the
+    # interceptor can relay it to the governor.
     consumer = BoundKirraConsumer(
         governor_vk,
         profile_digest,
@@ -611,7 +643,9 @@ def main() -> int:
         stop_decel_mps2=stop_decel_mps2,
         vx_max=vx_max,
         vz_max=vz_max,
+        epoch_bound=True,
     )
+    consumer_epoch = consumer.consumer_epoch
 
     # 🔴 OWN the motor board — and PROVE it (ADR-0033 Tier-3, #887). Sole
     # ownership of /dev/myserial was a docstring convention; the stock vendor
@@ -916,7 +950,7 @@ def main() -> int:
             # both already clamped by the Rust capture seam.
             bot.set_car_motion(linear, 0.0, angular)
 
-    # The release path. STRICT V2 wire parse (exactly 272 bytes) → the Rust
+    # The release path. STRICT V3 wire parse (exactly 280 bytes, #1230 Part A) → the Rust
     # core → `actuate` only on a release. Built by a factory so the whole
     # decision path is host-testable without ROS or a motor (see
     # robot/bound_consumer_test.py); `actuate` stays the single serial
@@ -936,12 +970,37 @@ def main() -> int:
     def on_msg(msg: UInt8MultiArray) -> None:
         if rx_debug:
             # Arrival only — says nothing about whether the frame is admissible.
-            # Length is the useful field: a 272-byte frame is a candidate V2
+            # Length is the useful field: a 280-byte frame is a candidate V3
             # release, anything else never reaches the core.
             node.get_logger().info(f"RX bytes={len(msg.data)}")
         frame_handler(bytes(msg.data))
 
     node.create_subscription(UInt8MultiArray, topic, on_msg, 10)
+
+    # #1230 Part A: publish this boot's epoch so the interceptor can relay it
+    # to the governor, which signs it into every V3 release. Re-sent every
+    # control period (VOLATILE, depth 1 — no stale epoch is ever replayed to
+    # a late joiner); after a restart the governor picks up the new epoch
+    # within one period and pre-restart tokens are refused meanwhile
+    # (TOKEN_EPOCH_MISMATCH), so motion resumes without any deadlock. The
+    # epoch is not a secret: a forged value on this topic can only cause
+    # refusals, because the core compares against its OWN in-memory epoch.
+    # Depth-1 history = rclpy's default QoS: RELIABLE + VOLATILE.
+    from std_msgs.msg import UInt64
+
+    epoch_topic = os.environ.get("KIRRA_CONSUMER_EPOCH_TOPIC", "/kirra/consumer_epoch")
+    epoch_pub = node.create_publisher(UInt64, epoch_topic, 1)
+
+    def _publish_epoch() -> None:
+        m = UInt64()
+        m.data = consumer_epoch
+        epoch_pub.publish(m)
+
+    node.create_timer(control_period_ms / 1000.0, _publish_epoch)
+    node.get_logger().info(
+        f"#1230 boot epoch {consumer_epoch:#018x} published on {epoch_topic}; "
+        f"only V3 releases signed for this epoch will drive the motors"
+    )
 
     # Liveness clock: on_tick every control period drives the SS-002 decel-to-zero
     # ramp when releases stop arriving (never hold-last). A refusal does NOT feed

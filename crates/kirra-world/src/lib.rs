@@ -8,7 +8,7 @@
 //!
 //! # What this crate contains, and what it still does not
 //!
-//! **Real** — ten modules, pure functions over pure data, still zero
+//! **Real** — eleven modules, pure functions over pure data, still zero
 //! dependencies. (It read *seven* until 2026-08-07, having missed `evidence`
 //! when that landed; a hand-maintained count drifts the moment someone adds a
 //! module without rereading the paragraph above it, which is what happened.)
@@ -48,6 +48,10 @@
 //!   what an identifier *is now*, after every merge and split against it. The
 //!   half of `WM_SCOPE.md`'s entity-resolution box that walks history; candidate
 //!   clustering, the half that matches observations to entities, is not here.
+//! * [`mod@sighting`] (`KIRRA-WM-SIGHTING-001`) — the deciding half of the
+//!   first location writer: a labelled detection plus the robot's pose becomes
+//!   one `last_seen_at` claim about a calibrated named place, or a named
+//!   refusal. Fail-closed; no store, no clock.
 //!
 //! **Still absent:** storage, API and the rest of the query verbs — plus the
 //! parts of §6/§7 that genuinely need a dependency (ULID *generation*, content
@@ -149,6 +153,7 @@ pub mod resolution;
 pub mod retention;
 pub mod same_as_adjudication;
 pub mod same_as_candidate;
+pub mod sighting;
 pub mod trust;
 
 // ---------------------------------------------------------------------------

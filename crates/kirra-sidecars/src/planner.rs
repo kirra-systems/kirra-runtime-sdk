@@ -170,6 +170,9 @@ pub struct PerceptionFrameIdReq {
 pub struct PlanRequest {
     pub ego: EgoReq,
     pub goal: Xy,
+    /// Propose a forward approach to a localized named place.
+    #[serde(default)]
+    pub approach_place: bool,
     #[serde(default = "default_cruise")]
     pub cruise: f64,
     pub left: Vec<[f64; 2]>,
@@ -1325,9 +1328,11 @@ pub fn handle_plan_with_destinations(
     // robot-scale planner preset; the checker's per-class profile then bounds
     // it. `class` mirrors the VehicleConfig selector.
     let mut cfg = match req.vehicle.as_ref().and_then(|o| o.class.as_deref()) {
+        Some("r2") if req.approach_place => GeometricPlannerConfig::courier(),
         Some("courier") | Some("robot") | Some("sidewalk") => GeometricPlannerConfig::courier(),
         _ => GeometricPlannerConfig::default(),
     };
+    cfg.approach_place = req.approach_place;
     cfg.cruise_speed_mps = req.cruise;
     if let Some(ct) = lateral_clearance_target(req) {
         cfg.lateral_clearance_target_m = ct;
@@ -1424,6 +1429,7 @@ mod tests {
 
     fn base_request() -> PlanRequest {
         PlanRequest {
+            approach_place: false,
             // #1214: evidence identity is required, so the shared fixture
             // carries one. Tests about its ABSENCE clear it explicitly, which
             // keeps "this test is about the missing-frame path" visible at the

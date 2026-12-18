@@ -139,6 +139,9 @@ mod posture_feed;
 use posture_feed::*;
 #[path = "kirra_verifier_service/systemd.rs"]
 mod systemd;
+#[cfg(test)]
+#[path = "kirra_verifier_service/test_posture.rs"]
+mod test_posture;
 use systemd::*;
 
 // --- Request / response types -----------------------------------------------

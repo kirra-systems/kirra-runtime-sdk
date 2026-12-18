@@ -7,25 +7,23 @@
 //! exactly `maximum_lifetime_ms` wide, i.e. a function of the CONFIGURABLE
 //! `KIRRA_FRESHNESS_WINDOW_MS` rather than of restart itself.
 //!
-//! #1230 Part B closes that coupling: the gate now carries `boot_wall_ms`,
-//! and any token ISSUED before this process booted is refused with the
-//! distinct `TokenPredatesBoot` — regardless of how much signed lifetime it
-//! has left. A restart is a new trust epoch; pre-boot mints belong to the
-//! previous one.
+//! #1230 Part B (interim) added `boot_wall_ms`: a token ISSUED before this
+//! process booted is refused with `TokenPredatesBoot`. That comparison is
+//! time-anchored, so a backward wall step DURING the restart re-opened the
+//! window — which this file then pinned as expected-but-undesired.
 //!
-//! HONEST SCOPE (why #1230 stays open): this is the INTERIM, not the
-//! structural fix. The comparison is same-clock-domain — sound on the
-//! ADR-0033 single-host topology — but time-anchored, so a backward wall
-//! step DURING the restart re-opens the window; that remainder is pinned
-//! below rather than hidden, exactly as this file once pinned the original
-//! gap. The structural fix (Part A: a boot epoch bound into the SIGNED
-//! payload, wire V3, refusal `TokenEpochMismatch`) is the ADR-0033 revision
-//! tracked on #1230.
+//! #1230 Part A (structural) closes it: the consumer draws a random per-boot
+//! epoch, the governor binds it into the SIGNED V3 payload, and an
+//! epoch-armed gate refuses any other epoch with `TokenEpochMismatch` and any
+//! epoch-less V2 frame with `EpochBindingRequired`. No clock is consulted, so
+//! the clock-step case now flips to a refusal. The Part B tests below still
+//! hold for V2-only gates; the V3 tests are the deployed invariant.
 
+use core::num::NonZeroU64;
 use ed25519_dalek::SigningKey;
 use kirra_release_token::ros_bound_command::{
-    issue_ros_bound_command_release, RosBoundCommandGate, RosBoundCommandPayload,
-    RosBoundCommandRefusal,
+    issue_ros_bound_command_release, issue_ros_bound_command_v3_release, RosBoundCommandGate,
+    RosBoundCommandPayload, RosBoundCommandPayloadV3, RosBoundCommandRefusal,
 };
 
 const MAXIMUM_LIFETIME_MS: u64 = 200;
@@ -185,34 +183,124 @@ fn the_exposure_window_no_longer_scales_with_the_configured_lifetime() {
     ));
 }
 
-/// THE HONEST REMAINDER (Part A's justification, kept visible): a backward
-/// wall-clock step DURING the restart re-opens the window. If the clock steps
-/// back far enough that the consumer's recorded boot instant precedes the
-/// token's mint time, the predates-boot rule is blind by construction and
-/// only expiry is left — the pre-Part-B behaviour, restored by the clock
-/// rather than by any code change.
-///
-/// This test asserts behaviour the project does not want, exactly as this
-/// file's original test did for the un-guarded gate: the gap stays visible in
-/// the suite until Part A (the boot epoch in the SIGNED payload, which no
-/// clock step can forge) closes it. When `TokenEpochMismatch` exists, this
-/// test flips.
+/// LEGACY SCOPE, kept visible: a V2-only gate (no epoch) still relies on the
+/// time-anchored Part B fence alone, so a backward wall step during the
+/// restart defeats it. This is why the deployed consumer is epoch-armed (and
+/// refuses V2 outright); the V3 test below is the flip of this case.
 #[test]
-fn a_backward_clock_step_across_restart_reopens_the_window() {
+fn a_v2_only_gate_is_still_blind_to_a_backward_clock_step_across_restart() {
     let p = payload(); // minted at 10_000
     let token = issue_ros_bound_command_release(&p, &key());
 
     // The restart happens after the mint, but the wall clock stepped back:
-    // the consumer records boot at 9_990 — BEFORE the mint it is trying to
-    // fence off.
+    // the consumer records boot at 9_990 — BEFORE the mint it should fence.
     let mut consumer = consumer_booted_at(9_990);
-    let replayed = consumer.release(&p.encode(), Some(&token), 10_050);
-
     assert!(
-        replayed.is_ok(),
-        "EXPECTED-BUT-UNDESIRED: a backward clock step across the restart \
-         defeats the time-anchored boot fence. If this now fails, Part A \
-         (structural epoch binding) has landed — update this test and \
-         docs/safety/EVIDENCE_BINDING.md §4.7."
+        consumer.release(&p.encode(), Some(&token), 10_050).is_ok(),
+        "V2-only gates carry no epoch; only the epoch-armed V3 gate closes this"
     );
+}
+
+// ---------------------------------------------------------------------------
+// #1230 Part A — the structural fix (V3, epoch-armed gate)
+// ---------------------------------------------------------------------------
+
+const EPOCH_A: u64 = 0x1111_2222_3333_4444;
+const EPOCH_B: u64 = 0x5555_6666_7777_8888;
+
+fn v3_payload(epoch: u64) -> RosBoundCommandPayloadV3 {
+    RosBoundCommandPayloadV3 {
+        bound: payload(),
+        consumer_epoch: epoch,
+    }
+}
+
+/// A consumer process with a boot instant AND a per-boot epoch, built the way
+/// the deployed consumer is: epoch-armed.
+fn epoch_consumer(boot_wall_ms: u64, epoch: u64) -> RosBoundCommandGate {
+    RosBoundCommandGate::new_epoch_bound(
+        key().verifying_key(),
+        PROFILE,
+        MAXIMUM_LIFETIME_MS,
+        boot_wall_ms,
+        NonZeroU64::new(epoch).unwrap(),
+    )
+}
+
+/// THE FLIP of the former expected-but-undesired pin: with the boot epoch in
+/// the signed payload, a backward clock step across the restart no longer
+/// re-opens the window. The restarted process drew a new epoch, so the
+/// pre-restart token is refused STRUCTURALLY — the clock is never consulted.
+#[test]
+fn a_backward_clock_step_across_restart_no_longer_reopens_the_window() {
+    let p = v3_payload(EPOCH_A); // minted at 10_000 for epoch A
+    let token = issue_ros_bound_command_v3_release(&p, &key());
+
+    // Epoch A releases it normally.
+    epoch_consumer(9_000, EPOCH_A)
+        .release_v3(&p.encode(), Some(&token), 10_050)
+        .expect("released normally under epoch A");
+
+    // Restart with the clock stepped back (boot recorded at 9_990, BEFORE the
+    // mint — the case that defeats Part B) and a new epoch B.
+    let mut after = epoch_consumer(9_990, EPOCH_B);
+    assert_eq!(
+        after.release_v3(&p.encode(), Some(&token), 10_050),
+        Err(RosBoundCommandRefusal::TokenEpochMismatch {
+            presented_epoch: EPOCH_A,
+            consumer_epoch: EPOCH_B,
+        }),
+        "a restart is a new trust epoch: pre-restart tokens are refused by \
+         epoch identity, whatever the clock did"
+    );
+}
+
+/// Acceptance: refused REGARDLESS of remaining lifetime, with the distinct
+/// epoch code (not Expired, not TokenPredatesBoot) — even with a normal clock.
+#[test]
+fn a_pre_restart_v3_token_is_refused_by_epoch_regardless_of_lifetime() {
+    let p = v3_payload(EPOCH_A);
+    let token = issue_ros_bound_command_v3_release(&p, &key());
+    let mut after = epoch_consumer(9_000, EPOCH_B); // boot fence would admit it
+    assert!(matches!(
+        after.release_v3(&p.encode(), Some(&token), p.bound.issued_at_ms + 1),
+        Err(RosBoundCommandRefusal::TokenEpochMismatch { .. })
+    ));
+}
+
+/// The downgrade path is closed: an epoch-armed consumer refuses an
+/// epoch-less V2 token outright, so a pre-restart V2 token cannot be replayed
+/// around the binding — even under the clock step that blinds Part B.
+#[test]
+fn an_epoch_armed_consumer_refuses_a_v2_downgrade() {
+    let p = payload();
+    let token = issue_ros_bound_command_release(&p, &key());
+    let mut after = epoch_consumer(9_990, EPOCH_B);
+    assert_eq!(
+        after.release(&p.encode(), Some(&token), 10_050),
+        Err(RosBoundCommandRefusal::EpochBindingRequired)
+    );
+}
+
+/// No bootstrap deadlock: the first token minted for the NEW epoch is
+/// admitted on the first post-restart cycle, and the epoch then enforces its
+/// watermarks normally.
+#[test]
+fn the_first_token_for_the_new_epoch_is_admitted_and_then_enforced() {
+    let mut consumer = epoch_consumer(10_055, EPOCH_B);
+
+    let mut fresh = v3_payload(EPOCH_B);
+    fresh.bound.sequence = 500;
+    fresh.bound.nonce = 90_000;
+    fresh.bound.issued_at_ms = 50_000;
+    fresh.bound.expires_at_ms = 50_000 + MAXIMUM_LIFETIME_MS;
+    let token = issue_ros_bound_command_v3_release(&fresh, &key());
+
+    consumer
+        .release_v3(&fresh.encode(), Some(&token), 50_050)
+        .expect("the new epoch's first token is accepted — no deadlock");
+    assert!(matches!(
+        consumer.release_v3(&fresh.encode(), Some(&token), 50_060),
+        Err(RosBoundCommandRefusal::SequenceNotAdvanced { .. })
+    ));
 }

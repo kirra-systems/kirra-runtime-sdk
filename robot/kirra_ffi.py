@@ -13,7 +13,12 @@ TWO PARALLEL CONSUMERS
                             V1 smoke test. It carries NO evidence binding.
 `BoundKirraConsumer` (V2) — 176-byte payload, 272-byte signed frame, with the
                             perception/profile/proposal identity bound INSIDE
-                            the signed bytes. This is the live R2 motor path.
+                            the signed bytes.
+`BoundKirraConsumer(epoch_bound=True)` (V3, #1230 Part A) — 184-byte payload,
+                            280-byte signed frame: V2 plus this process's boot
+                            epoch (drawn inside Rust). Refuses V2. This is the
+                            live R2 motor path (`split_bound_v3_frame` +
+                            `on_frame_v3`).
 
 The two are distinct handle types in Rust, so a V2 payload can never reach the
 V1 core. The live consumer must use `split_bound_frame` + `BoundKirraConsumer`
@@ -46,6 +51,12 @@ BOUND_PAYLOAD_LEN = 176
 DIGEST_LEN = 32
 BOUND_FRAME_LEN = BOUND_PAYLOAD_LEN + TOKEN_LEN  # 272
 
+# #1230 Part A — epoch-bound V3 wire lengths, MUST match
+# KIRRA_BOUND_V3_PAYLOAD_LEN in the Rust FFI. V3 = the V2 payload followed by
+# the consumer's signed per-boot epoch (u64 LE): 184 + 96 = 280 bytes.
+BOUND_V3_PAYLOAD_LEN = 184
+BOUND_V3_FRAME_LEN = BOUND_V3_PAYLOAD_LEN + TOKEN_LEN  # 280
+
 # Refusal-class codes — MUST match the REF_* constants in the Rust FFI.
 REFUSAL_NAMES = {
     0: "NO_TOKEN",
@@ -71,6 +82,9 @@ BOUND_REFUSAL_NAMES = {
     108: "NONCE_NOT_ADVANCED",
     109: "PROFILE_DIGEST_MISMATCH",
     110: "PERCEPTION_FRAME_SUPERSEDED",
+    111: "TOKEN_PREDATES_BOOT",      # #1230 Part B
+    112: "TOKEN_EPOCH_MISMATCH",     # #1230 Part A: signed for another boot
+    113: "EPOCH_BINDING_REQUIRED",   # #1230 Part A: V2 frame, epoch-armed core
 }
 
 _LOWERCASE_HEX = frozenset("0123456789abcdef")
@@ -150,6 +164,19 @@ def split_bound_frame(data: bytes) -> "tuple[bytes, bytes] | None":
     return data[:BOUND_PAYLOAD_LEN], data[BOUND_PAYLOAD_LEN:]
 
 
+def split_bound_v3_frame(data: bytes) -> "tuple[bytes, bytes] | None":
+    """Strict wire parse of an epoch-bound V3 release frame (#1230 Part A).
+
+    Exactly 280 bytes → (payload[184], token[96]). ANY other length → None —
+    including a 272-byte V2 frame, which an epoch-armed consumer must never
+    see as anything but malformed (accepting it would be a downgrade around
+    the boot-epoch binding). Same never-slice rule as `split_bound_frame`.
+    """
+    if len(data) != BOUND_V3_FRAME_LEN:
+        return None
+    return data[:BOUND_V3_PAYLOAD_LEN], data[BOUND_V3_PAYLOAD_LEN:]
+
+
 class KirraFrameResult(ctypes.Structure):
     _fields_ = [
         ("kind", ctypes.c_int32),          # 0 Released, 1 SerialError, 2 Refused
@@ -224,6 +251,17 @@ class KirraBoundHealth(ctypes.Structure):
         ("consecutive_signature_invalid", ctypes.c_uint32),
         ("key_mismatch_alarm", ctypes.c_uint8),
         ("silent", ctypes.c_uint8),
+    ]
+
+
+class KirraBoundEpochHealth(ctypes.Structure):
+    """MUST match `KirraBoundEpochHealth` in the Rust FFI (#1230). A separate
+    struct, so the existing `KirraBoundHealth` layout never changes."""
+    _fields_ = [
+        ("consumer_epoch", ctypes.c_uint64),
+        ("token_predates_boot", ctypes.c_uint64),
+        ("token_epoch_mismatch", ctypes.c_uint64),
+        ("epoch_binding_required", ctypes.c_uint64),
     ]
 
 
@@ -325,6 +363,34 @@ def _bind_bound(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.kirra_bound_consumer_health.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(KirraBoundHealth),
+    ]
+    return lib
+
+
+def _bind_epoch(lib: ctypes.CDLL) -> ctypes.CDLL:
+    """Bind the #1230 Part A epoch-bound entry points. Resolved only when an
+    epoch-bound consumer is constructed, so an older .so still serves V2
+    callers; against an older .so this raises at construction (fail-closed),
+    never mid-loop."""
+    lib.kirra_bound_consumer_new_epoch_bound.restype = ctypes.c_void_p
+    lib.kirra_bound_consumer_new_epoch_bound.argtypes = (
+        lib.kirra_bound_consumer_new.argtypes
+    )
+    lib.kirra_bound_consumer_epoch.restype = ctypes.c_uint64
+    lib.kirra_bound_consumer_epoch.argtypes = [ctypes.c_void_p]
+    lib.kirra_bound_consumer_on_frame_v3.restype = None
+    lib.kirra_bound_consumer_on_frame_v3.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,   # payload (184)
+        ctypes.c_char_p,   # token (96) or None
+        ctypes.c_size_t,   # token_len
+        ctypes.c_uint64,   # now_ms
+        ctypes.POINTER(KirraBoundFrameResult),
+    ]
+    lib.kirra_bound_consumer_epoch_health.restype = None
+    lib.kirra_bound_consumer_epoch_health.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(KirraBoundEpochHealth),
     ]
     return lib
 
@@ -436,7 +502,13 @@ class BoundKirraConsumer:
         vx_max: float,
         vz_max: float,
         lib_path: str | None = None,
+        epoch_bound: bool = False,
     ) -> None:
+        """`epoch_bound=True` (#1230 Part A) builds an EPOCH-ARMED core: Rust
+        draws this process's random boot epoch (Python never chooses it), the
+        core admits only V3 frames signed for that epoch (`on_frame_v3`), and
+        refuses every V2 frame. Read the epoch from `consumer_epoch` and
+        publish it so the governor can bind it."""
         # Validate BEFORE crossing into C: ctypes would happily read past a
         # short buffer, so a wrong-length key or digest must be refused here.
         if not isinstance(governor_vk, (bytes, bytearray)):
@@ -455,8 +527,13 @@ class BoundKirraConsumer:
                 f"got {len(expected_profile_digest)}")
 
         self._h = None  # so close()/__del__ are safe if the load below raises
+        self.epoch_bound = bool(epoch_bound)
         self._lib = _bind_bound(_load(lib_path or _find_lib()))
-        self._h = self._lib.kirra_bound_consumer_new(
+        if self.epoch_bound:
+            _bind_epoch(self._lib)
+        ctor = (self._lib.kirra_bound_consumer_new_epoch_bound if self.epoch_bound
+                else self._lib.kirra_bound_consumer_new)
+        self._h = ctor(
             bytes(governor_vk),
             bytes(expected_profile_digest),
             ctypes.c_uint64(maximum_token_lifetime_ms),
@@ -474,7 +551,9 @@ class BoundKirraConsumer:
                 "NULL handle): check the pinned governor key, the pinned profile "
                 "digest (32 bytes, not all-zero), maximum_token_lifetime_ms "
                 "(non-zero), control_period_ms/missed_periods (non-zero), "
-                "stop_decel_mps2 (finite > 0), and vx_max/vz_max (finite > 0)."
+                "stop_decel_mps2 (finite > 0), and vx_max/vz_max (finite > 0)"
+                + ("; for an epoch-bound core, also the OS random generator."
+                   if self.epoch_bound else ".")
             )
 
     @property
@@ -511,6 +590,47 @@ class BoundKirraConsumer:
                 handle, payload, token, TOKEN_LEN,
                 ctypes.c_uint64(now_ms), ctypes.byref(out),
             )
+        return out
+
+    @property
+    def consumer_epoch(self) -> int:
+        """This process's boot epoch (nonzero) on an epoch-bound core, else 0."""
+        if not self.epoch_bound:
+            return 0
+        return int(self._lib.kirra_bound_consumer_epoch(self._handle()))
+
+    def on_frame_v3(
+        self, payload: bytes, token: bytes | None, now_ms: int
+    ) -> KirraBoundFrameResult:
+        """Submit one epoch-bound V3 frame (#1230 Part A). `write` is the ONLY
+        authority on whether Python may touch the motor."""
+        if not self.epoch_bound:
+            raise ValueError("on_frame_v3 requires an epoch_bound=True consumer")
+        if len(payload) != BOUND_V3_PAYLOAD_LEN:
+            raise ValueError(f"payload must be {BOUND_V3_PAYLOAD_LEN} bytes")
+        out = KirraBoundFrameResult()
+        handle = self._handle()
+        if token is None:
+            self._lib.kirra_bound_consumer_on_frame_v3(
+                handle, payload, None, 0, ctypes.c_uint64(now_ms), ctypes.byref(out)
+            )
+        else:
+            if len(token) != TOKEN_LEN:
+                raise ValueError(f"token must be {TOKEN_LEN} bytes")
+            self._lib.kirra_bound_consumer_on_frame_v3(
+                handle, payload, token, TOKEN_LEN,
+                ctypes.c_uint64(now_ms), ctypes.byref(out),
+            )
+        return out
+
+    def epoch_health(self) -> KirraBoundEpochHealth:
+        """#1230 restart-epoch counters (predates-boot / epoch-mismatch /
+        V2-refused). Only available on an epoch-bound core."""
+        if not self.epoch_bound:
+            raise ValueError("epoch_health requires an epoch_bound=True consumer")
+        handle = self._handle()
+        out = KirraBoundEpochHealth()
+        self._lib.kirra_bound_consumer_epoch_health(handle, ctypes.byref(out))
         return out
 
     def on_tick(self, now_ms: int) -> KirraTickResult:

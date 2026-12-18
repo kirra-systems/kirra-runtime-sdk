@@ -55,7 +55,10 @@
 
 use std::time::Duration;
 
-use kirra_explain_types::{ExplainCurrentSubject, ExplainOutcome, EXPLAIN_CURRENT_SUBJECT_PATH};
+use kirra_explain_types::{
+    ExplainCurrentSubject, ExplainOutcome, SightingRecency, WhereIsOutcome, WhereIsRequest,
+    EXPLAIN_CURRENT_SUBJECT_PATH, WHERE_IS_PATH,
+};
 
 use crate::explain_render::{render_explanation, Narration};
 
@@ -202,6 +205,106 @@ impl ExplainClient {
     }
 }
 
+/// The sentence for a producer that cannot be reached or cannot answer.
+/// Distinct from [`PHRASE_NOT_SEEN`]'s shape on purpose: "I have not seen it"
+/// and "I could not check" must never sound alike.
+pub const PHRASE_WHERE_UNAVAILABLE: &str =
+    "I can't reach my memory of where things are right now, so I can't say.";
+
+/// The "not seen" sentence, with `{name}` for the operator's words.
+pub const PHRASE_NOT_SEEN: &str = "I haven't seen {name}.";
+
+/// `"the red cup"` for `"red cup"`; left alone when the words already start
+/// with a determiner, so the sentence never says "the the".
+fn with_article(words: &str) -> String {
+    let lower = words.to_ascii_lowercase();
+    if ["the ", "a ", "an ", "my ", "your ", "our "]
+        .iter()
+        .any(|d| lower.starts_with(d))
+    {
+        words.to_owned()
+    } else {
+        format!("the {words}")
+    }
+}
+
+impl ExplainClient {
+    /// **Ask the producer where `name` was last seen** (`KIRRA-WM-SIGHTING-001`
+    /// slice 4).
+    ///
+    /// Infallible by return type for the reason [`Self::explain`] is: every
+    /// failure is [`WhereIsOutcome::Unavailable`], never a fabricated answer.
+    #[must_use]
+    pub fn where_is(&self, name: &str) -> WhereIsOutcome {
+        let url = format!("{}{WHERE_IS_PATH}", self.base_url.trim_end_matches('/'));
+        let request = WhereIsRequest {
+            name: name.to_string(),
+        };
+        let response = match self
+            .http
+            .post(&url)
+            .timeout(FETCH_TIMEOUT)
+            .json(&request)
+            .send()
+        {
+            Ok(r) => r,
+            Err(_) => {
+                return WhereIsOutcome::Unavailable {
+                    reason: "the memory service is unreachable".to_string(),
+                }
+            }
+        };
+        let status = response.status();
+        match response.json::<WhereIsOutcome>() {
+            Ok(outcome) => outcome,
+            Err(_) => WhereIsOutcome::Unavailable {
+                reason: format!(
+                    "the memory service answered {status} with a body this client could not decode"
+                ),
+            },
+        }
+    }
+
+    /// Ask, and say the answer in one sentence or two.
+    #[must_use]
+    pub fn say_where(&self, name: &str) -> String {
+        Self::where_sentence(name, &self.where_is(name))
+    }
+
+    /// Render a "where is" outcome. Pure, so every case is testable without a
+    /// socket. `name` is the operator's words, used where nothing was found so
+    /// the reply echoes what was asked rather than a stored spelling.
+    #[must_use]
+    pub fn where_sentence(name: &str, outcome: &WhereIsOutcome) -> String {
+        match outcome {
+            WhereIsOutcome::Located {
+                subject,
+                place,
+                recency: SightingRecency::Recent,
+            } => format!(
+                "I saw {} at {} a moment ago.",
+                with_article(subject),
+                with_article(place)
+            ),
+            WhereIsOutcome::Located {
+                subject,
+                place,
+                recency: SightingRecency::Stale,
+            } => format!(
+                "I last saw {} at {}, but not recently, so it may have moved since.",
+                with_article(subject),
+                with_article(place)
+            ),
+            WhereIsOutcome::Ambiguous { candidates } => format!(
+                "I've seen more than one thing called {name}: {}. Which one do you mean?",
+                candidates.join(", ")
+            ),
+            WhereIsOutcome::NotSeen => PHRASE_NOT_SEEN.replace("{name}", &with_article(name)),
+            WhereIsOutcome::Unavailable { .. } => PHRASE_WHERE_UNAVAILABLE.to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +392,54 @@ mod tests {
                 .trim_end_matches('/'),
             "http://h:1"
         );
+    }
+
+    #[test]
+    fn every_where_outcome_has_its_own_sentence() {
+        let recent = WhereIsOutcome::Located {
+            subject: "red cup".into(),
+            place: "workbench".into(),
+            recency: SightingRecency::Recent,
+        };
+        assert_eq!(
+            ExplainClient::where_sentence("the red cup", &recent),
+            "I saw the red cup at the workbench a moment ago."
+        );
+        let stale = WhereIsOutcome::Located {
+            subject: "red cup".into(),
+            place: "workbench".into(),
+            recency: SightingRecency::Stale,
+        };
+        let s = ExplainClient::where_sentence("red cup", &stale);
+        assert!(s.contains("may have moved"), "{s}");
+        assert_eq!(
+            ExplainClient::where_sentence("the red cup", &WhereIsOutcome::NotSeen),
+            "I haven't seen the red cup."
+        );
+        let amb = WhereIsOutcome::Ambiguous {
+            candidates: vec!["Red Cup".into(), "red_cup".into()],
+        };
+        assert!(ExplainClient::where_sentence("red cup", &amb).contains("Red Cup, red_cup"));
+        let down = ExplainClient::where_sentence(
+            "red cup",
+            &WhereIsOutcome::Unavailable { reason: "x".into() },
+        );
+        assert_eq!(down, PHRASE_WHERE_UNAVAILABLE);
+        assert!(
+            !down.contains("haven't seen"),
+            "unavailable must not sound like unseen"
+        );
+    }
+
+    /// Port 1 has nothing listening: the client says it could not check,
+    /// never that it has not seen the thing.
+    #[test]
+    fn an_unreachable_producer_is_unavailable_not_unseen() {
+        let client = ExplainClient::new("http://127.0.0.1:1");
+        assert!(matches!(
+            client.where_is("red cup"),
+            WhereIsOutcome::Unavailable { .. }
+        ));
+        assert_eq!(client.say_where("red cup"), PHRASE_WHERE_UNAVAILABLE);
     }
 }

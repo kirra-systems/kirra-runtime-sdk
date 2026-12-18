@@ -7,15 +7,20 @@ Runner style matches rabbit_voice_test.py (assert-based, stdlib only).
 """
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor import core  # noqa: E402
 import rabbit_diag  # noqa: E402
+import kirra_doctor  # noqa: E402
 
 
 # ---- helpers: fake modules ---------------------------------------------------
@@ -55,6 +60,64 @@ def test_exit_code_mapping() -> None:
     assert core.EXIT_FOR["PASS"] == 0
     assert core.EXIT_FOR["WARN"] == 1 and core.EXIT_FOR["UNKNOWN"] == 1
     assert core.EXIT_FOR["FAIL"] == 2 and core.EXIT_INTERNAL == 3
+
+
+# ---- CLI report persistence --------------------------------------------------
+
+def _save_report(path, report):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with patch.object(core, "discover_modules", return_value=[]), \
+            patch.object(core, "run_all", return_value=report), \
+            redirect_stdout(stdout), redirect_stderr(stderr):
+        code = kirra_doctor.main(["--json", "--output", str(path)])
+    assert json.loads(stdout.getvalue()) == report
+    return code, stderr.getvalue()
+
+
+def test_output_write_failure_keeps_last_report() -> None:
+    def partial_write(report, stream, **kwargs):
+        stream.write('{"unfinished":')
+        stream.flush()
+        raise OSError("simulated disk full")
+
+    report = _report([_fake("healthy")])
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "last.json"
+        previous = b'{"status": "PASS", "timestamp": "earlier"}\n'
+        path.write_bytes(previous)
+        with patch.object(json, "dump", side_effect=partial_write):
+            code, error = _save_report(path, report)
+        assert path.read_bytes() == previous, "last good report was truncated"
+        assert code == core.EXIT_INTERNAL and "simulated disk full" in error
+        assert list(Path(directory).iterdir()) == [path]
+
+
+def test_output_replace_failure_keeps_last_report() -> None:
+    report = _report([_fake("healthy")])
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "last.json"
+        previous = b'{"status":"PASS"}'
+        path.write_bytes(previous)
+        with patch.object(os, "replace", side_effect=PermissionError("replacement denied")):
+            code, error = _save_report(path, report)
+        assert path.read_bytes() == previous and code == core.EXIT_INTERNAL
+        assert "replacement denied" in error and list(Path(directory).iterdir()) == [path]
+
+
+def test_output_success_preserves_report_and_diagnostic_exit_codes() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "last.json"
+        link = Path(directory) / "latest.json"
+        link.symlink_to(path)
+        for status in ("PASS", "WARN", "FAIL"):
+            report = _report([_fake("check", [core.detail("item", status, "sample")])])
+            code, error = _save_report(link, report)
+            assert json.loads(path.read_text()) == report and link.is_symlink()
+            assert code == core.EXIT_FOR[status] and not error
+            if status == "PASS":
+                path.chmod(0o640)
+            else:
+                assert path.stat().st_mode & 0o777 == 0o640
 
 
 # ---- schema stability --------------------------------------------------------

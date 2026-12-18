@@ -685,3 +685,91 @@ pub enum RelationsOutcome {
         reason: String,
     },
 }
+
+/// Freshness outcome for a single subject.
+///
+/// Resolved presentation data only.
+///
+/// Resolved presentation data only — no query handles, no store identifiers
+/// that would let the client ask a follow-up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum FreshnessOutcome {
+    /// The subject was found and its freshness classified.
+    /// The subject was found and classified.
+    Classified {
+        /// Subject identifier.
+        subject_id: String,
+        /// Server-rendered freshness label (no numeric age).
+        label: String,
+    },
+    /// Nothing is recorded for this subject.
+    /// Nothing is recorded for this subject.
+    NothingRecorded,
+    /// The service could not answer (unreachable, error, etc.).
+    /// The service could not answer.
+    Unavailable {
+        /// Why the service could not answer.
+        reason: String,
+    },
+}
+
+/// Path for the freshness endpoint.
+pub const FRESHNESS_PATH: &str = "/freshness/current";
+
+/// Path for the "where is X?" endpoint (`KIRRA-WM-SIGHTING-001` slice 4).
+pub const WHERE_IS_PATH: &str = "/where-is/current";
+
+/// `POST /where-is/current` — the operator's words, and nothing else.
+///
+/// `deny_unknown_fields` for the reason [`ExplainCurrentSubject`] carries it:
+/// a steering field is refused at the first request rather than served while
+/// ignored. The name is the only thing the caller chooses; the clock, the
+/// freshness bound and the candidate ceiling are the producer's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhereIsRequest {
+    /// What the operator called it, e.g. `"red cup"`.
+    pub name: String,
+}
+
+/// How recent the sighting is, as a category. No numeric age crosses this
+/// seam: the producer decides fresh-or-not against its ruled bound, and the
+/// renderer says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SightingRecency {
+    /// Within the ruled sighting bound — it was seen just now.
+    Recent,
+    /// Past it — the thing may have moved since.
+    Stale,
+}
+
+/// What came back from a "where is X?" question. Resolved presentation data
+/// only: a place name and a category, never a store coordinate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WhereIsOutcome {
+    /// The robot has seen it; this is where, and how recently.
+    Located {
+        /// The thing, as Kirra World holds it.
+        subject: String,
+        /// The calibrated place it was last seen at.
+        place: String,
+        /// Whether that sighting is still recent.
+        recency: SightingRecency,
+    },
+    /// More than one seen thing is called that. Named, so the operator can be
+    /// asked which.
+    Ambiguous {
+        /// The things that tied.
+        candidates: Vec<String>,
+    },
+    /// Nothing the robot has seen is called that. An answer, not a failure.
+    NotSeen,
+    /// The producer could not answer. Never confusable with [`Self::NotSeen`].
+    Unavailable {
+        /// What went wrong, in operator-readable terms.
+        reason: String,
+    },
+}

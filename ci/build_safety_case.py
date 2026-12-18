@@ -113,7 +113,7 @@ CI_LANE_ELEMENTS = [
     ("lane.fuzz-deep", "fuzz-deep-weekly.yml", "deep-fuzz", "Weekly deep-fuzz campaign"),
     ("lane.miri", "ci.yml", "miri", "Miri UB checks over the unsafe boundaries"),
     ("lane.kani-proofs", "ci.yml", "kani-proofs", "EP-15 machine-checked proofs (+ blocking mirror tier)"),
-    ("lane.postgres-conformance", "ci.yml", "postgres-conformance", "Live second-backend storage conformance"),
+    ("lane.postgres-conformance", "frozen-weekly.yml", "postgres-conformance", "Live second-backend storage conformance (weekly; Postgres HA is frozen, docs/FROZEN.md)"),
     ("lane.kpi-campaign", "kpi-campaign-nightly.yml", "campaign", "Nightly Monte-Carlo KPI campaign + SOTIF coverage gate (decision-floor check rides the coverage lane)"),
 ]
 
