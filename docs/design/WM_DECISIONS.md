@@ -33,7 +33,7 @@ bound (ADR-0039, `KIRRA-WM-SYMBOLIC-SEAM-001`).
 | 2.5 — First sanctioned consumer | Closed 2026-08-10 |
 | 3 — Query engine | Complete |
 | 4 — `Explain` | Complete |
-| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`, event emission. Operator teaching (5d) blocked on a ruling. |
+| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`. Blocked on a ruling: event emission (5c.3) and operator teaching (5d). |
 
 **First real location writer (Dec 2026):** a camera detector on the R2
 (RF-DETR Nano, or the colour detector) feeds `world_sightings`, which drops

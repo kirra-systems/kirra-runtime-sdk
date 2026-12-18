@@ -85,13 +85,16 @@ on a release token it has verified itself.
 
 How one motion command travels on the R2 today. Each step is a narrowing:
 language enters at the top, and only an authorized, bounded command reaches the
-motors. Every step fails closed — a refusal anywhere ends in zero velocity, never
-in the last good command.
+motors. Refusing a new request is not the same as stopping: a refused intent
+(steps 1–2) leaves the doer's current goal as it was. From step 3 on, a refusal
+stops the robot, and if valid release tokens stop arriving at all, the motor
+consumer ramps to zero after its liveness deadline. Nothing ever falls back to
+the last good command.
 → [`docs/adr/0033-actuation-authority-ros-r2-topology.md`](docs/adr/0033-actuation-authority-ros-r2-topology.md)
 
 | # | Step | What it does | Owner |
 |---|---|---|---|
-| 1 | **Mick** | Turns words into a typed intent through one fail-closed parser. Its contribution ends at *text*: it never builds an intent's numbers, a velocity or a token. | [`crates/kirra-sidecars/`](crates/kirra-sidecars/) (`mick_service`), [`robot/`](robot/) (Rabbit) |
+| 1 | **Mick** | Turns words into a typed intent through one fail-closed parser. An intent may carry numbers the model proposed (a `GoTo` point, a speed preference); they are **untrusted proposals**, checked downstream like any doer output. Mick never builds a velocity command or a token. | [`crates/kirra-sidecars/`](crates/kirra-sidecars/) (`mick_service`), [`robot/`](robot/) (Rabbit) |
 | 2 | **Occy (doer)** | Grounds the intent into a proposal and publishes it on `/cmd_vel_raw` as an evidence-bound envelope (velocities + the perception frame and profile they were made against). | [`crates/kirra-planner/`](crates/kirra-planner/), `ros2_ws/src/kirra_safety/kirra_safety/occy_doer.py` |
 | 3 | **Interceptor** | Parses the envelope fail-closed and POSTs it, with the consumer's boot epoch, to the verifier. Timeout, error or non-200 → stop. | `ros2_ws/src/kirra_safety/kirra_safety/cmd_vel_interceptor.py` |
 | 4 | **Posture gate** | Classifies the request (`classify_http_command`) and asks `should_route_command(cache, now_ms, command)`. `Unknown` is denied in every posture; a stale cache or `LockedOut` denies with 503. Runs first, before auth. | `src/gateway/policy_layer.rs` (`enforce_posture_routing`), `src/posture_cache.rs`, [`crates/kirra-policy-types/`](crates/kirra-policy-types/) |
