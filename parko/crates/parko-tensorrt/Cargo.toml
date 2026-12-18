@@ -1,3 +1,6 @@
+# FROZEN (2026-12-18): no new features; dedicated CI runs weekly in
+# .github/workflows/frozen-weekly.yml. See docs/FROZEN.md.
+#
 [package]
 name = "parko-tensorrt"
 version = "0.1.0"

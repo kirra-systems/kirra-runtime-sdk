@@ -1,5 +1,9 @@
 # iceoryx2 host-side feature-subset + fault-matrix spike (#273)
 
+> **Frozen (2026-12-18).** There is no QNX target or customer yet, and the in-line shared-memory path already exists. No new features; its CI runs weekly in
+> `.github/workflows/frozen-weekly.yml` instead of on every PR. See
+> [`docs/FROZEN.md`](../../docs/FROZEN.md) for what that means and how to thaw it.
+
 Part of EPIC #270 (iceoryx2 transport adoption for the QNX governor lane).
 **This is a spike, not an adoption** — adoption is the #275 ADR's decision. It
 produces the evidence that informs **#274** (QNX 8.0 feature-subset check) and

@@ -33,7 +33,7 @@ bound (ADR-0039, `KIRRA-WM-SYMBOLIC-SEAM-001`).
 | 2.5 — First sanctioned consumer | Closed 2026-08-10 |
 | 3 — Query engine | Complete |
 | 4 — `Explain` | Complete |
-| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`. Blocked on a ruling: event emission (5c.3) and operator teaching (5d). |
+| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`. Blocked on a ruling: event emission (its own ruling on consumers, authority, transport, retention, replay and fencing; a consumer alone does not unblock it) and operator teaching (5d). |
 
 **First real location writer (Dec 2026):** a camera detector on the R2
 (RF-DETR Nano, or the colour detector) feeds `world_sightings`, which drops
@@ -74,7 +74,7 @@ ruling, add the ruling to the register below.
 | `KIRRA-WM-SPLIT-SURVIVAL-001` | 2026-08 | A split is two distinct shapes, partition and subtraction, not one; ids resolve to `Ambiguous` where needed. |
 | `KIRRA-WM-CANDIDATE-ID-001` | 2026-08-08 | A candidate's identifier may not enter the hashed evidence record. |
 | `KIRRA-WM-CLUSTERING-001` | 2026-08-08 | Defines candidate clustering (pure, derived); holds at every instant, not just the present. |
-| `KIRRA-WM-TRANSITIVITY-001` | 2026-08-08 | No transitive closure: `a=b` and `b=c` never yield `a=c`; evidence is pairwise. |
+| `KIRRA-WM-TRANSITIVITY-001` | 2026-08-08 | Evidence is pairwise and never transitively closed (`a same_as b` and `b same_as c` never synthesise `a same_as c` evidence), but promoted identity IS resolved transitively: a chain of merges is followed to the end. |
 | `KIRRA-WM-PROMOTION-001` | 2026-08-08 | Promotion to confirmed needs an explicitly authorized adjudicator; v1 is operator only. |
 | `KIRRA-WM-QUERY-VOCAB-001` | 2026-08-09 | Tier 3 implements the blueprint's §14.2 query families; new names are aliases only. |
 | `KIRRA-WM-EXPLAIN-TIER-001` | 2026-08-09 | `Explain` stays at Tier 4; Tier 3 builds only the lineage contract. |
