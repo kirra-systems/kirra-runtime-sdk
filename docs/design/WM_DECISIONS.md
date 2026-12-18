@@ -33,7 +33,7 @@ bound (ADR-0039, `KIRRA-WM-SYMBOLIC-SEAM-001`).
 | 2.5 — First sanctioned consumer | Closed 2026-08-10 |
 | 3 — Query engine | Complete |
 | 4 — `Explain` | Complete |
-| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`. Blocked on a ruling: event emission (its own ruling on consumers, authority, transport, retention, replay and fencing; a consumer alone does not unblock it) and operator teaching (5d). |
+| 5 — Surfaces | In progress. Live: `WhereIs`, `Explain`, `Freshness`, `Related` (v1), `Resolve`, retention scheduler, `RecordSighting` writer, R2 units. Gated on a consumer: `WhatIsAt`, `ChangesSince`, `Capabilities`, operator teaching (5d, ruled 2026-12-18), event emission (its ten questions ruled 2026-12-18; still nothing built). |
 
 **First real location writer (Dec 2026):** a camera detector on the R2
 (RF-DETR Nano, or the colour detector) feeds `world_sightings`, which drops
@@ -51,9 +51,7 @@ ruling, add the ruling to the register below.
 
 | Issue | Work | State |
 |---|---|---|
-| [#1528](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1528) | Rule on event emission (5c.3) before any event code | needs ruling |
-| [#1529](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1529) | Rule on operator teaching: `AssertEntity`, corrections (5d) | needs ruling |
-| [#1536](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1536) | Fence gap: `parko-kirra` is a checker the dev-edge exclusion treats as a doer (§11) | needs ruling (ADR) |
+| [#1545](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1545) | Build operator teaching: `AssertEntity`, corrections (5d) | gated on a consumer |
 | [#1530](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1530) | `WhatIsAt` query | gated on a consumer |
 | [#1531](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1531) | `Capabilities` query and projection | gated on a consumer |
 | [#1532](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1532) | Map-layer projections | gated on a consumer |
@@ -99,3 +97,6 @@ ruling, add the ruling to the register below.
 | `KIRRA-WM-EXPLAIN-FRESHNESS-DISCHARGE-001` | 2026-08-26 | `Explain` and `Freshness` are discharged as Tier 5 surfaces. |
 | `KIRRA-WM-CHANGES-SINCE-GATED-001` | 2026-08-26 | `ChangesSince` stays gated on a consumer. |
 | `KIRRA-WM-SIGHTING-001` | 2026-12-17 | The first location writer: sightings are confirmed observations stored unlabelled and readable; kind `sighting`, 5-minute freshness; detector score kept with a calibration reference; a label is a subject reference, not an entity; map frame only, odometry-only within a 5% drift budget (5 m at a 1 m snap radius); reads stay confirmed-only. |
+| `KIRRA-WM-EVENTS-001` | 2026-12-18 | Event emission's ten questions answered (#1528): events are on-robot notifications only — not evidence, not durable, not replayable, generation-ordered; never shape a proposal or reach the checker; the fences extend to any event channel. Nothing is built until a consumer needs it. |
+| `KIRRA-WM-OPERATOR-ASSERTION-001` | 2026-12-18 | Operator teaching (#1529): own writer class `operator`, cites the person, confirmed on write with no candidate step; later confirmed sensor evidence supersedes it; `Explain` shows contradictions; corrections are new superseding assertions. Build tracked in #1545. |
+| `KIRRA-WM-FENCE-DEV-EDGE-001` | 2026-12-18 | Fence B follows dev edges except onto four named doers, so `parko-kirra` and any later crate are walked (#1536, [ADR-0043](../adr/0043-kirra-world-fence-dev-edge-doer-allowlist.md)). |
