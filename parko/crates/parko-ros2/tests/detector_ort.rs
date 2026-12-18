@@ -43,9 +43,14 @@ fn cpu_factory_runs_sensor_tensor_through_ort() {
     let camera = CameraInput::new(&detector, "bgr8", "nchw").unwrap();
     let bytes = [255, 255, 0, 42, 0, 255, 255, 42];
     let result = camera
-        .observe_image(43, 0, 100_000_000, || 101, 10, |encoding| {
-            decode_image(&bytes, "bgr8", 1, 2, 4, false, encoding)
-        })
+        .observe_image(
+            43,
+            0,
+            100_000_000,
+            || 101,
+            10,
+            |encoding| decode_image(&bytes, "bgr8", 1, 2, 4, false, encoding),
+        )
         .unwrap();
     let detection = &result["detections"][0];
     assert_eq!(detection["bbox"], serde_json::json!([0.0, 1.0, 1.0, 1.0]));
