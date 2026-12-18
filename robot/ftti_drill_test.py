@@ -30,10 +30,19 @@ class TimingTest(unittest.TestCase):
             SimpleNamespace(write=1, linear=0, angular=0)]
         times = iter(i * drill.MS for i in (0, 100, 101, 102, 200, 201, 202, 300, 301, 302))
         stamps, writes = drill.inject(consumer, bytes(280), times.__next__, lambda _: None)
-        self.assertEqual(stamps, [101000000, 202000000, 302000000])
+        self.assertEqual(stamps, [100000000, 202000000, 302000000])
         self.assertEqual(len(writes), 2)
         consumer.on_frame_v3.assert_called_once()
         self.assertEqual(drill.evaluate(stamps, 500 * drill.MS, None)[0], "INCONCLUSIVE")
+
+    def test_oversleep_counts_from_first_missed_boundary(self):
+        consumer = Mock()
+        consumer.on_frame_v3.return_value = SimpleNamespace(write=1, linear=0.15, angular=0)
+        consumer.on_tick.return_value = SimpleNamespace(write=1, linear=0, angular=0)
+        times = iter(i * drill.MS for i in (0, 0, 450, 452))
+        stamps, _ = drill.inject(consumer, bytes(280), times.__next__, lambda _: None)
+        consumer.on_tick.assert_called_once_with(10_450)
+        self.assertEqual(stamps[2] - stamps[0], 352 * drill.MS)
 
     def test_no_positive_control(self):
         consumer = Mock()
@@ -78,6 +87,15 @@ class TimingTest(unittest.TestCase):
             self.assertEqual(row["t23_ns"], "100000000")
             self.assertEqual(evidence_bundle.main(["--timing", str(out), "--out",
                                                    str(root / "bundle")]), 0)
+            sidecar = Path(str(out) + ".meta.json")
+            original = json.loads(sidecar.read_text())
+            for key, value in [("deadline_ms", 399), ("fault", None), ("uncertainty_ns", -1),
+                               ("events", capture()[:-1]), ("run_id", "other")]:
+                with self.subTest(key=key):
+                    sidecar.write_text(json.dumps({**original, key: value}))
+                    self.assertEqual(evidence_bundle.main(["--timing", str(out), "--out",
+                                                           str(root / key)]), 1)
+            sidecar.write_text(json.dumps(original))
             out.write_text("tampered")
             self.assertEqual(evidence_bundle.main(["--timing", str(out), "--out",
                                                    str(root / "bad")]), 1)

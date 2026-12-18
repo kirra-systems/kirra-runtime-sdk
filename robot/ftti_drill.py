@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import io
 import json
 import subprocess
 import time
@@ -35,7 +36,7 @@ def inject(consumer, frame, clock=time.monotonic_ns, sleep=time.sleep):
         sleep(max(0, due - clock()) / 1e9)
         now = clock()
         if not stamps:
-            stamps.append(now)  # T0: first scheduled release withheld
+            stamps.append(due)  # Scheduler delay after a missed release counts toward latency.
         tick = consumer.on_tick(10_000 + (now - start) // MS)
         observed = clock()
         if tick.write != 1:
@@ -111,6 +112,39 @@ def evaluate(stamps, deadline_ns, uncertainty_ns):
     return "INCONCLUSIVE", "uncertainty overlaps deadline"
 
 
+def timing_csv(run_id, stamps, result):
+    times = stamps + [None] * (4 - len(stamps))
+    with io.StringIO(newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(["run_id", "t0_ns", "t1_ns", "t2_ns", "t3_ns",
+                         "t01_ns", "t12_ns", "t23_ns", "t03_ns", "result"])
+        spans = [times[b] - times[a] if times[b] is not None else None
+                 for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
+        writer.writerow([run_id, *times, *spans, result])
+        return output.getvalue().encode("utf-8")
+
+
+def verified_pass(meta, data):
+    """Reconstruct the decision and the exact CSV from the bundled observations."""
+    deadline = meta.get("deadline_ms")
+    uncertainty = meta.get("uncertainty_ns")
+    run_id = meta.get("run_id")
+    if (meta.get("fault") != "release_loss" or meta.get("evidence_class") != "BENCH-REPLAY"
+            or meta.get("valid") is not True or meta.get("result") != "PASS"
+            or not isinstance(run_id, str) or not run_id.strip()
+            or type(deadline) is not int or deadline <= 0
+            or type(uncertainty) is not int or uncertainty < 0
+            or not isinstance(meta.get("events"), list)
+            or meta.get("csv_sha256") != hashlib.sha256(data).hexdigest()):
+        return False
+    try:
+        stamps = bench(meta["events"], run_id)
+    except ValueError:
+        return False
+    result, _ = evaluate(stamps, deadline * MS, uncertainty)
+    return result == "PASS" and data == timing_csv(run_id, stamps, result)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -147,14 +181,8 @@ def main(argv=None):
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         result, reason = "INCONCLUSIVE", str(error)
     meta.update(result=result, reason=reason, valid=result == "PASS")
-    times = stamps + [None] * (4 - len(stamps))
-    with args.out.open("x", newline="") as output:
-        writer = csv.writer(output)
-        writer.writerow(["run_id", "t0_ns", "t1_ns", "t2_ns", "t3_ns",
-                         "t01_ns", "t12_ns", "t23_ns", "t03_ns", "result"])
-        spans = [times[b] - times[a] if times[b] is not None else None
-                 for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-        writer.writerow([meta["run_id"], *times, *spans, result])
+    with args.out.open("xb") as output:
+        output.write(timing_csv(meta["run_id"], stamps, result))
     meta["csv_sha256"] = hashlib.sha256(args.out.read_bytes()).hexdigest()
     with sidecar.open("x") as output:
         json.dump(meta, output, indent=2)

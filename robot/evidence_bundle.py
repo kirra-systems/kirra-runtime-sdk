@@ -340,17 +340,21 @@ def main(argv=None) -> int:
             rec = {"file": f"timing/{t.name}"}
             if meta_path.exists():
                 shutil.copy2(meta_path, out / "timing" / meta_path.name)
-                meta = json.loads(meta_path.read_text())
+                meta = json.loads((out / "timing" / meta_path.name).read_text())
                 rp = meta.get("run_parameters", {})
                 rec.update(evidence_class=meta.get("evidence_class"), valid=meta.get("valid"),
                            summary=meta.get("client_rtt_us", {}).get("all"),
                            load=f"{rp.get('load_workers')} / {rp.get('cpu_stress')}")
-                if meta.get("fault") == "release_loss":
+                bundled = out / rec["file"]
+                with bundled.open("rb") as stream:
+                    is_ftti = stream.readline(128).startswith(b"run_id,t0_ns,")
+                if is_ftti or meta.get("fault") == "release_loss" or rec["evidence_class"] in (
+                        "BENCH-REPLAY", "HOST-ONLY"):
+                    from ftti_drill import verified_pass
+
                     rec["result"] = meta.get("result")
                     rec["load"] = "n/a"
-                    rec["valid"] = (rec["valid"] is True and rec["result"] == "PASS"
-                                    and rec["evidence_class"] == "BENCH-REPLAY"
-                                    and meta.get("csv_sha256") == sha256_file(out / rec["file"]))
+                    rec["valid"] = verified_pass(meta, bundled.read_bytes())
             manifest["timing"].append(rec)
 
     token = os.environ.get("KIRRA_AUDIT_TOKEN") or os.environ.get("KIRRA_ADMIN_TOKEN")
