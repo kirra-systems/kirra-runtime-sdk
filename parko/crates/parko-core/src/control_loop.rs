@@ -8,8 +8,8 @@ use crate::backend::{InferenceBackend, ModelHandle};
 use crate::clock::{Clock, WallClock};
 use crate::commands::ControlCommand;
 use crate::runtime::RuntimeState;
-use crate::scheduler::InferenceLoop;
 use crate::safety::SafetyPosture;
+use crate::scheduler::InferenceLoop;
 use crate::sensor::{SensorFrame, SensorStream};
 use crate::telemetry::PostureSnapshot;
 
