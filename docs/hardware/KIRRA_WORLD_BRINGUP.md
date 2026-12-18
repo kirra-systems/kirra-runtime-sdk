@@ -28,7 +28,8 @@ rules: `CAMERA_PERCEPTION_INTEGRATION.md` and `docs/design/WM_SCOPE.md`
   (`R2_DESTINATIONS.md` §Localization contract). Wheel odometry in `odom`
   is refused: it can't say where in the map the robot is.
 
-  With AMCL (the R2's vendor stack ships it), run `map_pose_relay`. It
+  On the R2, `R2_LOCALIZATION.md` sets this up end to end (wheel odometry,
+  a map, AMCL). With AMCL running, `map_pose_relay` does the last step. It
   composes AMCL's `map -> odom` transform with wheel odometry, so the pose
   stays live while the robot stands still and `/amcl_pose` goes quiet:
 
