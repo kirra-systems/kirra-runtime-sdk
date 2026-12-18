@@ -101,7 +101,8 @@ EXIT_USAGE = 2
 
 # Fence B roots: the safety decision and authorization path. The checker walks
 # the TRANSITIVE closure of these, so this list names entry points, not the
-# whole protected set (the measured closure is ~19 workspace crates).
+# whole protected set (the measured closure is ~21 workspace crates: ADR-0043
+# added the crates reached by non-doer dev edges).
 SAFETY_ROOTS: dict[str, str] = {
     "kirra-core": "the checker's shared types + the CorridorSource trait itself",
     "kirra-trajectory": "validate_trajectory_slow — the safety authority",
@@ -113,6 +114,25 @@ SAFETY_ROOTS: dict[str, str] = {
     "kirra-verifier": "the root verifier service (governor control plane)",
     "kirra-policy-types": "command classification consumed by the posture gate",
     "kirra-persistence": "the store behind posture + attestation decisions",
+}
+
+# Doer crates whose DEV-dependency edges Fence B's closure walk may skip
+# (#1536, ADR-0043). Every other dev edge from a safety-closure member is
+# followed, so a NEW dev-depended crate is inside the safety closure by
+# default -- fail-closed -- instead of being admitted by a blanket rule.
+#
+# These four are skipped because they are the doers: the crates that SHOULD
+# one day consume Kirra World (Occy using semantic knowledge to shape a
+# proposal is the intended design). Counting the safety roots' test-harness
+# edges onto them would make the fence fire on the architecture working as
+# specified. `parko-kirra` is deliberately NOT here: it hosts
+# `KirraGovernor::apply_mrc_profile`, an enforcement point of the Degraded
+# decel-to-stop-and-hold envelope, so it is a checker and stays walked.
+DEV_EDGE_DOERS: dict[str, str] = {
+    "kirra-planner": "Occy, the geometric doer",
+    "kirra-taj": "Taj perception -- proposes corridor + objects, never authorizes",
+    "kirra-sidecars": "the doer-side sidecars (planner/taj/mick services)",
+    "kirra-mick": "Mick's LLM transport -- conversation, no authority",
 }
 
 # Reserved Kirra World package names. The prefix rule matters: a future adapter
@@ -370,19 +390,24 @@ def direct_deps(data: dict, include_dev: bool) -> set[str]:
     return names
 
 
-def closure(roots: list[str], manifests: dict[str, tuple[Path, dict]]) -> dict[str, list[str]]:
+def closure(
+    roots: list[str],
+    manifests: dict[str, tuple[Path, dict]],
+    dev_edge_skip: "set[str] | dict[str, str] | None" = None,
+) -> dict[str, list[str]]:
     """Transitive closure over workspace packages. Returns pkg -> path from a root.
 
-    NORMAL + BUILD dependencies only -- exactly what cargo links into a shipped
-    artifact. Dev-dependencies are deliberately excluded, and the reason is
-    load-bearing rather than a convenience:
+    Default (``dev_edge_skip=None``): NORMAL + BUILD dependencies only -- exactly
+    what cargo links into a shipped artifact. Fence A and the trait-impl check
+    use this form.
 
-    the safety roots dev-depend on the DOER crates (kirra-planner, kirra-taj,
-    kirra-sidecars, kirra-mick, parko-kirra) for their test harnesses. Those
-    crates are the ones that SHOULD one day depend on Kirra World -- Occy
-    consuming semantic knowledge to generate a proposal is the intended design,
-    not a breach. Counting dev edges would drag them inside the safety closure
-    and make the fence fire on the architecture working as specified.
+    Fence B (check_1) passes ``dev_edge_skip=DEV_EDGE_DOERS``: dev-dependency
+    edges are then followed too, EXCEPT edges onto the named doer crates
+    (#1536, ADR-0043). The previous rule skipped every dev edge, which was
+    right for the doers it was written for but also admitted `parko-kirra` --
+    a checker -- by the same exclusion. Naming the doers turns "dev edges don't
+    count" into "these doers' dev edges don't count", so a crate added later is
+    walked unless someone argues it onto the list.
 
     A direct dev-dependency from a safety ROOT onto a kirra-world* package is
     still forbidden, and is checked separately (check_1) -- that is a deliberate
@@ -398,7 +423,11 @@ def closure(roots: list[str], manifests: dict[str, tuple[Path, dict]]) -> dict[s
         entry = manifests.get(pkg)
         if entry is None:
             continue
-        for dep in sorted(direct_deps(entry[1], include_dev=False)):
+        deps = direct_deps(entry[1], include_dev=False)
+        if dev_edge_skip is not None:
+            dev_only = direct_deps(entry[1], include_dev=True) - deps
+            deps = deps | {d for d in dev_only if d not in dev_edge_skip}
+        for dep in sorted(deps):
             if dep in manifests and dep not in paths:
                 stack.append((dep, path + [dep]))
     return paths
@@ -517,7 +546,20 @@ def check_1_safety_closure(root: Path, manifests: dict, rep: Report) -> dict[str
         # A configured root that vanished must not silently shrink the fence.
         rep.note(f"configured safety root not found in workspace: {missing}")
 
-    paths = closure(present, manifests)
+    for doer in sorted(set(DEV_EDGE_DOERS) & set(SAFETY_ROOTS)):
+        # A root on the doer list would exempt the safety path's own edges.
+        rep.add(
+            fence="B",
+            check="Check 1 — dev-edge doer list",
+            location=f"DEV_EDGE_DOERS[{doer!r}]",
+            detail="a safety root is listed as a doer whose dev edges may be skipped",
+            adr="ADR-0043",
+            repair="A safety root is never a doer. Remove it from DEV_EDGE_DOERS.",
+        )
+    for missing in sorted(set(DEV_EDGE_DOERS) - set(manifests)):
+        rep.note(f"dev-edge doer not found in workspace: {missing}")
+
+    paths = closure(present, manifests, dev_edge_skip=DEV_EDGE_DOERS)
     for pkg, path in sorted(paths.items()):
         if is_world_package(pkg):
             rep.add(
