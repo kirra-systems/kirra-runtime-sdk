@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Host tests for evidence_bundle.py: the pure chain checks plus one offline
+end-to-end bundle (no verifier — the audit export comes from a file)."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence_bundle as b  # noqa: E402
+
+VID = "0123456789abcdef0123456789abcdef"
+
+
+def chain(n, start=1):
+    out, prev = [], "0" * 64
+    for i in range(start, start + n):
+        h = f"{i:064x}"
+        out.append({"id": i, "prev_hash": prev, "entry_hash": h, "event_type": "E",
+                    "timestamp_ms": 1000 + i, "payload": "{}"})
+        prev = h
+    return out
+
+
+class ChainTests(unittest.TestCase):
+    def test_order_and_dedupe_handles_newest_first_overlapping_pages(self):
+        c = chain(5)
+        pages = list(reversed(c[2:])) + list(reversed(c[:4]))  # overlap on ids 3,4
+        ordered = b.order_and_dedupe(pages)
+        self.assertEqual([e["id"] for e in ordered], [1, 2, 3, 4, 5])
+
+    def test_intact_window_is_linked(self):
+        self.assertTrue(b.check_linkage(chain(4, start=10))["linked"])
+
+    def test_tampered_prev_hash_is_a_break(self):
+        c = chain(4)
+        c[2]["prev_hash"] = "f" * 64
+        r = b.check_linkage(c)
+        self.assertFalse(r["linked"])
+        self.assertEqual(r["linkage_breaks"], [3])
+
+    def test_missing_row_is_a_gap(self):
+        c = chain(5)
+        del c[2]
+        r = b.check_linkage(c)
+        self.assertFalse(r["linked"])
+        self.assertEqual(r["id_gaps"], [[2, 4]])
+
+    def test_verdict_ids_found_and_missing(self):
+        c = chain(3)
+        c[1]["payload"] = json.dumps({"verdict_id": VID, "violation": "INVALID_TIME_DELTA"})
+        hits = b.verdict_ids_in_chain([VID, "f" * 32], c)
+        self.assertEqual(hits[VID]["id"], 2)
+        self.assertIsNone(hits["f" * 32])
+
+
+class EndToEndTests(unittest.TestCase):
+    def _inputs(self, tmp: Path, verdict_in_chain: bool):
+        c = chain(3)
+        if verdict_in_chain:
+            c[2]["payload"] = json.dumps({"verdict_id": VID})
+        export = tmp / "export.jsonl"
+        export.write_text("".join(json.dumps(e) + "\n" for e in reversed(c)))
+        ref = tmp / "ref"
+        ref.mkdir()
+        (ref / "refusals.jsonl").write_text(json.dumps({"scenario": "invalid_dt", "verdict_id": VID}) + "\n")
+        (ref / "summary.json").write_text(json.dumps({"all_passed": True, "scenarios": {
+            "invalid_dt": {"verdict_id": VID, "outcome": "DENIED", "refused_by": "gate"}}}))
+        timing = tmp / "t.csv"
+        timing.write_text("seq,rtt_us\n0,100\n")
+        Path(str(timing) + ".meta.json").write_text(json.dumps(
+            {"evidence_class": "TARGET-INDICATIVE", "client_rtt_us": {"all": {"n": 1, "p50": 100}},
+             "run_parameters": {"load_workers": 0, "cpu_stress": 0}}))
+        video = tmp / "v.mp4"
+        video.write_bytes(b"\x00" * 1024)
+        return export, ref, timing, video
+
+    def _run(self, out, export, ref, timing, video):
+        return subprocess.run(
+            [sys.executable, str(Path(b.__file__)), "--out", str(out), "--audit-export", str(export),
+             "--refusals", str(ref), "--timing", str(timing), "--video", str(video)],
+            capture_output=True, text=True)
+
+    def test_bundle_is_complete_and_self_checksummed(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            inputs = self._inputs(tmp, verdict_in_chain=True)
+            out = tmp / "bundle"
+            r = self._run(out, *inputs)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for name in ("README.md", "MANIFEST.json", "SHA256SUMS", "GIT_COMMIT",
+                         "audit_chain.jsonl", "refusals/summary.json", "timing/t.csv",
+                         "timing/t.csv.meta.json"):
+                self.assertTrue((out / name).exists(), name)
+            self.assertFalse((out / "video").exists(), "video is hashed, not copied, by default")
+            sums = (out / "SHA256SUMS").read_text().splitlines()
+            for line in sums:
+                digest, rel = line.split("  ", 1)
+                self.assertEqual(b.sha256_file(out / rel), digest, rel)
+            manifest = json.loads((out / "MANIFEST.json").read_text())
+            self.assertEqual(manifest["videos"][0]["sha256"], b.sha256_file(inputs[3]))
+            self.assertEqual(manifest["verdict_ids_in_chain"][VID]["id"], 3)
+            ids = [json.loads(x)["id"] for x in (out / "audit_chain.jsonl").read_text().splitlines()]
+            self.assertEqual(ids, [1, 2, 3])
+
+    def test_missing_verdict_in_chain_warns_and_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            r = self._run(tmp / "bundle", *self._inputs(tmp, verdict_in_chain=False))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("not found in the exported chain", r.stdout)
+
+    def test_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            out = tmp / "bundle"
+            out.mkdir()
+            (out / "keep").write_text("x")
+            r = self._run(out, *self._inputs(tmp, verdict_in_chain=True))
+            self.assertEqual(r.returncode, 2)
+            self.assertEqual((out / "keep").read_text(), "x")
+
+
+if __name__ == "__main__":
+    unittest.main()
