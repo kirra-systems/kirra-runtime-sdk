@@ -553,11 +553,6 @@ jobs:
 
   coverage:
     name: Branch Coverage (workspace)
-    # Upload-only (Codecov, fail_ci_if_error: false): it gates nothing, so it
-    # runs on main pushes and manual dispatch, not on every PR, where it held a
-    # runner for ~7 min per run. The GATED coverage floors are the separate
-    # `checker-coverage` job, which still runs on every PR.
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Bumped 30→45: when --mcdc is unsupported the instrumented workspace test
     # suite runs TWICE (mcdc attempt, then branch fallback). Instrumented runs
