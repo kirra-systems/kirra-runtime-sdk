@@ -4,7 +4,7 @@
 |---|---|
 | **Identifier** | KIRRA-DEST-BRIDGE-001 |
 | **Status** | **Historical proposal.** Sections 0–3 describe the baseline at `4dac288d`. Sections 4–7 record the requirements for the proposed anchored-odometry alternative. |
-| **ROADMAP row** | Kirra OS 1.0 → "Frame-aware governed destination bridge" (**Planned**) |
+| **Roadmap status at proposal time** | Planned. The [current roadmap](../../ROADMAP.md) records named-place testing in simulation. |
 | **Depends on** | [`R2_DESTINATIONS.md`](../hardware/R2_DESTINATIONS.md) · ADR-0033 (verify-token chokepoint) · ADR-0015 (Taj) |
 | **Original proposal date** | 2026-12-16 |
 
