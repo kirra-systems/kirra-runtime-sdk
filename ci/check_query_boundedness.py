@@ -129,7 +129,6 @@ VISIBILITY_PINS = [
     ),
 ]
 
-STORE_LIB = REPO_ROOT / "crates" / "kirra-world-store" / "src" / "lib.rs"
 STORE_SNAPSHOT = REPO_ROOT / "crates" / "kirra-world-store" / "src" / "snapshot.rs"
 STORE_SRC = REPO_ROOT / "crates" / "kirra-world-store" / "src"
 BOUNDARY_SRC = REPO_ROOT / "crates" / "kirra-world-service" / "src"
@@ -285,8 +284,12 @@ def public_methods(path: Path, header_re: str) -> set[str]:
 
 
 def discover() -> dict[str, set[str]]:
+    # Inherent impls can live alongside their codecs in separate modules.
+    methods: set[str] = set()
+    for path in sorted(STORE_SRC.rglob("*.rs")):
+        methods.update(public_methods(path, r"^impl WorldStore \{"))
     return {
-        "world_store": public_methods(STORE_LIB, r"^impl WorldStore \{"),
+        "world_store": methods,
         "read_snapshot": public_methods(
             STORE_SNAPSHOT, r"^impl<'a> ReadSnapshot<'a> \{"
         ),
@@ -311,7 +314,10 @@ def scan_interactive(text: str, forbidden: set[str]) -> list[tuple[int, str, str
     NAME the unbounded methods while explaining why they are not called, and a
     scanner that matched prose would make the explanation unwriteable.
     """
-    call_re = re.compile(r"(?:\.|::)\s*(" + "|".join(sorted(forbidden)) + r")\s*\(")
+    # Generic reads can specify their body type explicitly with Rust's ::<T>.
+    call_re = re.compile(
+        r"(?:\.|::)\s*(" + "|".join(sorted(forbidden)) + r")\s*(?:\(|::\s*<)"
+    )
     hits = []
     for n, line in enumerate(text.splitlines(), start=1):
         code = line.split("//")[0]
@@ -797,6 +803,13 @@ impl Store {
         for name, spec in baseline[surface].items()
         if not name.startswith("_") and spec["class"] in ("bounded", "unbounded")
     }
+    for call in (
+        "store.observation_at_generation(g, decode)",
+        "store.observation_at_generation::<Label>(g, decode)",
+    ):
+        if not scan_consumer(call, domain_reads):
+            print(f"SELF-TEST FAIL: direct typed observation read escaped: {call}")
+            failed = 1
     pre_engine_mission_context = """
     let view = WorldView::new(
         store,
@@ -877,6 +890,9 @@ impl Store {
     #     and a rotted fixture reports success. The empty-pool guard is the
     #     other half: a fixture with nothing to strip must fail, not pass.
     found = discover()
+    if not {"append_observation", "observation_at_generation"} <= found["world_store"]:
+        print("SELF-TEST FAIL: missing WorldStore methods outside lib.rs")
+        failed = 1
     strippable = sorted(found["world_store"] & set(baseline["world_store"]))
     if not strippable:
         print("SELF-TEST FAIL: no classified method was discoverable to strip — "

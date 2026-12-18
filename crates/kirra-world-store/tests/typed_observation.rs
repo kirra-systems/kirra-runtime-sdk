@@ -203,3 +203,43 @@ fn spatial_writes_still_require_a_frame() {
         .unwrap();
     assert_eq!(claim.frame_id.as_deref(), Some("map-frame"));
 }
+
+struct Link;
+
+impl TypedBody for Link {
+    const KIND: ObservationKind = ObservationKind::Relationship;
+    const SCHEMA_VERSION: u32 = 1;
+}
+
+impl EncodeObservation for Link {
+    fn encode(&self) -> Result<String, BodyError> {
+        Ok("{}".into())
+    }
+}
+
+#[test]
+fn relationship_requires_both_columns_and_preserves_decoder_errors() {
+    let mut store = memory();
+    let event = EventId::new("ev-link".to_string()).unwrap();
+    let obs = ObservationId::new("obs-link".to_string()).unwrap();
+    let mut metadata = row(&event, &obs);
+    metadata.predicate = Some("near");
+    assert!(matches!(
+        store.append_observation(&metadata, &Link),
+        Err(StoreError::ObservationBody(BodyError::Invalid(_)))
+    ));
+    metadata.object = Some("desk");
+    let g = store.append_observation(&metadata, &Link).unwrap();
+    let decode = |_: &str| Err(BodyError::Invalid("malformed link".into()));
+    let result = store.observation_at_generation::<Link>(g, decode);
+    assert!(matches!(
+        result,
+        Err(StoreError::ObservationBody(BodyError::Invalid(message))) if message == "malformed link"
+    ));
+    let (claim, _) = store
+        .observation_at_generation(g, |_| Ok(Link))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.predicate.as_deref(), Some("near"));
+    assert_eq!(claim.object.as_deref(), Some("desk"));
+}
