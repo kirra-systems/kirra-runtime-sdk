@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut node = r2r::Node::create(context, "parko_detector", "parko")?;
     let qos = r2r::QosProfile {
         depth: 1,
-        ..Default::default()
+        ..r2r::QosProfile::default()
     };
     let mut input = node.subscribe::<Message>("detector/input", qos.clone())?;
     let output = node.create_publisher::<Message>("detector/detections", qos)?;

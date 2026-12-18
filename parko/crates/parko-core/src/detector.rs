@@ -170,6 +170,18 @@ pub fn run_detector(
     inputs: &TensorBatch,
     cfg: &DetectorConfig,
 ) -> Result<Vec<Detection>, DetectError> {
+    run_detector_with_output_len(backend, model, inputs, cfg, None)
+}
+
+/// As [`run_detector`], with an optional verified static output length.
+/// A generic model handle can contain placeholder sizes for dynamic axes.
+pub fn run_detector_with_output_len(
+    backend: &dyn InferenceBackend,
+    model: &ModelHandle,
+    inputs: &TensorBatch,
+    cfg: &DetectorConfig,
+    expected_len: Option<usize>,
+) -> Result<Vec<Detection>, DetectError> {
     let out = backend.run(model, inputs).map_err(DetectError::Backend)?;
     let tensor = out
         .named_tensors
@@ -179,13 +191,10 @@ pub fn run_detector(
     // standalone decoder tolerant for offline use, but reject partial frames
     // here, before the quadratic suppression pass.
     let raw = tensor.as_slice();
-    if let Some(shape) = model.output_shapes.get(&cfg.output_tensor) {
-        let expected = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
-        if expected != Some(raw.len()) {
-            return Err(DetectError::Backend(BackendError::ExecutionFailure(
-                "detector output size differs from model".into(),
-            )));
-        }
+    if expected_len.is_some_and(|len| len != raw.len()) {
+        return Err(DetectError::Backend(BackendError::ExecutionFailure(
+            "detector output size differs from model".into(),
+        )));
     }
     if cfg.stride < 6
         || !raw.len().is_multiple_of(cfg.stride)
@@ -323,6 +332,23 @@ mod tests {
     }
 
     #[test]
+    fn variable_output_uses_actual_rows_instead_of_placeholder_dimensions() {
+        for count in [0, 12] {
+            let out = HashMap::from([("detections".into(), vec![0.0; count])]);
+            let backend = MockBackend::new(out, BackendDescriptor::Cpu);
+            let mut model = backend.load_model("dynamic").unwrap();
+            model.output_shapes.insert("detections".into(), vec![1, 6]);
+            let inputs = TensorBatch {
+                named_tensors: HashMap::new(),
+                metadata: HashMap::new(),
+            };
+            assert!(run_detector(&backend, &model, &inputs, &cfg())
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
     fn live_detector_rejects_partial_or_invalid_observations() {
         let inputs = TensorBatch {
             named_tensors: HashMap::new(),
@@ -331,12 +357,9 @@ mod tests {
         let run = |raw: Vec<f32>, stride: usize, expected: usize| {
             let out = HashMap::from([("detections".to_string(), raw)]);
             let backend = MockBackend::new(out, BackendDescriptor::Cpu);
-            let mut model = backend.load_model("test").unwrap();
-            model
-                .output_shapes
-                .insert("detections".into(), vec![expected]);
+            let model = backend.load_model("test").unwrap();
             let config = DetectorConfig { stride, ..cfg() };
-            run_detector(&backend, &model, &inputs, &config)
+            run_detector_with_output_len(&backend, &model, &inputs, &config, Some(expected))
         };
         let valid = vec![1.0, 1.0, 2.0, 2.0, 0.9, 2.0];
         assert!(run(valid.clone(), 6, 12).is_err());

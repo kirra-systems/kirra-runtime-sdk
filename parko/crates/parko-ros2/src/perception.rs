@@ -2,7 +2,7 @@
 //! Boxes remain in model coordinates. They confer no motion authority.
 
 use parko_core::backend::{BackendError, InferenceBackend, ModelHandle};
-use parko_core::detector::{run_detector, DetectorConfig};
+use parko_core::detector::{run_detector_with_output_len, DetectorConfig};
 use serde_json::{json, Value};
 
 use crate::sensor_mapping::{SensorInputMapping, VectorMapping};
@@ -13,6 +13,7 @@ pub struct Detector {
     model: ModelHandle,
     mapping: VectorMapping,
     elements: usize,
+    output_len: usize,
 }
 
 fn invalid(reason: &str) -> BackendError {
@@ -39,6 +40,7 @@ impl Detector {
             [1..=1024, 6] | [1, 1..=1024, 6] => {}
             _ => return Err(invalid("expected detections [N,6] or [1,N,6], N=1..1024")),
         }
+        let output_len = output.iter().product();
         let mapping = VectorMapping::new(name.clone());
         backend.warm_up(&model)?;
         Ok(Self {
@@ -46,6 +48,7 @@ impl Detector {
             model,
             mapping,
             elements,
+            output_len,
         })
     }
 
@@ -90,11 +93,12 @@ impl Detector {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let frame = self.mapping.to_frame(id, stamp, &values);
-        let boxes = run_detector(
+        let boxes = run_detector_with_output_len(
             self.backend.as_ref(),
             &self.model,
             &frame.payload,
             &DetectorConfig::default(),
+            Some(self.output_len),
         )
         .map_err(|e| BackendError::ExecutionFailure(e.to_string()))?;
         if !fresh() {
@@ -131,7 +135,9 @@ pub fn load_detector(path: &str) -> Result<Detector, BackendError> {
     fn factory() -> Result<Box<dyn InferenceBackend>, BackendError> {
         let path = PATH.get().ok_or_else(|| invalid("detector path unset"))?;
         verify_model_file(path, &ModelAllowList::from_env())?;
-        Ok(Box::new(SelectedBackend::new(path)?))
+        let backend = SelectedBackend::new(path)?;
+        backend.validate_detector_signature()?;
+        Ok(Box::new(backend))
     }
 
     verify_backend_env()?;
