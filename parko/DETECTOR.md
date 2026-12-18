@@ -9,7 +9,25 @@ PARKO_BACKEND=onnx PARKO_MODEL_PATH=/models/detector.onnx PARKO_DETECTOR_MAX_AGE
 
 For Jetson use `tensorrt-backend` and `PARKO_BACKEND=tensorrt`. TensorRT takes precedence when both features are enabled. The process binds one model path at startup. The existing model allowlist and platform checks apply. Mock-only builds refuse startup.
 
-## Wire contract
+## ROS 2 camera input
+
+Set all three variables below before launching the detector to replace the JSON input with a `sensor_msgs/msg/Image` subscription. Leave `PARKO_CAMERA_TOPIC` unset to keep the original JSON path. A blank topic, missing encoding or invalid layout fails startup.
+
+```sh
+export PARKO_CAMERA_TOPIC=/camera/color/image_raw
+export PARKO_CAMERA_ENCODING=bgr8
+export PARKO_CAMERA_LAYOUT=nchw
+```
+
+Choose the actual wire encoding (`rgb8`, `bgr8` or `mono8`) and the deployed model layout (`nchw` or `nhwc`). Camera mode supports a single fixed batch-one tensor with three RGB channels or one grayscale channel. It strips row padding, converts BGR to RGB, resizes by nearest neighbor to the model dimensions and scales bytes to [0,1]. Use the JSON path for other preprocessing. Boxes remain in model coordinates.
+
+The subscription uses sensor-data QoS with depth one. Use synchronized Unix capture time in `header.stamp`. Zero, invalid, future and expired timestamps are rejected at millisecond resolution. The age check runs before conversion, before inference and after inference. Camera output uses a process-local numeric `frame_id`, capture `stamp_ms` and the original ROS `source_frame`. Invalid frames produce no detection message.
+
+## Odometry in the control node
+
+`parko_ros2_node` uses its existing `PARKO_POSE_TOPIC` subscription to `nav_msgs/msg/Odometry` for the commit-zone map anchor. Supply a localized pose with `header.frame_id` equal to `map`. An ordinary `odom` frame needs an upstream transform. The node uses only finite planar position and preserves the existing arrival-time freshness budget. Producer latency remains the localization system's responsibility. A wrong frame, invalid planar position or closed stream clears the anchor. An armed commit-zone gate treats missing or expired anchors as unknown and stops. Camera detections do not feed the motion policy.
+
+## JSON wire contract
 
 Both topics carry `std_msgs/msg/String` with JSON. The input topic is `/parko/detector/input`. Provide a numeric frame ID, Unix milliseconds from a synchronized clock and a flat array of finite floats in the model's input order. For a three-element input, send
 
