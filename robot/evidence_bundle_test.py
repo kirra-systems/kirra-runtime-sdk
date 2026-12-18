@@ -121,6 +121,16 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(r.returncode, 2)
             self.assertFalse((tmp / "bundle").exists())
 
+    def test_incomplete_refusal_records_are_rejected_before_bundling(self):
+        for data in ("", "{", "[]", json.dumps({"scenario": "invalid_dt", "verdict_id": "f" * 32})):
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as t:
+                tmp = Path(t)
+                inputs = self._inputs(tmp, verdict_in_chain=True)
+                (inputs[1] / "refusals.jsonl").write_text(data)
+                r = self._run(tmp / "bundle", *inputs)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertFalse((tmp / "bundle").exists())
+
     def test_duplicate_timing_basenames_are_refused(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)

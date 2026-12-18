@@ -127,16 +127,33 @@ def duplicate_basenames(paths: list) -> list:
     return dupes
 
 
-def refusal_verdict_ids(refusals_jsonl: Path) -> list:
-    ids = []
-    if refusals_jsonl.exists():
-        for line in refusals_jsonl.read_text().splitlines():
-            try:
-                vid = json.loads(line).get("verdict_id")
-            except ValueError:
-                continue
-            if vid:
-                ids.append(vid)
+def refusal_verdict_ids(records_data: bytes, summary: dict) -> list:
+    scenarios = summary.get("scenarios") if isinstance(summary, dict) else None
+    if not isinstance(scenarios, dict) or not scenarios:
+        raise ValueError("summary has no refusal scenarios")
+    expected = {}
+    for name, result in scenarios.items():
+        if not isinstance(result, dict):
+            raise ValueError(f"invalid summary for {name}")
+        expected[name] = result.get("verdict_id")
+
+    ids, last = [], {}
+    for line in records_data.splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if not isinstance(record, dict) or not isinstance(record.get("scenario"), str):
+            raise ValueError("refusal record has no scenario")
+        vid = record.get("verdict_id")
+        if vid is not None and not isinstance(vid, str):
+            raise ValueError("invalid refusal verdict ID")
+        last[record["scenario"]] = vid
+        if vid:
+            ids.append(vid)
+    # The drill summary retains the last result when a scenario is repeated.
+    # Check the ledger for every recorded ID, including earlier repetitions.
+    if last != expected:
+        raise ValueError("refusal records and summary disagree on scenarios or verdict IDs")
     return ids
 
 
@@ -273,6 +290,16 @@ def main(argv=None) -> int:
     if missing:
         print(f"FATAL: missing inputs: {missing}", file=sys.stderr)
         return 2
+    verdict_ids = []
+    if args.refusals:
+        try:
+            summary_data = (args.refusals / "summary.json").read_bytes()
+            records_data = (args.refusals / "refusals.jsonl").read_bytes()
+            summary = json.loads(summary_data)
+            verdict_ids = refusal_verdict_ids(records_data, summary)
+        except (OSError, ValueError) as err:
+            print(f"FATAL: invalid refusal evidence: {err}", file=sys.stderr)
+            return 2
     collisions = duplicate_basenames(args.timing) + \
         (duplicate_basenames(args.video) if args.copy_video else [])
     if collisions:
@@ -299,14 +326,11 @@ def main(argv=None) -> int:
             shutil.copy2(v, out / "video" / v.name)
         manifest["videos"].append(rec)
 
-    verdict_ids = []
     if args.refusals:
         (out / "refusals").mkdir(exist_ok=True)
-        for name in ("refusals.jsonl", "summary.json"):
-            if (args.refusals / name).exists():
-                shutil.copy2(args.refusals / name, out / "refusals" / name)
-        manifest["refusals"] = json.loads((args.refusals / "summary.json").read_text())
-        verdict_ids = refusal_verdict_ids(args.refusals / "refusals.jsonl")
+        (out / "refusals/summary.json").write_bytes(summary_data)
+        (out / "refusals/refusals.jsonl").write_bytes(records_data)
+        manifest["refusals"] = summary
 
     if args.timing:
         (out / "timing").mkdir(exist_ok=True)
