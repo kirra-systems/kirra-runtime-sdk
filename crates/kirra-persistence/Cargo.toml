@@ -40,6 +40,9 @@ test-support = []
 # #1030 stage 2 (ADR-0038): the live-Postgres shared-state backend
 # (src/postgres/). Pulls the sync `postgres` driver ONLY under this feature —
 # default builds and the MSRV lane never compile the driver tree.
+#
+# FROZEN (2026-12-18): no new features; dedicated CI runs weekly in
+# .github/workflows/frozen-weekly.yml. See docs/FROZEN.md.
 postgres = ["dep:postgres"]
 
 [dependencies]

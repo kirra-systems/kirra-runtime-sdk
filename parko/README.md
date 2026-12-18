@@ -4,6 +4,11 @@ An experimental Rust runtime for ML inference in robotics and edge applications.
 
 **Status:** Early prototype. Public API may change without warning. Not yet suitable for production use.
 
+> **Frozen backends (2026-12-18).** `parko-openvino` and `parko-tensorrt` are frozen:
+> ONNX Runtime covers the Orin. No new features; their dedicated CI runs weekly in
+> `.github/workflows/frozen-weekly.yml` instead of on every PR. See
+> [`docs/FROZEN.md`](../docs/FROZEN.md).
+
 ## What this is
 
 Parko combines three things that existing runtimes typically handle separately:
