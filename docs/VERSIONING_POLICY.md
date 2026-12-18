@@ -69,15 +69,11 @@ it is the natural removal milestone for the §5.1 shims below.
 
 ## 3. MSRV (Minimum Supported Rust Version)
 
-- **Current MSRV: 1.88** — pinned ONCE per workspace as
-  `[workspace.package] rust-version` (root `Cargo.toml` and
-  `parko/Cargo.toml`); **every member inherits it** via
-  `rust-version.workspace = true` (#797 F3), so `cargo <cmd> -p <member>` on
-  an old toolchain fails the rust-version check up front rather than dying
-  mid-compile in a dependency. Verified empirically against both committed
-  lockfiles (`cargo +1.88.0 check --workspace --locked`); the floor is set
-  by locked dependencies (`time-core 0.1.9` requires 1.88), not by our own
-  code (`u64::is_multiple_of` needs 1.87).
+- The root workspace declares **Rust 1.89**. PR #1498 raised its floor
+  for `rusqlite 0.44`. The separate Parko workspace declares **1.88** in
+  `parko/Cargo.toml`. Members inherit their workspace's `rust-version`.
+  The MSRV CI lane checks both lockfiles with Rust 1.89. Parko's declared
+  1.88 floor therefore lacks a dedicated CI check at that version.
 - Older toolchains fail loudly at build time (cargo enforces
   `rust-version`), instead of failing cryptically mid-compile.
 - **Raising the MSRV is a deliberate act:** a MINOR version bump, a
@@ -92,13 +88,10 @@ it is the natural removal milestone for the §5.1 shims below.
   outranks the default, so CI lanes build on 1.94.1 too — EXCEPT lanes that
   override it with a higher-precedence selector. Two do: the `coverage` lane
   forces `nightly` via `RUSTUP_TOOLCHAIN` (it needs `-Z` instrumentation) and
-  the `msrv` lane forces `1.88` via an explicit `+1.88.0`. (The release +
-  QNX-judge lanes already request 1.94.1, matching the pin.) None of the build
-  lanes *prove* the MSRV — that is the `msrv` lane's job: it runs
-  `cargo +1.88.0 check --workspace --locked` (the `+1.88.0` outranks the pinned
-  toolchain) against BOTH committed lockfiles (root and `parko/`). A PR that
-  reaches past 1.88 reds that lane with a clear message instead of silently
-  invalidating the floor; the same command reproduces it locally.
+  the `msrv` lane selects Rust 1.89 with an explicit `+1.89.0`. To reproduce
+  its two checks from the repository root, run
+  `cargo +1.89.0 check --workspace --locked` and
+  `cargo +1.89.0 check --manifest-path parko/Cargo.toml --workspace --locked`.
 
 ## 4. Release process contract
 
