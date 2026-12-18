@@ -89,7 +89,7 @@ def parse_mainpid(show_output: str) -> int | None:
                 pid = int(line.split("=", 1)[1].strip())
             except ValueError:
                 return None
-            return pid or None
+            return pid if pid > 0 else None
     return None
 
 
@@ -184,14 +184,16 @@ def classify(holders, consumer_pid, consumer_active):
             ev)
 
 
-def verdict_for(port, resolved, holders, consumer_pid, consumer_active, exists=True):
-    """`classify` plus the device-missing case, as one dict a caller renders."""
+def verdict_for(port, resolved, holders, consumer_pid, consumer_active, exists=True,
+                unclear=None):
+    """The observed holders and the verdict that the available evidence supports."""
     if not exists:
-        return {"verdict": FAIL, "port": port, "resolved": resolved,
-                "summary": f"{port} does not exist", "evidence": [],
-                "holders": [], "consumer_pid": consumer_pid,
-                "consumer_active": consumer_active}
-    v, summary, ev = classify(holders, consumer_pid, consumer_active)
+        v, summary, ev = FAIL, f"{port} does not exist", []
+    elif unclear:
+        v, summary = UNKNOWN, unclear
+        ev = [f"observed holder pid={h.pid} ({h.label()})" for h in holders]
+    else:
+        v, summary, ev = classify(holders, consumer_pid, consumer_active)
     return {"verdict": v, "port": port, "resolved": resolved, "summary": summary,
             "evidence": ev, "holders": list(holders), "consumer_pid": consumer_pid,
             "consumer_active": consumer_active}
@@ -222,36 +224,53 @@ def proc_comm(pid: int) -> str:
     return _read(f"/proc/{pid}/comm").strip()
 
 
-def find_holder_pids(resolved: str) -> list[int]:
-    """PIDs holding `resolved`, from /proc/<pid>/fd. Same-uid visibility only,
-    which is what the consumer's own sentinel already relies on; `lsof` is used
-    as a fallback when available because it can see other uids."""
+def find_holder_pids(resolved: str, consumer_pid: int | None) -> tuple[list[int], str | None]:
+    """Observed holders and any gap in the consumer/same-uid /proc scan.
+
+    The protected device is provisioned for the consumer uid. lsof can add
+    positive observations from outside that scope, but empty output cannot
+    establish that an unreadable process has no handle.
+    """
     pids = []
-    for entry in os.listdir("/proc"):
+    gap = None
+    entries = os.listdir("/proc")
+    if consumer_pid and str(consumer_pid) not in entries:
+        gap = f"consumer pid={consumer_pid} not visible in /proc"
+    for entry in entries:
         if not entry.isdigit():
             continue
         pid = int(entry)
-        fd_dir = f"/proc/{pid}/fd"
+        pid_dir = f"/proc/{pid}"
+        fd_dir = f"{pid_dir}/fd"
         try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                if os.path.realpath(os.path.join(fd_dir, fd)) == resolved:
+            for fd in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(os.path.join(fd_dir, fd))
+                except FileNotFoundError:
+                    continue  # fd closed during enumeration
+                if target == resolved:
                     pids.append(pid)
                     break
-            except OSError:
-                continue
+        except FileNotFoundError:
+            if pid == consumer_pid:
+                gap = f"consumer pid={pid} disappeared during scan"
+        except OSError as exc:
+            try:
+                if pid == consumer_pid or os.stat(pid_dir).st_uid == os.geteuid():
+                    gap = f"could not inspect pid={pid}: {exc.strerror}"
+            except FileNotFoundError:
+                continue  # unrelated process exited
+            except OSError as stat_error:
+                gap = f"could not determine owner of pid={pid}: {stat_error}"
     try:
         out = subprocess.run(["lsof", "-t", resolved], capture_output=True,
-                             text=True, timeout=5).stdout
+                             text=True, timeout=1).stdout
         for pid in parse_lsof_pids(out):
             if pid not in pids:
                 pids.append(pid)
     except Exception:  # noqa: BLE001 — lsof absent/denied is fine, /proc stands
         pass
-    return sorted(pids)
+    return sorted(pids), gap
 
 
 def consumer_state(unit: str = CONSUMER_UNIT):
@@ -259,33 +278,77 @@ def consumer_state(unit: str = CONSUMER_UNIT):
     try:
         out = subprocess.run(
             ["systemctl", "show", unit, "-p", "MainPID", "-p", "ActiveState"],
-            capture_output=True, text=True, timeout=5).stdout
+            capture_output=True, text=True, timeout=1.5, check=True).stdout
     except Exception:  # noqa: BLE001 — no systemd (container/CI)
         return None, "unknown"
-    return parse_mainpid(out), parse_active_state(out)
+    pid = parse_mainpid(out)
+    if pid is None and "MainPID=0" not in out.splitlines():
+        return None, "unknown"
+    return pid, parse_active_state(out)
 
 
 def collect(port: str | None = None, unit: str = CONSUMER_UNIT) -> dict:
     """The live authority answer for `port` (default `KIRRA_MOTOR_PORT`)."""
     port = port or os.environ.get("KIRRA_MOTOR_PORT") or DEFAULT_MOTOR_PORT
     resolved = resolve_device(port)
-    exists = os.path.exists(port)
-    pid, state = consumer_state(unit)
-    active = state == "active"
-    holders = []
-    if exists:
-        holders = [Holder(p, proc_exe(p), proc_cmdline(p), proc_comm(p))
-                   for p in find_holder_pids(resolved)]
-    return verdict_for(port, resolved, holders, pid, active, exists)
+    try:
+        os.stat(port)
+    except FileNotFoundError:
+        return verdict_for(port, resolved, [], None, None, exists=False)
+    except OSError as exc:
+        return verdict_for(port, resolved, [], None, None, unclear=str(exc))
+
+    # Bracket each census with systemd reads. A restart invalidates all
+    # observations from that attempt, including apparently conflicting holders.
+    for attempt in range(2):
+        before = consumer_state(unit)
+        try:
+            pids, gap = find_holder_pids(resolved, before[0])
+        except OSError as exc:
+            pids, gap = [], f"holder scan unavailable: {exc}"
+        holders = [Holder(p, proc_exe(p), proc_cmdline(p), proc_comm(p)) for p in pids]
+        after = consumer_state(unit)
+        pid, state = after
+        active = state == "active"
+        if before != after:
+            if attempt == 0:
+                continue
+            reason = f"consumer changed during retry: {before} → {after}"
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        current_target = resolve_device(port)
+        if current_target != resolved:
+            reason = f"motor port target changed during scan: {resolved} → {current_target}"
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        inactive = state in ("inactive", "failed") and pid is None
+        identified = (active and pid is not None) or inactive
+        if identified and not gap:
+            return verdict_for(port, resolved, holders, pid, active)
+
+        # Missing evidence can prevent a PASS, but it cannot erase a
+        # positively observed violation in a stable service snapshot.
+        others = [p for p in pids if p != pid]
+        if pid is None and len(set(pids)) > 1:
+            conflict = f"multiple distinct motor-port holders: {sorted(set(pids))}"
+        elif (pid is not None or inactive) and others:
+            conflict = f"observed non-consumer holder PIDs {others} (MainPID={pid})"
+        else:
+            reason = gap or f"cannot establish consumer identity (state={state}, MainPID={pid})"
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        result = verdict_for(port, resolved, holders, pid, active if identified else None)
+        result["summary"] = f"{conflict}; {gap}" if gap else conflict
+        return result
 
 
 def render(result: dict) -> list[str]:
     """Operator-facing lines: what was checked, what holds it, what follows."""
     port, resolved = result["port"], result["resolved"]
     dev = port if port == resolved else f"{port} → {resolved}"
+    state = {True: "active", False: "not active", None: "unconfirmed"}[result["consumer_active"]]
     lines = [f"motor port: {dev}",
-             f"consumer:   {CONSUMER_UNIT} "
-             f"{'active' if result['consumer_active'] else 'not active'}"
+             f"consumer:   {CONSUMER_UNIT} {state}"
              + (f" (MainPID {result['consumer_pid']})" if result["consumer_pid"] else ""),
              f"verdict:    {result['verdict']} — {result['summary']}"]
     lines += [f"  · {e}" for e in result["evidence"]]
