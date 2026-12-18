@@ -42,14 +42,26 @@ batches into the World inbox; `world_sighting_writer` records them with
 Proven end to end in simulation; on the robot it waits on map localization
 ([`../hardware/R2_LOCALIZATION.md`](../hardware/R2_LOCALIZATION.md)).
 
-## Open questions
+## Open work
 
-- **Operator teaching (Tier 5d)** — blocked on a ruling.
-- **`ChangesSince`** — not designed until a consumer needs it
-  (`KIRRA-WM-CHANGES-SINCE-GATED-001`).
-- **Event emission** — a separately ruled capability (`KIRRA-WM-TIER5-CQRS-001`).
-- **Odometry drift rate** — 5% is a conservative placeholder until a UMBmark
-  run on the R2 (`KIRRA-WM-SIGHTING-001`).
+Open work lives in GitHub issues labelled
+[`kirra-world`](https://github.com/kirra-systems/kirra-runtime-sdk/issues?q=is%3Aopen+label%3Akirra-world),
+not in this file or the log. Rulings stay here. When an issue closes with a
+ruling, add the ruling to the register below.
+
+| Issue | Work | State |
+|---|---|---|
+| [#1528](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1528) | Rule on event emission (5c.3) before any event code | needs ruling |
+| [#1529](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1529) | Rule on operator teaching: `AssertEntity`, corrections (5d) | needs ruling |
+| [#1536](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1536) | Fence gap: `parko-kirra` is a checker the dev-edge exclusion treats as a doer (§11) | needs ruling (ADR) |
+| [#1530](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1530) | `WhatIsAt` query | gated on a consumer |
+| [#1531](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1531) | `Capabilities` query and projection | gated on a consumer |
+| [#1532](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1532) | Map-layer projections | gated on a consumer |
+| [#1533](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1533) | Bounded `ChangesSince` family (`KIRRA-WM-CHANGES-SINCE-GATED-001`) | gated on a consumer |
+| [#1534](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1534) | Keep sightings an incident cites from being compacted | open |
+| [#1535](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1535) | Give `kirra_world::kind` a production caller (orphan baseline) | open |
+| [#1537](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1537) | Measure R2 odometry drift to replace the 5% placeholder | needs the robot |
+| [#1538](https://github.com/kirra-systems/kirra-runtime-sdk/issues/1538) | First on-robot run: "where is the red cup?" | needs the robot |
 
 ## Ruling register
 
