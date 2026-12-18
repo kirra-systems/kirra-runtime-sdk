@@ -1,5 +1,8 @@
 # Kirra World — what is left, and what "done" means
 
+> **Short version:** [`WM_DECISIONS.md`](WM_DECISIONS.md) lists every ruling and
+> the current state in one page. This file is the full dated log behind it.
+
 | | |
 |---|---|
 | **Identifier** | KIRRA-WM-SCOPE-001 |
