@@ -71,7 +71,7 @@ ${pageHero({
             against this incident by name: after a fault, only commands that converge to a stop are admissible,
             the vehicle holds at zero, and the governor never authors re-acceleration. The no-re-initiation rule
             is machine-checked by proof, not just tested.</p>
-            ${evRow("crates/kirra-core/src/kinematics_contract.rs", "verification/kani/src/proofs_kinematics.rs:561#fn k4_degraded_reinitiation_denied()")}
+            ${evRow("crates/kirra-core/src/kinematics_contract.rs", "verification/kani/src/proofs_kinematics.rs:576#fn k4_degraded_reinitiation_denied()")}
             <p style="margin-top:12px"><a class="card__more" href="#av">The full AV story <span aria-hidden="true">→</span></a></p>
           </div>
           <div class="card" data-reveal>

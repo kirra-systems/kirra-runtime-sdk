@@ -20,7 +20,7 @@
 # it (see parko-onnx's PARKO_ONNX_REQUIRE_ORT).
 [workspace]
 members = [
-    ".", "crates/kirra-core", "crates/kirra-policy-types", "crates/kirra-industrial", "crates/kirra-contract-channel", "crates/kirra-hv-carrier", "crates/kirra-inline-governor", "crates/kirra-l3-e2e", "crates/kirra-release-token", "crates/kirra-timing", "crates/kirra-wcet-bench", "crates/kirra-trajectory", "crates/kirra-fleet-types", "crates/kirra-ros2-adapter", "crates/kirra-capture-schema", "crates/kirra-cycle-record", "crates/kirra-collector", "crates/kirra-governor-service", "crates/kirra-wire-client", "crates/kirra-proposal-bench", "crates/kirra-planner", "crates/kirra-mick", "crates/kirra-map", "crates/kirra-taj", "crates/kirra-fleet-transport", "crates/kirra-doer-eval", "crates/kirra-kpi-gate", "crates/kirra-ota-installer", "crates/kirra-ota-campaign", "crates/kirra-fabric-types", "crates/kirra-audit-hash", "crates/kirra-persistence", "crates/kirra-safety-authority", "crates/kirra-replay", "crates/kirra-actuation-consumer", "crates/kirra-sidecars", "crates/kirra-consumer-ffi", "crates/kirra-r2cp", "crates/kirra-world", "crates/kirra-world-store", "crates/kirra-world-service", "crates/kirra-proposal-context", "crates/kirra-mission-orchestrator", "crates/kirra-explain-types", "crates/kirra-world-explain-service", "crates/kirra-world-retention-service", "crates/kirra-world-ingest"]
+    ".", "crates/kirra-core", "crates/kirra-policy-types", "crates/kirra-industrial", "crates/kirra-contract-channel", "crates/kirra-hv-carrier", "crates/kirra-inline-governor", "crates/kirra-l3-e2e", "crates/kirra-release-token", "crates/kirra-timing", "crates/kirra-wcet-bench", "crates/kirra-trajectory", "crates/kirra-fleet-types", "crates/kirra-ros2-adapter", "crates/kirra-capture-schema", "crates/kirra-cycle-record", "crates/kirra-collector", "crates/kirra-governor-service", "crates/kirra-wire-client", "crates/kirra-proposal-bench", "crates/kirra-planner", "crates/kirra-mick", "crates/kirra-map", "crates/kirra-taj", "crates/kirra-fleet-transport", "crates/kirra-doer-eval", "crates/kirra-kpi-gate", "crates/kirra-ota-installer", "crates/kirra-ota-campaign", "crates/kirra-fabric-types", "crates/kirra-audit-hash", "crates/kirra-persistence", "crates/kirra-safety-authority", "crates/kirra-replay", "crates/kirra-actuation-consumer", "crates/kirra-sidecars", "crates/kirra-consumer-ffi", "crates/kirra-r2cp", "crates/kirra-world", "crates/kirra-world-store", "crates/kirra-world-service", "crates/kirra-proposal-context", "crates/kirra-mission-orchestrator", "crates/kirra-explain-types", "crates/kirra-world-explain-service", "crates/kirra-world-retention-service", "crates/kirra-world-ingest", "crates/kirra-world-sighting-writer"]
 resolver = "2"
 
 # One MSRV source of truth for this workspace (#797 F3 / VERSIONING_POLICY.md
@@ -30,7 +30,7 @@ resolver = "2"
 # mid-compile. Bump in lock-step with parko/Cargo.toml [workspace.package]
 # and the ci.yml `msrv` lane toolchain pin.
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [package]
 name = "kirra-verifier"
@@ -155,13 +155,13 @@ dashmap = "6"
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tss-esapi = { version = "7", optional = true }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tower = { version = "0.5", features = ["util", "limit", "load-shed"] }
 tower-http = { version = "0.6", features = ["cors"] }
 http = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
-ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
+ed25519-dalek = { version = "3", features = ["rand_core", "pkcs8"] }
 # OS CSPRNG primitive for attestation challenge nonces (#147). Already in the
 # tree transitively via ed25519-dalek's rand_core; declared directly so the
 # library can source unpredictable nonces (no weak/time-based RNG).
@@ -209,7 +209,7 @@ tempfile = "3"
 # drill (tests/audit_chain_prefix_on_kill.rs) can classify a BUSY/LOCKED
 # `rusqlite::Error` on its readiness-poll `COUNT(*)` as transient. Same version
 # → no new locked package.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # R5: the demo-seed test exercises parko-kirra's `VerifierStore`-backed clearance
 # delivery, so it needs the opt-in `verifier-sink` feature.
 parko-kirra = { path = "parko/crates/parko-kirra", features = ["verifier-sink"] }

@@ -1,3 +1,6 @@
+# FROZEN (2026-12-18): no new features; dedicated CI runs weekly in
+# .github/workflows/frozen-weekly.yml. See docs/FROZEN.md.
+#
 # parko/crates/parko-openvino/Cargo.toml
 #
 # OpenVINO inference backend for parko-core. Mirrors `parko-onnx`:

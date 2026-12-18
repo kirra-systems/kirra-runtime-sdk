@@ -1,5 +1,13 @@
 # Kirra World — what is left, and what "done" means
 
+> **Short version:** [`WM_DECISIONS.md`](WM_DECISIONS.md) lists every ruling and
+> the current state in one page. This file is the full dated log behind it.
+>
+> **Open work is tracked in GitHub issues**, labelled
+> [`kirra-world`](https://github.com/kirra-systems/kirra-runtime-sdk/issues?q=is%3Aopen+label%3Akirra-world)
+> (list in `WM_DECISIONS.md` → "Open work"). The unticked boxes below are the
+> history of how each item was reached; many were closed later in the log.
+
 | | |
 |---|---|
 | **Identifier** | KIRRA-WM-SCOPE-001 |
@@ -5744,14 +5752,23 @@ is the rule this tier exists to stop violating.
 
 1. Are `Explain` and `Freshness` **discharged in another form** — an operation
    and a classifier respectively — rather than outstanding queries?
+   > **Settled 2026-08-26** by `KIRRA-WM-EXPLAIN-FRESHNESS-DISCHARGE-001`,
+   > recorded below. Both discharged.
 2. Is `Related` **complete at v1** without `Predicate`/`Depth`, with `Depth`
    ruled permanently out under `KIRRA-WM-TRANSITIVITY-001` and `At` left as an
    additive extension when a consumer needs history?
+   > **Settled 2026-08-21** by `KIRRA-WM-RELATED-V1-001`, recorded below.
 3. Does `ChangesSince` get designed as a bounded family now, or stay gated on a
    consumer with `changed_since` remaining fenced-and-unbounded?
+   > **Settled 2026-08-26** by `KIRRA-WM-CHANGES-SINCE-GATED-001`, recorded
+   > below. Gated.
 
-Until those are ruled, the honest state of 5c.2 is *"four candidates, three of
-them waiting on a consumer"* — not *"one of eight queries done"*.
+All three are now ruled. With `Explain` and `Freshness` discharged and
+`ChangesSince` gated, the honest state of 5c.2 is **three candidates, all three
+waiting on a consumer** — `WhatIsAt`, `Resolve`, `Capabilities` — which is not
+a smaller version of *"seven of eight queries left"*. It is a different
+statement: there is no query work available that rule 1 permits, so the next
+move on 5c.2 is finding a consumer rather than writing a query.
 
 ### KIRRA-WM-RELATED-V1-001 — `Related` is complete at v1 — 2026-08-21
 
@@ -5875,6 +5892,9 @@ adjudicator?** Pinned by
 `a_merge_command_carries_no_authority_and_that_is_the_open_finding`, which is
 written to FAIL when the ruling lands.
 
+> **Settled 2026-08-22** by `KIRRA-WM-IDENTITY-AUTHORITY-001`, recorded below.
+> The pin did NOT fail when the ruling landed, and why is worth reading.
+
 Not a live hole today: `append_adjudication` has no production caller at all —
 its callers are tests, in four crates.
 
@@ -5896,3 +5916,409 @@ wrapped: `ProposeSameAs`, `AdjudicateSameAs`, `RecordMerge`, `RecordSplit`,
   operation exists. Writing the command first would put the semantics in the
   wrapper by definition, there being nowhere else for them to live.
 * **`ImportMapLayer`** — map layers unstarted, gated on a consumer.
+
+### KIRRA-WM-IDENTITY-AUTHORITY-001 — every route to identity names an adjudicator — 2026-08-22
+
+Ruled, closing the finding 5c.1 surfaced:
+
+> **An `IdentityAdjudication` may not be recorded without an authorized
+> adjudicator. `Merge`, `Split`, `Forget` and `Assert` each carry an
+> `AdjudicationAuthority` on the DOMAIN VALUE, so a constructed adjudication is
+> always an authorized one.**
+
+#### The gap, stated precisely
+
+Before this, `AdjudicationAuthority` gated `same_as` promotion only. The other
+route to canonical identity — `append_adjudication`, which a `Merge` rides to
+`Lifecycle::Merged { into }`, the entity projection and identity resolution —
+required nothing. The one constraint that did exist is SD-2: `append` refuses
+`LlmCandidate` writing `Confirmed`, so an LLM could not author an adjudication.
+**`Sensor` and `Derivation` could.** That was the hole: two routes to the same
+effect, one admitting `Operator` only and the other admitting three classes.
+
+#### Why the value and not the door
+
+The alternative was a class check inside `append_adjudication`. It was rejected
+for one reason: the domain value would still travel unauthorized, so a second
+write door added later needs its own check and nothing reminds the author. On
+the value, the refusal **cannot be reached around** — which is the property
+`AdjudicationAuthority` was built for and already provides for `same_as`.
+
+What this does NOT buy is stated exactly, because an earlier draft of the
+authority's own doc overclaimed it and was corrected: the constructor accepts
+any `SourceClass` and refuses every one but `Operator` **at runtime**. It
+constrains the declared class, never the credential. "Operator only" remains
+exactly as strong as the authentication on the write path — the assumption of
+use already recorded with `KIRRA-WM-PROMOTION-001`. What the type buys is that
+the refusal cannot be forgotten downstream.
+
+#### The derived path inherits rather than mints
+
+`promote_confirmed_same_as` turns confirmed `same_as` promotions into merges. It
+does not mint an authority: it carries the one 2b already checked, so a
+derivation adds no adjudicator that was not authorized upstream. The instant and
+the authority are tracked in **one binding**, deliberately — the adjudicator of
+the promotion that established the run is the same decision `began` names, and
+one binding is what stops *when it became identity* and *who made it identity*
+being answered by two different records after a later edit to one selection.
+
+#### The payload had to grow, and old rows are refused
+
+An adjudicator that is not persisted is not an adjudicator: the decoder would
+have to invent one. So the payload schema went to **v2** with a required
+`adjudicator` field, and a v1 payload is refused through the existing
+`UnsupportedSchema` path rather than defaulted.
+
+No migration accompanies the bump, and that is a claim about the data rather
+than an omission: `append_adjudication` has never had a production caller, so no
+deployed store can hold a v1 adjudication row. Should one be found, it is a row
+nothing wrote, and refusing to read it is correct.
+
+#### The pin that did not fire
+
+5c.1 left `a_merge_command_carries_no_authority_and_that_is_the_open_finding`
+pinned to this question, documented as *"the thing that should fail and be
+rewritten"* when the ruling landed.
+
+**It did not fail.** It asserted that `RecordMerge` had grown no `authority`
+FIELD; the ruling put the authority inside `MergeEntities` instead. The fence
+went on passing while the thing it guarded had already changed underneath it —
+a guard written against one shape of a change, satisfied by a different shape of
+the same change. This is the third time in this tier a textual guard has been
+found to be shaped around the wrong axis, and the replacement is behavioural for
+that reason: `two_merges_differing_only_in_adjudicator_are_different_records`
+asserts that two merges identical but for WHO decided produce different logs.
+That fails if the command drops the authority, if the payload does not persist
+it, or if the encoding writes a constant — and no reshaping satisfies it by
+accident.
+
+#### Controls
+
+| Mutation | Caught by |
+|---|---|
+| the encoder writes a constant adjudicator | `two_merges_differing_only_in_adjudicator_are_different_records` |
+| a v1 payload is read instead of refused | `a_v1_adjudication_payload_is_refused_rather_than_read_without_an_adjudicator` |
+| a v2 payload with no adjudicator is accepted | the same test's second half, which is also its non-vacuity control |
+
+Constructing any of the four verbs without an authority is a **compile** error,
+which is why there is no test for it: a test that cannot be written in the
+language it is testing is a test asserting the compiler works.
+
+#### Scope note
+
+`Assert` gained the requirement with the other three, because the field is on
+the domain value and `IdentityAdjudication` has four arms. That does **not**
+unblock box 5d: operator teaching remains blocked on what writer class an
+operator assertion carries and whether it may outrank sensed evidence, and no
+command records an `Assert` — still pinned by
+`no_command_can_record_an_assert_because_5d_is_unruled`.
+
+### KIRRA-WM-EXPLAIN-FRESHNESS-DISCHARGE-001 — two of the eight are already answered — 2026-08-26
+
+Ruled, closing open question 1 from the §8 re-audit:
+
+> **`Explain` and `Freshness` are DISCHARGED — as an operation and as a
+> classifier respectively — not outstanding queries. Neither is to be added as
+> a `WorldQuery` family.**
+
+The blueprint lists eight query signatures. Two of them describe work this tree
+already does, in a form that is not a query and was not chosen by accident. The
+ruling matters because a checklist does not know that: left open, both rows read
+as gaps, and closing them **as specified** would undo the rulings that put the
+work where it is.
+
+#### `Explain` — an operation, because nobody outside can hold its argument
+
+The signature is `Explain(FactHandle)`. `KIRRA-WM-EXPLAIN-NEUTRALITY` guarantees
+no external party ever holds a World coordinate, so there is no caller who could
+construct a `FactHandle` to pass in — a query taking one would be a query nobody
+outside the boundary can call, and the way to make it callable is to hand out
+the coordinate the neutrality ruling exists to withhold.
+
+`explain_current_subject(store, subject)` is the discharged form. It takes a
+subject NAME and chooses page size, graph depth, node ceiling and pin itself,
+and its module docs give the reason that is the point rather than a limitation:
+
+> *"There is no argument a caller could set to make the work larger, so there is
+> nothing to abuse."*
+
+#### `Freshness` — a classifier, because a second one is the defect
+
+`Freshness(FieldRef, At)` asks a question every answer already carries.
+`KIRRA-WM-FRESHNESS-POLICY-001` rules freshness centrally by claim kind and
+rides the result on each answer, and that ruling exists **because the first
+place it was decided was decided by nobody** — `None` meant `Timeless`, so the
+engine asserted "this fact's age does not matter" about every fact in the store
+whenever a caller supplied no budget.
+
+A `Freshness` query would be a second place the same question is answered. Two
+places that agree are redundant; two that disagree reproduce the original defect
+with an API in front of it.
+
+#### The two controls this needed, and the one it did not
+
+Most of the argument was already under test, and this ruling deliberately did
+not restate it: `the_walk_is_bounded_by_this_crates_constants_not_by_the_data`
+and `two_calls_against_an_unchanged_store_are_identical` for the operation, and
+eleven cases in `tests/freshness_policy.rs` for the classifier. Two gaps were
+real, and `crates/kirra-world-service/tests/query_discharge.rs` closes them.
+
+**1. The existing explain-bound test would survive the change that matters.**
+It proves the DATA cannot widen the walk. It would keep passing if the operation
+grew a caller-supplied `depth` and the test passed a small value — and a
+caller-supplied bound is exactly what turns an operation back into a query
+surface. The replacement is a signature pin on that axis rather than on the word
+*Explain*: a `fn` pointer that admits a store and a subject name and nothing
+else. Mutation-verified — adding a `_depth: usize` parameter does not fail the
+assertion, it fails **compilation**, naming both signatures.
+
+**2. Nothing checked that the answer agrees with the table.** The existing
+freshness cases write each expectation out beside the row it tests, so the table
+and the read path can drift apart while both halves of every test go on agreeing
+with each other. `the_validity_on_an_answer_agrees_with_the_ruled_table` derives
+its expectation from `resolve_policy` instead, across every ruled row at a clock
+inside its bound and a clock past it. That is the discharge argument as a
+control: it fails the moment a second decision point disagrees with the first.
+
+The mutation that proves it is the original defect re-introduced —
+the `Ask` path still calls `policy_for`, and then ignores what it returns:
+
+```
+at age 1ms the answer for mission/Some("last_seen_at") carries Timeless, but the
+ruled table says Fresh. The read path and the table disagree, which is the
+second-decision-point this ruling exists to keep out.
+```
+
+Note what that mutation leaves intact. A guard asking *"does the read path
+consult the table"* would have passed it.
+
+#### One piece of scaffolding was deleted rather than documented
+
+The first draft of the agreement test carried a named exception list — rows
+*"a sensor claim cannot produce"* — holding the adjudicated-identity row, plus a
+guard asserting the list was exactly the uncovered set. Emptying the list was the
+check on whether the exemption was real, and **every test still passed**: the
+store does not constrain the `kind` string, so the row appends like any other and
+was never uncovered. The guard, meanwhile, compared two lists that move together.
+
+Both were deleted and all four ruled rows are now covered directly. Recorded
+because an exemption that exempts nothing is worse than no exemption — it reads
+as a considered carve-out. It is a cousin of the wrong-axis guards this tier has
+hit three times, not another instance: those fired on the wrong property, this
+one could not fail at all. The shared root is the same, which is why the check
+that caught it is the same one — **ask what would have to be true for the guard
+to fire, and then make that true**.
+
+What the coverage does **not** claim: the identity row is written in that test
+as a sensor claim, which is not how production writes it (`RecordMerge`, with an
+`AdjudicationAuthority`). It proves the read path agrees with the table for that
+class, not that the production write path emits such a row.
+
+### KIRRA-WM-CHANGES-SINCE-GATED-001 — `ChangesSince` is not designed yet — 2026-08-26
+
+Ruled, closing open question 3 from the §8 re-audit:
+
+> **`ChangesSince` stays gated on a consumer. `WorldStore::changed_since`
+> remains classified `unbounded` and fenced. A typed `ChangesSince` may only be
+> added as a NEW bounded family — a page and a cursor, like `History` — and only
+> alongside its first production consumer.**
+
+This is the one of the three that could have been built. It was not, and the
+reason is rule 1, which this tier exists to stop violating: every new declaration
+needs a production consumer, and there is no consumer asking what changed.
+
+The technical half is that a typed `ChangesSince` **cannot wrap** the method that
+shares its name. `changed_since` is classified `unbounded` in
+`ci/store_boundedness_baseline.json` — *"the result grows with how long ago the
+caller asks about"* — and its SQL carries no `LIMIT`. Wrapping it would be the
+exact defect class of #1440 and #1441: the answer bounded, the work not, and
+nothing showing it.
+
+There is no live hole today. Rule 5 forbids consumer crates from calling
+`changed_since`, and none does.
+
+#### The control already exists, and was verified rather than assumed
+
+No new guard was added, because adding one would have been a second mechanism
+for a property an existing gate already carries — and a redundant guard is how
+a tree ends up with guards nobody checks. `check_query_boundedness.py` rule 2
+forbids **anything in the boundary crate** from calling an unbounded store
+method, and `query.rs` is in the boundary crate.
+
+Verified by mutation rather than by reading the gate. Both plausible shapes of
+the forbidden change were written and run:
+
+```
+crates/kirra-world-service/src/query.rs:395 — the answer boundary calls the
+UNBOUNDED store method `changed_since`.
+```
+
+The second mutation is the one worth recording: a `ChangesSince { since_ms,
+page }` request that *looks* bounded and truncates the result in Rust. It reds
+identically, because the gate keys on the **call**, not on whether the result
+looks bounded — which is the axis this ruling needs it to be on. A guard keyed
+on the request type's shape would have passed it.
+
+#### What the ruling permits, with a precedent already in the tree
+
+This is a gate on the unbounded route, not a ban on the feature. The permitted
+path is the one `citations_of` already took: it was a whole-array read, was
+bounded *by argument* with a SQL `LIMIT` and one extra probe row so truncation is
+reported rather than inferred, and is classified `bounded` today. A
+`ChangesSince` built that way, with a consumer, passes the same gate that refuses
+the wrapper.
+
+### KIRRA-WM-SIGHTING-001 — the first location writer, ruled before code — 2026-12-17
+
+**Ruled 2026-12-17 by Justin Looney, World Model owner**, accepting the five
+recommendations in the location-writer scope. Recorded before any write-path
+code, because each one decides something a writer would otherwise decide
+silently. The deciding half is `kirra_world::sighting`.
+
+Why now: the read side can explain a sighting, but no production writer has ever
+recorded one. Every `last_seen_at` fact in the tree is test-authored, and the
+only production writer (`kirra-world-ingest`) proposes `same_as`. A sighting
+writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
+
+1. **Trust.** A sensor sighting is written `confirmed` *as an observation*, with
+   origin Observed, Uncorroborated, adjudication Pending
+   (`TrustAxes::observed`). Only identity stays a candidate. The writer does not
+   choose the starting trust; `SightingClaim::trust` fixes it.
+2. **Freshness.** Sightings are their own semantic class, kind `sighting` with
+   predicate `last_seen_at`, bounded at **5 minutes** — the same bound as the
+   existing `mission` row. The row lands in `kirra-world-service`'s freshness
+   table with the write command, so an older sighting is answered with its age,
+   never as current.
+3. **ADR-0040's confidence/validity condition.** The detector's score is stored
+   with basis `ModelScore` and the detector's calibration reference when it has
+   one. Non-finite, out-of-range or below-floor scores refuse. Validity starts at
+   the capture instant and decays by rule 2's row; nothing is synthesized.
+4. **A label is not an entity.** A detector label is a subject reference. Two
+   sightings of one label become one entity only through the existing `same_as`
+   propose-then-adjudicate path (`KIRRA-WM-PROMOTION-001`).
+5. **Frame.** Sightings are placed in the calibrated place set's map frame and
+   refused when localization is not trusted. Odometry-only poses are admitted
+   only under an explicit drift budget. **Ruled 2026-12-17 by Justin Looney**
+   (see "Drift and Pending-read rulings" below): 5 % drift, a quarter of the
+   snap radius, i.e. 5 m since the last map fix at a 1 m radius.
+
+#### Delivery
+
+1. [x] Pure sighting core — `kirra_world::sighting` (`decide_sighting`,
+       `PlaceSet`, `SightingPolicy`, `SightingRefusal`, `SightingTally`).
+       Baselined in `ci/orphan_cores_baseline.json` until slice 2 consumes it.
+2. [x] `RecordSighting` on `CommandEngine` plus rule 2's freshness row —
+       `WorldStore::append_sighting` (`kirra_world_store::sighting_record`)
+       pins writer class `sensor`, status `confirmed`, kind `sighting`,
+       predicate `last_seen_at`, the claim's map/frame and its `seen_at` as
+       valid-from; a Boundary-clock sighting refuses
+       (`StoreError::SightingClockDomain`), as does one captured after its
+       row's transaction time (`SightingAfterTransaction`). Kind `sighting` is
+       reserved: the raw `append` refuses it (`SightingKindReserved`). Orphan
+       baseline entry healed.
+3. [x] Writer process with a JSONL replay source —
+       `crates/kirra-world-sighting-writer` (`world_sighting_writer`, env
+       `KIRRA_WORLD_DB` + `KIRRA_SIGHTING_CONFIG`, both required, no
+       defaults; the odometry budget is now the ruled one, see the drift ruling).
+       Idempotent per (source, line); every line ends in one tallied outcome;
+       folds after each batch so heads exist. **Precondition met, with a
+       finding:** the oldest-prefix rule stopped at the first projection
+       head, so ONE never-re-sighted label pinned the whole log and retention
+       grew without bound. Fixed under §11.3's pre-agreed escalation:
+       `run_retention_pass` now compacts *around* heads when the blocker is
+       `may_compact_around()` (ProjectionHead only; still stops at the first
+       protected class; at most `MAX_AROUND_HEAD_SPANS_PER_PASS` = 64 spans a
+       pass). Doing so exposed a latent `compact_range` bug: `chain_before`
+       ignored an earlier compaction summary between the last survivor and
+       `lo`, which broke `verify_chain`; it now takes the later of the two.
+       Proof: `kirra-world-service/tests/sighting_retention_bound.rs` — 90
+       days of hourly sightings plus a ghost label seen once, daily fold +
+       pass: peak 721 rows against a bound of 746, never pinned, chain
+       verifies, ghost still answers (Stale). Still open: nothing protects a
+       sighting an incident cites (`sighting_record` § "Retention").
+4. [x] Mick "where is X?" route plus the `Resolve` query.
+       `Resolve { name }` (`kirra_world_service::resolve`): the destination
+       resolver's contract — `normalize_query` (copied as `normalize_name`,
+       pinned by tests) then EXACT match, over the subjects currently
+       holding a sighting. No fuzzy match ("cup" never resolves to "red
+       cup"); two labels with one name → `Ambiguous`; past
+       `RESOLVE_CANDIDATE_CEILING` (4096) the question is refused, never
+       answered against part of the set. New bounded store read
+       `sighting_subjects(limit)`. The producer serves
+       `POST /where-is/current {"name"}` → `WhereIsOutcome` (`Located`
+       with place + a `Recent`/`Stale` CATEGORY from the ruled 5-min row —
+       no number crosses the seam — / `Ambiguous` / `NotSeen` /
+       `Unavailable`), via `dispatch_at` (the clock is an argument; the
+       binary reads it once per request and refuses on an unusable clock).
+       Mick: `ExplainClient::where_is` / `say_where` render one sentence per
+       outcome, "unavailable" never phrased like "not seen". Chat:
+       deterministic `where_route` (`where is` / `where's` / `have you
+       seen`, ≤4-word names, code-question words excluded) answers from
+       Kirra World with zero model calls — where a thing is is robot state
+       the model was never given.
+5. [x] R2 install units for the writer, explain and retention services.
+       `deploy/systemd/kirra-world-{explain,retention,sighting-writer}.service`
+       + `kirra-world-sighting-writer.path`, installed by the OPT-IN
+       `deploy/systemd/install_world.sh` (never by `install.sh`) and removed
+       by `uninstall.sh`. All run as `kirra` under the sidecar hardening, load
+       no secrets file, and share ONE store (`/var/lib/kirra/world/world.sqlite`);
+       retention and the writer have no network; explain binds
+       `127.0.0.1:8120`. The writer drains `inbox/*.jsonl` (producers rename
+       from `.part`) to `done/<stamp>/` or `failed/<stamp>/` under its own
+       name — moved, never retried in place, so a bad file cannot spin the
+       trigger; replay identity includes the inbox path, so moving a fixed
+       file back to `inbox/<name>` skips its committed lines. Archives age
+       out (7 days done, 30 failed); the per-batch oneshot has no start-rate
+       limit. The `.path` watch waits for
+       `/etc/kirra/world/sighting_config.json`, which the installer never
+       writes: the place set is this robot's calibration, with no default. A
+       drop-in sets `KIRRA_WORLD_EXPLAIN_URL` on `kirra-mick` and
+       `kirra-mick-chat` only (Fence B: no safety unit). The fence now scans
+       `.path` units and treats `Unit=` as a dependency. Three processes on one
+       file: `WorldStore::open` sets an explicit bounded lock wait
+       (`BUSY_TIMEOUT`, 5 s) rather than riding the driver default.
+       Tests: `deploy/systemd/world_units_test.py` (static agreement + the
+       drain run against a stub and the real writer),
+       `kirra-world-store/tests/shared_file_writers.rs`,
+       `kirra-world-sighting-writer/tests/deploy_example_config.rs`, fence t43.
+
+**Finding (slice 2): ruling 1 cannot be stored as written.** Schema v2 makes
+`claim_status` derived from a stored adjudication (`confirmed` exactly when
+adjudication is `Confirmed`), and every read admits only `confirmed` rows. A
+row carrying `TrustAxes::observed()` (Pending) is therefore a candidate no read
+returns. Slice 2 writes sightings `confirmed` with the axes unlabelled, as
+every confirmed observation in the store is today; the axes are recoverable
+because kind `sighting` is reserved to this door, which only admits
+`TrustAxes::observed()` (both pinned by tests). Open, for the World Model owner:
+should reads admit Pending observations, so Observed-state rows can carry
+their axes? **Ruled 2026-12-17 by Justin Looney: store unlabelled, readable
+now.** Whether reads should admit Pending observations: **ruled 2026-12-17,
+no** (below).
+
+**Drift and Pending-read rulings (2026-12-17, Justin Looney, on the
+recommendation from how comparable stacks handle each).**
+
+1. **Odometry drift budget.** Navigation stacks (Nav2/AMCL) never treat wheel
+   odometry as an absolute position: the map fix anchors it and odometry
+   bridges the gap, so error grows with distance since the last fix (UMBmark-
+   style benchmarks put uncalibrated wheeled odometry at a few percent of
+   distance). Ruled: an odometry-only sighting is admitted while
+   `travelled_m_since_last_fix × drift_rate ≤ ODOMETRY_SNAP_SHARE ×
+   snap_radius_m`, with `RULED_ODOMETRY_DRIFT_RATE = 0.05` (a conservative
+   placeholder until a rate is MEASURED on the R2) and `ODOMETRY_SNAP_SHARE =
+   0.25` — **5 m at a 1 m snap radius**, the number ruled. (The recommendation
+   was worded "half the snap radius", which is 10 m; the stricter 5 m — the
+   number presented and accepted — was implemented, and the owner told.)
+   Code: `kirra_world::sighting::{odometry_travel_budget_m,
+   SightingPolicy::with_drift_rate}`; the writer applies it, with an optional
+   measured `policy.odometry_drift_rate`; a travel budget in metres is never
+   configured directly.
+2. **Pending observations stay unreadable.** Trackers (SORT/DeepSORT) keep a
+   new track tentative until several confirming hits; memory is not ground
+   truth. Reads stay confirmed-only. A future "I might have seen it" answer,
+   if a consumer needs one, is a SEPARATE, labelled outcome — never mixed into
+   "where is X?".
+
+Open: which detector feeds the R2 (nothing produces labelled detections there
+today), whether map-frame localization exists or only odometry, and which named
+places the robot's calibrated registry holds.

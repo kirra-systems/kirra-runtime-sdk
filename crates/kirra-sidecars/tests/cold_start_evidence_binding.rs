@@ -56,6 +56,7 @@ fn scan(seq: u32) -> PerceptionRequest {
 
 fn plan_request_from(response: &PerceptionResponse) -> PlanRequest {
     PlanRequest {
+        approach_place: false,
         perception_frame_id: Some(PerceptionFrameIdReq {
             scan_sequence: response.frame_id.scan_sequence,
             camera_sequence: response.frame_id.camera_sequence,

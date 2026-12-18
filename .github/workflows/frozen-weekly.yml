@@ -1,0 +1,423 @@
+# FROZEN-AREA lanes (weekly). See docs/FROZEN.md.
+#
+# These areas have no customer or target yet, so they were taken off the per-PR
+# path: no new features, and their CI runs here weekly instead of on every PR.
+# Nothing was deleted, and every job below is moved VERBATIM from ci.yml (same
+# job ids, so docs and ci/build_safety_case.py that cite a lane by job name still
+# resolve). Thawing an area = move its job back into ci.yml and drop its row in
+# docs/FROZEN.md.
+#
+# A PR that edits a frozen area's own files still runs this workflow (the
+# `paths:` filter below), so frozen code cannot be changed untested; drift
+# caused by changes ELSEWHERE is caught by the weekly schedule.
+#
+# Kept in its OWN workflow (like fuzz-deep-weekly.yml) so the schedule does not
+# fan the whole ci.yml job graph out weekly.
+name: Frozen areas (weekly)
+
+on:
+  schedule:
+    # 04:41 UTC Monday (off the hour, clear of the Sunday deep-fuzz run).
+    - cron: "41 4 * * 1"
+  workflow_dispatch: {}
+  # No `branches:` filter (ci/check_workflow_pr_coverage.py); `paths:` limits
+  # per-PR runs to PRs that touch a frozen area.
+  pull_request:
+    paths:
+      - ".github/workflows/frozen-weekly.yml"
+      - "tools/qnx-rtm-harness/**"
+      - "scripts/build_qnx_judge_artifact.sh"
+      - "tools/iceoryx2-spike/**"
+      - "tools/wasm-verdict/**"
+      - "website/assets/verdict.wasm"
+      - "crates/kirra-persistence/src/postgres/**"
+      - "crates/kirra-persistence/src/migrations_postgres.rs"
+      - "src/shared_store.rs"
+      - "crates/kirra-persistence/tests/live_pg.rs"
+      - "crates/kirra-persistence/tests/shared_gap.rs"
+      - "tests/ha_failover_pg.rs"
+      - "parko/crates/parko-openvino/**"
+      - "parko/crates/parko-tensorrt/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same cargo network resilience as ci.yml.
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  # WS-5.1 — the QNX governor-judge cross-build: the EPIC-#270 no_std
+  # core-only judge staticlib for both QNX 8.0 tuples (x86_64 + the aarch64
+  # deployment ISA), via stable + -Zbuild-std=core (no proprietary SDP — a
+  # staticlib needs no final link). Proves on every PR that the partition
+  # verdict core still cross-compiles; the release workflow ships the same
+  # artifact into the SHA256SUMS + cosign chain. NO timing claim (see the
+  # script header / PROVENANCE.txt).
+  qnx-governor-artifact:
+    name: QNX governor-judge cross-build (WS-5.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # #790 F5 — PIN the compiler for the judge lane so the PR-proven compiler is
+      # the SAME one the release lane ships (a floating `stable` could rename the
+      # nto-qnx800 tuples or change -Zbuild-std syntax on any release day). Bump
+      # this in lock-step with the release workflow; the pinned version is recorded
+      # in the artifact PROVENANCE.txt.
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: "1.94.1"
+          components: rust-src
+      - name: Build the judge staticlibs (x86_64 + aarch64 nto-qnx800)
+        run: scripts/build_qnx_judge_artifact.sh dist-qnx
+      # #790 F2 — reproducibility gate: build a SECOND time and byte-compare the
+      # staticlibs (PROVENANCE.txt is intentionally build-varying — ci-run id etc. —
+      # so it is excluded). A non-deterministic judge core would fail here BEFORE it
+      # could be checksummed, cosign-signed, and shipped as the partition verdict.
+      - name: Reproducibility (double-build cmp of the staticlibs)
+        run: |
+          scripts/build_qnx_judge_artifact.sh dist-qnx-2
+          rc=0
+          for a in dist-qnx/libkirra_judge-*.a; do
+            b="dist-qnx-2/$(basename "$a")"
+            if cmp -s "$a" "$b"; then
+              echo "reproducible: $(basename "$a")"
+            else
+              echo "::error::non-reproducible staticlib: $(basename "$a")"; rc=1
+            fi
+          done
+          cmp -s dist-qnx/kirra_ffi.h dist-qnx-2/kirra_ffi.h || { echo "::error::kirra_ffi.h differs"; rc=1; }
+          exit $rc
+      # #790 F1 — host-native harness lane: link the C++ SHIM against a same-commit
+      # judge and run the FDIT/demo ctests, so the compile-time ABI layout asserts
+      # (kirra_ffi.h / kirra_judge.rs) actually fire against this judge build.
+      - name: Host-native harness (cmake + ctest)
+        run: |
+          cmake -S tools/qnx-rtm-harness -B build-harness
+          cmake --build build-harness
+          ctest --test-dir build-harness --output-on-failure
+      - name: Upload artifact (PR inspection; releases ship the signed copy)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: kirra-qnx800-judge
+          path: dist-qnx/
+          retention-days: 7
+
+  # EP-10 (MGA G-9) — the live-Postgres storage-backend conformance lane. The
+  # workspace-detached `crates/kirra-verifier-pg` binds the root crate's
+  # `PgExecutor` / `EpochFence` / `NodeStore` seams to the sync `postgres`
+  # client, and its tests run the SAME conformance suites the root crate runs
+  # against SQLite (`assert_fence_contract` / `assert_node_store_contract`)
+  # against a REAL server — plus PG-only drills (two-connection CAS race, the
+  # migration engine's future-schema refusal, the `SELECT … FOR UPDATE`
+  # actuator fence). Without `KIRRA_PG_URL` the tests skip vacuously; this lane
+  # provides the server, so it is the lane that proves G-9's "second backend".
+  postgres-conformance:
+    name: Postgres backend conformance (EP-10, G-9)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        # Gate the job's steps on a genuinely-accepting server (the container
+        # can lag the job start by several seconds).
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: Conformance suites vs live PostgreSQL 16
+        # --locked: build the committed lockfile exactly; fail if it would drift.
+        # #1030 stage 2: the PG backend lives at kirra_persistence::postgres
+        # behind the `postgres` feature (the former workspace-detached
+        # kirra-verifier-pg crate, folded in after the stage-1 de-cycle so the
+        # root service can consume it). The live suites are required-features
+        # test targets, so ONLY this lane compiles the driver tree.
+        env:
+          KIRRA_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: cargo test -p kirra-persistence --features postgres --locked --test live_pg --test shared_gap
+      - name: SharedOps facade drill vs live PostgreSQL 16 (#1030 stage 2)
+        # The root-crate hybrid drill: shared tiers land in PG (never the local
+        # writer), decomposed fused ops ledger locally, federation gates surface
+        # as the unified SharedError arms, the epoch fence holds on PG.
+        env:
+          KIRRA_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: cargo test --features postgres --locked --lib pg_drill
+      - name: Two-node HA failover drill vs live PostgreSQL 16 (#1030 stage 3)
+        # The shared-file HA drill (tests/ha_failover.rs) RE-RUN over PG shared
+        # state: two PgVerifierStore connections share one database; the standby
+        # promotes by claiming the next durable epoch (transactional CAS), and the
+        # revived old primary is FENCED (write refused + stale re-claim refused),
+        # plus the lease-driven variant — all on the SAME kirra_verifier::lease
+        # timing model the SQLite drill uses, so both topologies meet one contract.
+        env:
+          KIRRA_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: cargo test --features postgres --locked --test ha_failover_pg
+
+  iceoryx2-spike:
+    name: iceoryx2 carrier (frozen contract, isolated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          components: clippy
+      - name: iceoryx2 frozen-contract carrier (full + minimal feature configs)
+        # `tools/iceoryx2-spike` is its OWN workspace (own Cargo.lock, gitignored)
+        # so the root `cargo test --workspace` never descends into it, and iceoryx2
+        # never enters the SDK/parko dependency tree (the #275 isolation). Without
+        # this lane the spike + the frozen-contract carrier (frozen.rs, which rides
+        # the production GovernorContractView over iceoryx2 and validates with the
+        # production validate()) compile/run for nobody — exactly how the upstream
+        # iceoryx2 0.9.1->0.9.2 sub-crate skew silently broke the build. This lane
+        # gates both the feature subset (#273) and the carrier (#275 / L2) on the
+        # full AND minimal (--no-default-features) iceoryx2 configs, plus clippy.
+        working-directory: tools/iceoryx2-spike
+        run: |
+          cargo test
+          cargo test --no-default-features
+          cargo clippy --all-targets -- -D warnings
+
+  # WASM verdict playground (tools/wasm-verdict) — FROZEN. Workspace-detached
+  # (own [workspace] + Cargo.lock), so no other lane compiles it. This is its
+  # first CI lane: it runs the native shim tests, which mirror the browser call
+  # path over the verbatim-included kinematics talisman.
+  wasm-verdict:
+    name: WASM verdict shim tests (frozen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: cargo test (native; mirrors the browser call path)
+        working-directory: tools/wasm-verdict
+        # Serial: the shim writes one shared `static mut OUT` buffer, exactly as
+        # the single-threaded browser does, so parallel tests would race on it.
+        run: cargo test --locked -- --test-threads=1
+      - name: cargo build (the wasm32 release target the website ships)
+        working-directory: tools/wasm-verdict
+        # `rustup target add` here, not via the toolchain action: this dir walks
+        # up to the repo's rust-toolchain.toml pin, so the target must land on
+        # THAT toolchain, not on the action's `stable`.
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown
+
+  parko-openvino:
+    name: Parko OpenVINO Backend Tests (pip openvino-2025.1)
+    runs-on: ubuntu-latest
+    # This job is SPLIT into two test steps (see below), BOTH gating:
+    #   1. OpenVINO-only tests — exercise OvBackend through the pip OpenVINO
+    #      wheel, now 2025.4.1 (#143 resolved by the wheel + bare-symlink install).
+    #   2. Cross-backend equivalence test — exercises OrtBackend + OvBackend
+    #      together. Was briefly non-gating while the apparent ort "init
+    #      deadlock" (#144) was diagnosed as the empty-$HOME ORT_DYLIB_PATH
+    #      bug; now fixed, so this step is gating again.
+    # No continue-on-error anywhere in this job; `parko-safety` remains the
+    # primary gating safety check.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Pin the toolchain to the repo's rust-toolchain.toml channel (1.94.1) WITH
+      # its declared components (rustfmt, clippy) up-front — do NOT rely on the
+      # bare `# stable` install. Otherwise the gating `cargo test` step (working
+      # in `parko/`, which walks up to the 1.94.1 pin) triggers rustup to install
+      # the ENTIRE 1.94.1 toolchain ON DEMAND mid-test; that path flaked with
+      # "recovering from a partially installed toolchain … conflict: bin/cargo-clippy"
+      # on a corrupted runner cache. Pre-installing the complete toolchain here
+      # (matching the "Test" job's pinned pattern) means cargo finds everything
+      # present and never takes the fragile on-demand-install path.
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: "1.94.1"
+          components: rustfmt, clippy
+      - name: Install ONNX Runtime v1.23.2 (cross-backend equivalence test)
+        # The OpenVINO test suite includes a cross-backend equivalence
+        # test (`ort_ov_output_equivalence_on_mnist`) that loads the SAME
+        # MNIST model through parko-onnx's `OrtBackend` and compares its
+        # output to OpenVINO's. That backend dlopens libonnxruntime.so at
+        # runtime (ort `load-dynamic`), so this job needs the ONNX runtime
+        # too — identical install to the parko-onnx job (ort 2.0.0-rc.11 →
+        # ONNX Runtime 1.23.2, kept in lockstep; see #144). Without it the
+        # equivalence test panics ("Is libonnxruntime.so installed?").
+        run: |
+          set -euo pipefail
+          curl -L -o /tmp/onnxruntime-1.23.2.tgz \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz
+          mkdir -p "$HOME/.local/onnxruntime"
+          tar -xzf /tmp/onnxruntime-1.23.2.tgz \
+            -C "$HOME/.local/onnxruntime" --strip-components=1
+          test -f "$HOME/.local/onnxruntime/lib/libonnxruntime.so" \
+            || (echo "libonnxruntime.so missing after install"; exit 1)
+          # Export ORT_DYLIB_PATH in the shell so $HOME expands (see the
+          # parko-onnx job: a step-level ${{ env.HOME }} expands to empty and
+          # breaks the dlopen). The cross-backend equivalence step below reads
+          # it from $GITHUB_ENV.
+          echo "ORT_DYLIB_PATH=$HOME/.local/onnxruntime/lib/libonnxruntime.so" >> "$GITHUB_ENV"
+      - name: Install OpenVINO runtime (pip wheel, >= 2025.1)
+        # openvino-rs REQUIRES OpenVINO >= 2025.1: `ov_element_type_e` changed
+        # incompatibly in 2025.1, so the crate REJECTS older runtimes as "version
+        # too old" (openvino-rs#167) to avoid silently creating wrong-type
+        # tensors. That gate is PROTECTIVE — we SATISFY it (>= 2025.1), never
+        # bypass it (no OPENVINO_SKIP_LINKING / force-accept).
+        #
+        # Why pip, not the apt package or the .tgz archive: the apt 2024.5 build
+        # fails the gate, and storage.openvinotoolkit.org (the archive host) is an
+        # S3 *website* endpoint that serves index.html for any path and only
+        # cleanly exposes non-reproducible NIGHTLY builds — no pinnable GA URL
+        # (proven across prior runs on this PR). The PyPI `openvino` wheel ships
+        # the GA runtime (libopenvino_c.so + CPU plugin + TBB) — exactly what the
+        # crate dlopens at OvBackend::new — and is exactly version-pinnable.
+        #
+        # A venv avoids PEP-668 "externally-managed-environment" on the runner's
+        # system python.
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/ovenv"
+          "$HOME/ovenv/bin/pip" install --quiet --upgrade pip
+          # Pinned to 2025.4.1: PyPI yanked/removed the 2025.1.x wheels (the
+          # oldest published wheel is now 2025.4.0), so the old exact pin no
+          # longer resolves. 2025.4.1 still satisfies openvino-rs's >= 2025.1
+          # gate and keeps the same C API line (verified locally against the
+          # parko-openvino suite). Bump deliberately; never loosen to a range.
+          "$HOME/ovenv/bin/pip" install "openvino==2025.4.1"
+          OV_PKG="$("$HOME/ovenv/bin/python" -c 'import openvino, os; print(os.path.dirname(openvino.__file__))')"
+          echo "openvino package dir: ${OV_PKG}"
+          # The wheel bundles native libs under openvino/libs (or a sibling
+          # openvino.libs). Locate libopenvino_c.so* wherever it landed.
+          LIB="$(find "${OV_PKG}" "${OV_PKG}.libs" -name 'libopenvino_c.so*' 2>/dev/null | head -n1 || true)"
+          if [ -z "${LIB}" ]; then
+            echo "::error::libopenvino_c.so not found in the openvino wheel (auditwheel may have hash-mangled the name)."
+            echo "  ---- .so files in the wheel ----"
+            find "${OV_PKG}" "${OV_PKG}.libs" -name '*.so*' 2>/dev/null | sort | head -60 || true
+            exit 1
+          fi
+          OV_LIBDIR="$(dirname "${LIB}")"
+          echo "OpenVINO runtime libs in: ${OV_LIBDIR}"
+          ls -1 "${OV_LIBDIR}"/libopenvino_c.so*
+          # The wheel ships only the versioned SONAME (e.g. libopenvino_c.so.2510)
+          # with no bare dev symlink. openvino-finder matches the EXACT name
+          # "libopenvino_c.so" when scanning LD_LIBRARY_PATH (it only does
+          # version-suffix scanning for SYSTEM dirs, NOT LD_LIBRARY_PATH), so it
+          # otherwise reports "Unable to find the openvino_c library". Create the
+          # bare symlink; the dynamic linker still resolves the versioned deps
+          # (libopenvino.so.X, plugins, libtbb) in this same dir via their SONAME.
+          if [ ! -e "${OV_LIBDIR}/libopenvino_c.so" ]; then
+            ln -s "$(basename "${LIB}")" "${OV_LIBDIR}/libopenvino_c.so"
+            echo "Created bare symlink: libopenvino_c.so -> $(basename "${LIB}")"
+          fi
+          ls -l "${OV_LIBDIR}/libopenvino_c.so"
+          # Per-step shells don't share env: expose the lib dir to the cargo step
+          # via $GITHUB_ENV (openvino-finder probes LD_LIBRARY_PATH).
+          echo "LD_LIBRARY_PATH=${OV_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+      - name: parko-openvino OpenVINO-only tests (GATING)
+        # The OpenVINO backend tests proper — they exercise OvBackend through
+        # the pip-installed OpenVINO 2025.4.1 runtime and do NOT touch ort:
+        #   - openvino_smoke_mnist_inference_runs_and_outputs_finite
+        #   - openvino_descriptor_is_intel_openvino
+        #   - openvino_capabilities_match_cpu_baseline
+        #   - openvino_missing_model_returns_initialization_error_not_panic
+        #   - equivalence_input_is_deterministic_and_in_unit_range (pure)
+        # All confirmed green in CI once the pip wheel + bare-symlink install
+        # landed. `--skip ort_ov_output_equivalence_on_mnist` excludes ONLY the
+        # cross-backend test (run separately below) so the ort #144 deadlock
+        # cannot infect this gating step. No continue-on-error: a real OpenVINO
+        # regression now blocks. LD_LIBRARY_PATH comes from the install step via
+        # $GITHUB_ENV (a step-level `env:` value would override it).
+        timeout-minutes: 10
+        working-directory: parko
+        env:
+          RUST_BACKTRACE: "1"
+        run: cargo test -p parko-openvino -- --nocapture --skip ort_ov_output_equivalence_on_mnist
+      - name: parko-openvino cross-backend equivalence test (GATING)
+        # `ort_ov_output_equivalence_on_mnist` loads the SAME MNIST model
+        # through parko-onnx's OrtBackend and compares it to OpenVINO's, so it
+        # exercises BOTH runtimes together. It was previously isolated under
+        # step-level continue-on-error while the apparent ort "init deadlock"
+        # (#144) was diagnosed; that turned out to be the empty-$HOME
+        # ORT_DYLIB_PATH bug, now fixed, and this test passes cleanly in CI
+        # (rc.11 + ONNX Runtime 1.23.2). It is therefore GATING again — no
+        # continue-on-error — so a real cross-backend divergence blocks.
+        # `timeout-minutes` keeps a fast-fail guard. ORT_DYLIB_PATH (OrtBackend
+        # load-dynamic) and LD_LIBRARY_PATH (OpenVINO) come from the install
+        # steps via $GITHUB_ENV.
+        timeout-minutes: 10
+        working-directory: parko
+        env:
+          # ORT_DYLIB_PATH (for OrtBackend's load-dynamic) and LD_LIBRARY_PATH
+          # (for OpenVINO) both come from the install steps via $GITHUB_ENV;
+          # neither is set here, because a step-level `env:` value would
+          # override $GITHUB_ENV and ${{ env.HOME }} expands to empty.
+          RUST_BACKTRACE: "1"
+        run: cargo test -p parko-openvino ort_ov_output_equivalence_on_mnist -- --nocapture
+
+  # Extra inference backend: TensorRT — FROZEN (ONNX Runtime covers the Orin).
+  # Moved from ci.yml: the backend-selection build lane (was in
+  # parko-ros2-backends) and the PARK-021 fail-closed test (was in parko-onnx),
+  # which needs the CPU-only ORT install, reproduced here unchanged.
+  parko-tensorrt:
+    name: Parko TensorRT backend (fail-closed + build lane, frozen)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: Install ONNX Runtime v1.23.2
+        # Exact version match: `ort 2.0.0-rc.11` (pinned in
+        # parko-onnx/Cargo.toml) is compiled against ORT_API_VERSION = 23,
+        # which requires ONNX Runtime v1.23.x. The matching minor is v1.23.2.
+        #
+        # Downgraded from rc.12 / ONNX Runtime 1.24.2 (#144): rc.12 DEADLOCKS
+        # at OrtBackend::new in this CI environment even when fully serialized
+        # (--test-threads=1: the first and only running test hung before
+        # printing anything, then hit the 10-min timeout — a single-init
+        # deadlock, not a concurrency race). rc.11 + ONNX Runtime 1.23.2 must
+        # move in lockstep.
+        run: |
+          set -euo pipefail
+          curl -L -o /tmp/onnxruntime-1.23.2.tgz \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz
+          mkdir -p "$HOME/.local/onnxruntime"
+          tar -xzf /tmp/onnxruntime-1.23.2.tgz \
+            -C "$HOME/.local/onnxruntime" --strip-components=1
+          test -f "$HOME/.local/onnxruntime/lib/libonnxruntime.so" \
+            || (echo "libonnxruntime.so missing after install"; exit 1)
+          # Export ORT_DYLIB_PATH here, in the shell, so $HOME expands
+          # correctly. It must NOT be set as a step-level `env:` value using
+          # ${{ env.HOME }} — the Actions expression `env` context does NOT
+          # contain the runner's system HOME, so it expands to EMPTY and ort
+          # then dlopens "/.local/.../libonnxruntime.so" and fails ("dlopen
+          # failed"). That empty-HOME load failure is exactly what manifested
+          # as the #144 "init deadlock" under rc.12 (whose dylib-load error
+          # path deadlocks); rc.11 surfaces it as a clean panic.
+          echo "ORT_DYLIB_PATH=$HOME/.local/onnxruntime/lib/libonnxruntime.so" >> "$GITHUB_ENV"
+      - name: build the tensorrt backend-selection lane (no runtime)
+        working-directory: parko
+        run: cargo build -p parko-ros2 --features tensorrt-backend
+      - name: parko-tensorrt fail-closed test (PARK-021, GATING)
+        # Reuses the CPU-only ONNX Runtime installed above (ORT_DYLIB_PATH from
+        # $GITHUB_ENV). This build of ORT has NO TensorRT execution provider, so
+        # registering the TRT EP (with `.error_on_failure()`) must make
+        # TrtBackend::with_config return Err — proving the safety-critical
+        # "no silent CPU fallback" on the very environment that lacks TensorRT.
+        # The test self-skips only when the ORT lib FILE is absent (it is present
+        # here), so it asserts in this job. Real TRT inference is Jetson-gated and
+        # not run on CI; the TensorRTStubBackend remains the CI runtime fallback.
+        timeout-minutes: 10
+        working-directory: parko
+        env:
+          RUST_BACKTRACE: "1"
+        run: cargo test -p parko-tensorrt --test fail_closed -- --nocapture

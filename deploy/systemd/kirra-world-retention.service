@@ -1,0 +1,40 @@
+# deploy/systemd/kirra-world-retention.service
+#
+# systemd unit for the Kirra World RETENTION SERVICE (the
+# kirra-world-retention-service `world_retention_service` binary): sweeps the
+# store on an interval (default 1 h, KIRRA_WORLD_RETENTION_SWEEP_MS) and
+# compacts aged evidence, protecting projection heads and cited events, so a
+# robot that records sightings all day keeps a bounded store.
+#
+# Knowledge-side only: no network, no actuation (Fence A,
+# ci/check_kirra_world_bidirectional_fence.py). Does not read
+# /etc/kirra/kirra.env (no secrets needed).
+#
+# Opt-in; install/enable via deploy/systemd/install_world.sh.
+
+[Unit]
+Description=Kirra World retention (bounded store, compacts aged evidence)
+Documentation=https://github.com/kirra-systems/kirra-runtime-sdk/blob/main/docs/design/WM_SCOPE.md
+
+[Service]
+Type=simple
+ExecStart=/opt/kirra/world_retention_service
+Environment=KIRRA_WORLD_DB=/var/lib/kirra/world/world.sqlite
+Restart=always
+RestartSec=10
+User=kirra
+Group=kirra
+StateDirectory=kirra/world
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

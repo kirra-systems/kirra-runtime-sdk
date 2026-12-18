@@ -24,10 +24,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kirra_ffi import (  # noqa: E402
     BOUND_PAYLOAD_LEN,
     BOUND_REFUSAL_NAMES,
+    BOUND_V3_PAYLOAD_LEN,
     BoundKirraConsumer,
     KirraConsumer,
     bound_refusal_name,
     split_bound_frame,
+    split_bound_v3_frame,
     split_frame,
 )
 
@@ -341,6 +343,57 @@ def main() -> int:
           f"(h12) V2 ramp must not increase: {ramp}")
     check(c2.health().silent == 1, "(h12) after the ramp the V2 consumer must be silent")
     print(f"(h12) V2 starvation → ramp={[round(x, 3) for x in ramp]} silent=True")
+
+    # ------------------------------------------------------------------
+    # (i) #1230 Part A — the epoch-bound V3 boundary. The epoch is drawn
+    # INSIDE Rust; Python only reads it back and (on the robot) publishes it.
+    # ------------------------------------------------------------------
+    def v3(seq: str, epoch: int, *extra: str) -> tuple[bytes, bytes]:
+        frame = mint("frame-v3", "--seq", seq, *extra, "--epoch", str(epoch),
+                     "--issued-ms", "10000", "--linear", "0.1", "--angular", "0.0",
+                     "--profile-digest", PROFILE_HEX)
+        parsed = split_bound_v3_frame(frame)
+        assert parsed is not None, f"minted V3 frame has bad length {len(frame)}"
+        return parsed
+
+    ec = new_bound(epoch_bound=True)
+    epoch = ec.consumer_epoch
+    check(epoch != 0, "(i1) an epoch-bound core must expose a nonzero epoch")
+    ec2 = new_bound(epoch_bound=True)
+    check(ec2.consumer_epoch not in (0, epoch), "(i1) each boot draws a fresh epoch")
+    check(new_bound().consumer_epoch == 0, "(i1) a V2-only core reports epoch 0")
+    print(f"(i1) epoch-bound core drew epoch={epoch:#018x} (Rust-side, per boot)")
+
+    # (i2) A token minted for the PREVIOUS boot's epoch → TOKEN_EPOCH_MISMATCH.
+    p3, t3 = v3("1", ec2.consumer_epoch)
+    r = ec.on_frame_v3(p3, t3, 10_050)
+    check(r.write == 0 and r.refusal_code == 112,
+          f"(i2) foreign epoch must be TOKEN_EPOCH_MISMATCH(112), got {r.refusal_code}")
+    print(f"(i2) pre-restart epoch → refused code={bound_refusal_name(r.refusal_code)}")
+
+    # (i3) A V2 frame on the epoch-armed core → EPOCH_BINDING_REQUIRED.
+    r = ec.on_frame(*v2("2"), 10_050)
+    check(r.write == 0 and r.refusal_code == 113,
+          f"(i3) V2 on an epoch-armed core must be EPOCH_BINDING_REQUIRED(113), "
+          f"got {r.refusal_code}")
+    print(f"(i3) V2 downgrade → refused code={bound_refusal_name(r.refusal_code)}")
+
+    # (i4) This boot's own epoch → Released on the first try (no deadlock).
+    r = ec.on_frame_v3(*v3("3", epoch), 10_060)
+    check(r.kind == 0 and r.write == 1, f"(i4) own-epoch V3 must Release, got kind={r.kind}")
+    eh = ec.epoch_health()
+    check(eh.consumer_epoch == epoch and eh.token_epoch_mismatch == 1
+          and eh.epoch_binding_required == 1,
+          f"(i4) epoch health must count the refusals, got mismatch="
+          f"{eh.token_epoch_mismatch} v2={eh.epoch_binding_required}")
+    print(f"(i4) own epoch → Released seq={r.sequence}; epoch health counts both refusals")
+
+    # (i5) The strict V3 parse: only 280 (a 272-byte V2 frame is malformed here).
+    check(split_bound_v3_frame(b"\x00" * 280) is not None, "(i5) exact 280 must parse")
+    for n in (0, 128, 184, 272, 279, 281):
+        check(split_bound_v3_frame(b"\x00" * n) is None, f"(i5) length {n} must be refused")
+    check(BOUND_V3_PAYLOAD_LEN == 184, "(i5) V3 payload length must be 184")
+    print("(i5) V3 parse: 280 only (V2 272 refused)")
 
     print()
     if failures:

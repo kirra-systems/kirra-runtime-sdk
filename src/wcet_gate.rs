@@ -227,12 +227,67 @@ fn measure_stats<F: FnMut()>(iterations: u32, mut f: F) -> (u128, u128) {
         f();
         samples.push(t0.elapsed().as_nanos());
     }
+    let s = summarize(samples);
+    (s.max_ns, s.p999_ns)
+}
+
+/// Order statistics of one timing sample set (nanoseconds).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+struct SampleStats {
+    max_ns: u128,
+    p999_ns: u128,
+    p50_ns: u128,
+}
+
+/// Sort `samples` and summarize them. Shared by `measure_stats` and
+/// `measure_paired_stats` so both use the identical percentile definition.
+#[cfg(test)]
+fn summarize(mut samples: Vec<u128>) -> SampleStats {
     samples.sort_unstable();
     let n = samples.len();
-    let max = samples[n - 1];
-    let p999_idx = (n * 999 / 1000).min(n - 1);
-    let p999 = samples[p999_idx];
-    (max, p999)
+    SampleStats {
+        max_ns: samples[n - 1],
+        p999_ns: samples[(n * 999 / 1000).min(n - 1)],
+        p50_ns: samples[n / 2],
+    }
+}
+
+/// Measure a `target` closure and a same-run `baseline` closure INTERLEAVED, one
+/// call of each per iteration, and return `(target stats, baseline stats)`.
+///
+/// Interleaving is the point: any runner-wide stall (hypervisor steal, a
+/// neighbouring job, cgroup throttling) lands on both sample sets in the same
+/// window, so the baseline's tail is a same-run measurement of how noisy THIS
+/// runner was during THIS test. The call order flips every iteration so neither
+/// closure systematically inherits the other's cache / allocator state.
+#[cfg(test)]
+fn measure_paired_stats<F: FnMut(), G: FnMut()>(
+    iterations: u32,
+    mut target: F,
+    mut baseline: G,
+) -> (SampleStats, SampleStats) {
+    use std::time::Instant;
+    let mut t_samples: Vec<u128> = Vec::with_capacity(iterations as usize);
+    let mut b_samples: Vec<u128> = Vec::with_capacity(iterations as usize);
+    for i in 0..iterations {
+        if i % 2 == 0 {
+            let t0 = Instant::now();
+            target();
+            t_samples.push(t0.elapsed().as_nanos());
+            let t1 = Instant::now();
+            baseline();
+            b_samples.push(t1.elapsed().as_nanos());
+        } else {
+            let t1 = Instant::now();
+            baseline();
+            b_samples.push(t1.elapsed().as_nanos());
+            let t0 = Instant::now();
+            target();
+            t_samples.push(t0.elapsed().as_nanos());
+        }
+    }
+    (summarize(t_samples), summarize(b_samples))
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +323,21 @@ mod ci_gate_tests {
 
     const ITERS: u32 = 100_000;
 
+    /// Max target/baseline MEDIAN ratio (thousandths) at which
+    /// `assert_deployed_shape_under_budget_vs_baseline` excuses an over-threshold
+    /// p99.9 as runner noise. Measured quiet-host ratio is ≈ 0.8–1.0 in both debug
+    /// and release, and stays there with the host 3× oversubscribed; 3.0 leaves
+    /// margin for that while still failing any change that triples the steady-state
+    /// cost of the typed path relative to the untyped baseline.
+    const DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI: u128 = 3_000;
+
+    /// Hard ceiling (µs) on the deployed-shape p99.9 that NO baseline can excuse:
+    /// 20× the verdict CI threshold (a 3× oversubscribed 4-core host measured
+    /// ≈ 8 ms; the flakes on shared runners were ≈ 3 ms). Past this the gate fails even if the baseline
+    /// was equally slow.
+    const DEPLOYED_SHAPE_NOISE_CEILING_MICROS: u128 =
+        20 * GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS as u128;
+
     fn assert_under_budget(name: &str, max_ns: u128, p999_ns: u128) {
         let max_us = max_ns / 1000;
         let p999_us = p999_ns / 1000;
@@ -294,6 +364,194 @@ mod ci_gate_tests {
              reported for diagnostic but NOT gated, since single-sample max in `Instant`-based \
              microbenchmarks reflects OS scheduler / VM jitter, not code-path work.)",
             GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS,
+        );
+    }
+
+    /// Same-run relative-baseline gate for `regression_deployed_shape_serde_plus_verdict`
+    /// (#1514 / #1522 flake: p99.9 3032us on a contended shared runner, verdict path
+    /// untouched).
+    ///
+    /// The baseline is a `serde_json::Value` round-trip of the SAME wire bytes,
+    /// measured interleaved with the target (`measure_paired_stats`). It does the
+    /// same kind of work (parse + allocate + re-serialize) at a similar cost in both
+    /// debug and release (quiet-host target/baseline median ratio ≈ 0.8–1.0), but it
+    /// never touches `ProposedVehicleCommand`'s deserializer or
+    /// `validate_vehicle_command`.
+    ///
+    /// Why the MEDIAN ratio decides: runner noise (steal, throttling, a busy
+    /// neighbour) either slows both closures proportionally or lands as sporadic
+    /// tail spikes, and neither moves the median ratio. A real regression in the
+    /// typed deserializer or the verdict path adds cost to EVERY target call, so the
+    /// median ratio moves with it even when the tail is buried in noise. (A p99.9
+    /// ratio does not have this property: under heavy contention both tails sit at
+    /// the scheduler's stall length and hide a regression smaller than it.)
+    ///
+    /// Decision (fail-closed for a regression, tolerant of noise):
+    ///  1. target p99.9 under `GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS` → pass
+    ///     (unchanged from the old absolute gate; a quiet runner never needs the
+    ///     baseline);
+    ///  2. over it, the run is excused as noise ONLY if ALL of:
+    ///     * the target/baseline MEDIAN ratio is within
+    ///       `DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI` (steady-state cost unchanged);
+    ///     * the target/baseline p99.9 ratio is within the same limit — the
+    ///       baseline's tail must CORROBORATE the noise. Without this, a
+    ///       target-only tail regression (e.g. 0.2% of calls hitting a 5 ms lock
+    ///       wait) leaves the median untouched and would be excused;
+    ///     * the target p99.9 is under `DEPLOYED_SHAPE_NOISE_CEILING_MICROS`, which
+    ///       bounds what the baseline can excuse, so a regression that slows the
+    ///       baseline too (a serde_json-wide blowup) cannot hide behind it;
+    ///  3. anything else fails.
+    ///
+    /// The decision itself is the pure `deployed_shape_gate_decision`, pinned by
+    /// deterministic synthetic-distribution tests below.
+    fn assert_deployed_shape_under_budget_vs_baseline(
+        name: &str,
+        target: SampleStats,
+        baseline: SampleStats,
+    ) {
+        let threshold_us = GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS as u128;
+        let (max_us, p999_us) = (target.max_ns / 1000, target.p999_ns / 1000);
+        // Median ratio in thousandths, integer-only. A zero-ns baseline median
+        // cannot happen for a real parse, but guard the division anyway.
+        let ratio_milli = target.p50_ns.saturating_mul(1000) / baseline.p50_ns.max(1);
+        println!(
+            "GOVERNOR REGRESSION-GATE (host-indicative p99.9, NOT certified WCET) {name}: \
+             max={}ns ({max_us}us)  p99.9={}ns ({p999_us}us)  p50={}ns  |  same-run \
+             baseline p50={}ns p99.9={}ns max={}ns  |  median ratio={}.{:03}  over {ITERS} \
+             iterations  vs CI-threshold {threshold_us}us  (target {}us)",
+            target.max_ns,
+            target.p999_ns,
+            target.p50_ns,
+            baseline.p50_ns,
+            baseline.p999_ns,
+            baseline.max_ns,
+            ratio_milli / 1000,
+            ratio_milli % 1000,
+            GOVERNOR_VERDICT_WCET_TARGET_MICROS,
+        );
+        let tail_ratio_milli = target.p999_ns.saturating_mul(1000) / baseline.p999_ns.max(1);
+        match deployed_shape_gate_decision(target, baseline) {
+            DeployedShapeGate::UnderThreshold => {}
+            DeployedShapeGate::ExcusedAsNoise => println!(
+                "NOTE {name}: p99.9 {p999_us}us is over the {threshold_us}us threshold, but \
+                 the same-run baseline's tail inflated with it (p99.9 ratio {}.{:03}), the \
+                 median cost relative to it is unchanged, and the tail is under the {}us \
+                 ceiling: runner noise, not a regression.",
+                tail_ratio_milli / 1000,
+                tail_ratio_milli % 1000,
+                DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+            ),
+            DeployedShapeGate::Regression => panic!(
+                "GOVERNOR LATENCY REGRESSION on {name}: p99.9 {p999_us}us exceeds CI \
+                 threshold {threshold_us}us and is NOT explained by runner noise \
+                 (target/baseline median ratio {}.{:03}, p99.9 ratio {}.{:03}, limit {}.{:03} \
+                 for both; p99.9 noise ceiling {}us). The typed deserializer or the verdict \
+                 path got slower relative to an identical-bytes serde_json::Value round-trip \
+                 measured in the same window. Investigate before merging. (Host-indicative \
+                 regression gate, NOT certified WCET.)",
+                ratio_milli / 1000,
+                ratio_milli % 1000,
+                tail_ratio_milli / 1000,
+                tail_ratio_milli % 1000,
+                DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI / 1000,
+                DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI % 1000,
+                DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+            ),
+        }
+    }
+
+    /// Outcome of the deployed-shape gate (see
+    /// `assert_deployed_shape_under_budget_vs_baseline` for the rules).
+    #[derive(Debug, PartialEq, Eq)]
+    enum DeployedShapeGate {
+        UnderThreshold,
+        ExcusedAsNoise,
+        Regression,
+    }
+
+    /// Pure decision for the deployed-shape gate. Integer-only; fails closed (any
+    /// condition not proven → `Regression`).
+    fn deployed_shape_gate_decision(
+        target: SampleStats,
+        baseline: SampleStats,
+    ) -> DeployedShapeGate {
+        let threshold_us = GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS as u128;
+        let p999_us = target.p999_ns / 1000;
+        if p999_us < threshold_us {
+            return DeployedShapeGate::UnderThreshold;
+        }
+        let median_ratio_milli = target.p50_ns.saturating_mul(1000) / baseline.p50_ns.max(1);
+        let tail_ratio_milli = target.p999_ns.saturating_mul(1000) / baseline.p999_ns.max(1);
+        let median_ok = median_ratio_milli <= DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI;
+        let tail_corroborated = tail_ratio_milli <= DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI;
+        let under_ceiling = p999_us < DEPLOYED_SHAPE_NOISE_CEILING_MICROS;
+        if median_ok && tail_corroborated && under_ceiling {
+            DeployedShapeGate::ExcusedAsNoise
+        } else {
+            DeployedShapeGate::Regression
+        }
+    }
+
+    /// Build a synthetic sample set and summarize it exactly as a measurement would.
+    fn synthetic(runs: &[(usize, u128)]) -> SampleStats {
+        let mut v = Vec::new();
+        for &(count, ns) in runs {
+            v.extend(std::iter::repeat_n(ns, count));
+        }
+        summarize(v)
+    }
+
+    #[test]
+    fn deployed_shape_gate_quiet_runner_passes_without_baseline() {
+        let t = synthetic(&[(100_000, 20_000)]);
+        let b = synthetic(&[(100_000, 25_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::UnderThreshold
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_excuses_noise_that_hits_both_tails() {
+        // The #1514/#1522 shape: a runner stall lands on ~0.2% of BOTH sample sets.
+        let t = synthetic(&[(99_800, 20_000), (200, 3_000_000)]);
+        let b = synthetic(&[(99_800, 25_000), (200, 3_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::ExcusedAsNoise
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_target_only_tail_regression() {
+        // Review finding on #1542: 0.2% of target calls at 5 ms against a FLAT
+        // baseline. Median ratio 0.8 — only the tail-corroboration rule catches it.
+        let t = synthetic(&[(99_800, 20_000), (200, 5_000_000)]);
+        let b = synthetic(&[(100_000, 25_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_steady_state_regression_under_noise() {
+        // Every target call got 13× slower AND the runner was noisy: median ratio fails.
+        let t = synthetic(&[(99_800, 160_000), (200, 8_000_000)]);
+        let b = synthetic(&[(99_800, 12_000), (200, 8_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_tail_past_ceiling_even_if_baseline_matches() {
+        let t = synthetic(&[(99_800, 20_000), (200, 25_000_000)]);
+        let b = synthetic(&[(99_800, 25_000), (200, 25_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
         );
     }
 
@@ -432,22 +690,34 @@ mod ci_gate_tests {
         // cannot); the certified end-to-end number remains the QNX-target measurement.
         let contract = VehicleKinematicsContract::nominal_reference_profile();
         let wire = serde_json::to_vec(&nominal_cmd()).expect("serialize representative command");
-        let (max_ns, p999_ns) = measure_stats(ITERS, || {
-            let cmd: ProposedVehicleCommand =
-                serde_json::from_slice(std::hint::black_box(&wire)).expect("deserialize");
-            let _ = std::hint::black_box(validate_vehicle_command(
-                std::hint::black_box(&cmd),
-                std::hint::black_box(&contract),
-            ));
-            // The deployed path re-serializes only on a clamp — measure that worst case.
-            let _ = std::hint::black_box(
-                serde_json::to_vec(std::hint::black_box(&cmd)).expect("re-serialize"),
-            );
-        });
-        assert_under_budget(
+        let (target, baseline) = measure_paired_stats(
+            ITERS,
+            || {
+                let cmd: ProposedVehicleCommand =
+                    serde_json::from_slice(std::hint::black_box(&wire)).expect("deserialize");
+                let _ = std::hint::black_box(validate_vehicle_command(
+                    std::hint::black_box(&cmd),
+                    std::hint::black_box(&contract),
+                ));
+                // The deployed path re-serializes only on a clamp — measure that worst case.
+                let _ = std::hint::black_box(
+                    serde_json::to_vec(std::hint::black_box(&cmd)).expect("re-serialize"),
+                );
+            },
+            // Same-run baseline: identical bytes, untyped round-trip — no typed
+            // deserializer, no verdict. See `assert_deployed_shape_under_budget_vs_baseline`.
+            || {
+                let v: serde_json::Value =
+                    serde_json::from_slice(std::hint::black_box(&wire)).expect("baseline parse");
+                let _ = std::hint::black_box(
+                    serde_json::to_vec(std::hint::black_box(&v)).expect("baseline reserialize"),
+                );
+            },
+        );
+        assert_deployed_shape_under_budget_vs_baseline(
             "deployed_shape::serde_deser+verdict+reserialize",
-            max_ns,
-            p999_ns,
+            target,
+            baseline,
         );
     }
 

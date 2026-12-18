@@ -32,8 +32,8 @@ sources of truth):
 
 ```
  signed frame (topic)                     Rust: libkirra_consumer_ffi
- payload(176)||token(96)  ──ctypes──▶  BoundMotorConsumer<CaptureSerial>
-   = 272 bytes, V2         │             = RosBoundCommandGate (verify→decode→
+ payload(184)||token(96)  ──ctypes──▶  BoundMotorConsumer<CaptureSerial>
+   = 280 bytes, V3         │             = RosBoundCommandGate (verify→decode→
         │                  │               profile digest→expiry→sequence/nonce
         │                  │               →supersession) + SS-002
         │                  │               liveness/decel + #892 alarm
@@ -44,9 +44,13 @@ sources of truth):
    /dev/myserial  (Rosmaster_Lib)   ← this node is the SOLE writer
 ```
 
-🔴 **The live path is evidence-bound V2.** The consumer accepts ONLY the
-272-byte frame and refuses the 128-byte V1 frame outright (no silent
-downgrade). V1 (`payload(32)||token(96)`, `MotorConsumer` / `RosReleaseGate`)
+🔴 **The live path is epoch-bound V3 (#1230 Part A).** The consumer accepts
+ONLY the 280-byte frame — the evidence-bound V2 payload plus this consumer
+process's boot epoch, drawn at startup inside Rust and published on
+`/kirra/consumer_epoch` for the interceptor to relay to the verifier. A token
+signed for any other epoch (i.e. minted before a restart) is refused
+`TOKEN_EPOCH_MISMATCH`; the 272-byte V2 and 128-byte V1 frames are refused
+outright (no silent downgrade). See `docs/safety/EVIDENCE_BINDING.md` §4.7. V1 (`payload(32)||token(96)`, `MotorConsumer` / `RosReleaseGate`)
 remains in the Rust library and in `kirra_ffi.KirraConsumer` as compatibility
 code for the V1 smoke test, but nothing on this path uses it.
 
@@ -99,7 +103,9 @@ perception frame not superseded. Only then do all watermarks advance together;
 **every refusal leaves them unchanged**, and a refusal never feeds liveness (a
 flood starves into the SS-002 stop exactly as silence does).
 
-Refusal taxonomy (wire-stable codes, V2 range 100–110) and the failure that
+Refusal taxonomy (wire-stable codes, bound range 100–113; 111 = token
+predates boot, 112 = token epoch mismatch, 113 = V2 frame on an epoch-armed
+consumer) and the failure that
 produced each:
 
 | Refusal | Meaning |
@@ -116,7 +122,7 @@ produced each:
 | `PROFILE_DIGEST_MISMATCH` | release minted for a different platform profile |
 | `PERCEPTION_FRAME_SUPERSEDED` | evidence older than the newest already released |
 
-A frame that is not exactly 272 bytes never reaches the core at all: the
+A frame that is not exactly 280 bytes never reaches the core at all: the
 Python wire parse (`split_bound_frame`) refuses it and logs
 `REFUSED (MALFORMED_FRAME_<n>B)`. That is where a V1 128-byte frame dies.
 
@@ -223,8 +229,8 @@ It guides the phases and asks you to confirm each (you are the acceptance
 sensor — it cannot see the wheels):
 
 - **(a)** valid governed command → wheels spin at the **clamped** demo speed;
-- **(b)** unsigned command → **zero** wheel motion + `REFUSED (MALFORMED_FRAME_176B)`
-  in the consumer log. V2 has no unsigned wire form, so a token-less payload
+- **(b)** unsigned command → **zero** wheel motion + `REFUSED (MALFORMED_FRAME_184B)`
+  in the consumer log. V3 has no unsigned wire form, so a token-less payload
   dies at the strict 272-byte parse and never reaches the verify core;
 - **(b2)** corrupt signature → **zero** wheel motion + `REFUSED (SIGNATURE_INVALID)`.
   These frames are well-formed and DO reach the core, so this is what proves the
@@ -334,8 +340,8 @@ close the perception-to-wheels chain:
    (`kirra-ros2-adapter::ingress_sensor_qos`).
 2. **The release relay** — the verifier's actuator 200 carries the ADR-0033
    `release` object (signed payload+token), but nothing republished it for
-   the consumer. The `cmd_vel_interceptor` now relays it as the 272-byte
-   evidence-bound V2 `payload(176)‖token(96)` frame on `release_topic`
+   the consumer. The `cmd_vel_interceptor` now relays it as the 280-byte
+   epoch-bound V3 `payload(184)‖token(96)` frame on `release_topic`
    (default `/kirra/release`) — strict pure-carriage (`release_frame`): a
    malformed release publishes **nothing** and the consumer starves into its
    decel-to-zero. Relay happens ONLY on a Forward decision; a wheelbase

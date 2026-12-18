@@ -307,6 +307,47 @@ fn light_normalize(text: &str) -> String {
     out
 }
 
+/// Leading ways of addressing the robot, mirrored from the voice router's
+/// wake and courtesy prefixes (`robot/voice_route.py`). A SPOKEN question
+/// reaches chat with them still on ("Mick, where is the red cup?"); the
+/// memory routes below must see the question underneath, or a robot-state
+/// question falls through to the model, which was never given that state.
+const ADDRESS_PREFIXES: [&str; 18] = [
+    "hey parker",
+    "hello parker",
+    "hey rabbit",
+    "hello rabbit",
+    "okay parker",
+    "ok parker",
+    "okay rabbit",
+    "ok rabbit",
+    "hey mick",
+    "hello mick",
+    "mick",
+    "parker",
+    "rabbit",
+    "please",
+    "could you",
+    "can you",
+    "would you",
+    "now",
+];
+
+/// `light_normalize`d `n` with leading [`ADDRESS_PREFIXES`] removed,
+/// repeatedly ("hey mick please where is …" → "where is …").
+fn strip_address(n: &str) -> &str {
+    let mut rest = n;
+    loop {
+        let next = ADDRESS_PREFIXES
+            .iter()
+            .find_map(|p| rest.strip_prefix(p).and_then(|r| r.strip_prefix(' ')));
+        match next {
+            Some(r) => rest = r,
+            None => return rest,
+        }
+    }
+}
+
 /// Tiny, explicit fixed-reply table — the whole utterance must be one of
 /// these. Deliberately NOT a rule-based chatbot: three social niceties whose
 /// answers cannot be wrong, nothing that claims state.
@@ -318,6 +359,230 @@ pub fn fast_route(text: &str) -> Option<&'static str> {
         "goodbye" | "bye" => Some("Goodbye."),
         _ => None,
     }
+}
+
+/// Closed-set explanation request. Subject is extracted only for the
+/// explicit "explain <subject>" prefix; bare "why" / "explain that"
+/// return None subject so the caller can ask for clarification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplainRequest {
+    pub subject: Option<String>,
+}
+
+const EXPLAIN_SUBJECT_MAX: usize = 60;
+
+#[must_use]
+pub fn explain_route(text: &str) -> Option<ExplainRequest> {
+    let normalized = light_normalize(text.trim_end_matches('?'));
+    let n = strip_address(&normalized).to_owned();
+    let bare = [
+        "why",
+        "why is that",
+        "why do you believe that",
+        "explain that",
+    ];
+    if bare.contains(&n.as_str()) {
+        return Some(ExplainRequest { subject: None });
+    }
+    // Only the explicit "explain <subject>" form extracts a subject.
+    // "why is ..." is intentionally not treated as an explanation request
+    // so ordinary questions ("why is the sky blue") stay with the model.
+    //
+    // Subject IDs are preserved exactly (underscores, case, hyphens).
+    // light_normalize is used only to recognize the routing prefix; the
+    // subject itself is taken from the original text after the prefix so
+    // lineage lookups that require exact match continue to work.
+    if let Some(_rest) = n.strip_prefix("explain ") {
+        // Locate the same prefix in the original (case-insensitive) and
+        // take the remainder as the raw subject.
+        // ASCII-only lowercasing keeps byte offsets identical to `text`
+        // (full Unicode lowercasing can change a char's byte length, e.g.
+        // the Kelvin sign), so the slice below always lands on the same
+        // boundary in the original.
+        let lower = text.to_ascii_lowercase();
+        let prefix_end = lower.find("explain ")?;
+        let subject = text[prefix_end + "explain ".len()..].trim();
+        if subject.is_empty() || subject.chars().count() > EXPLAIN_SUBJECT_MAX {
+            return None;
+        }
+        // Reject if any whitespace-delimited token is exactly "how"
+        // (covers leading, middle, trailing, and standalone).
+        if subject
+            .split_whitespace()
+            .any(|tok| tok.eq_ignore_ascii_case("how"))
+        {
+            return None;
+        }
+        return Some(ExplainRequest {
+            subject: Some(subject.to_string()),
+        });
+    }
+    None
+}
+
+/// Closed-set freshness / currency request.
+/// Matches "is <subject> current", "when was <subject> last updated",
+/// "is <subject> fresh", "how fresh is <subject>".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshnessRequest {
+    pub subject: Option<String>,
+}
+
+const FRESHNESS_SUBJECT_MAX: usize = 60;
+
+#[must_use]
+pub fn freshness_route(text: &str) -> Option<FreshnessRequest> {
+    let normalized = light_normalize(text.trim_end_matches('?'));
+    let n = strip_address(&normalized).to_owned();
+    // Bare forms that need a subject
+    if n == "is it current" || n == "is that current" || n == "is it fresh" {
+        return Some(FreshnessRequest { subject: None });
+    }
+    // "is <subject> current" / "is <subject> fresh"
+    for prefix in ["is ", "when was "] {
+        if let Some(_rest) = n.strip_prefix(prefix) {
+            let lower = text.to_ascii_lowercase();
+            let Some(prefix_end) = lower.find(prefix) else {
+                continue;
+            };
+            let subject_raw = text[prefix_end + prefix.len()..].trim();
+            // Detect trailing currency words
+            let lower_subj = subject_raw.to_ascii_lowercase();
+            let (subject, is_currency) = if lower_subj.ends_with(" current") {
+                (
+                    subject_raw[..subject_raw.len() - " current".len()].trim(),
+                    true,
+                )
+            } else if lower_subj.ends_with(" fresh") {
+                (
+                    subject_raw[..subject_raw.len() - " fresh".len()].trim(),
+                    true,
+                )
+            } else if lower_subj.ends_with(" last updated") {
+                (
+                    subject_raw[..subject_raw.len() - " last updated".len()].trim(),
+                    true,
+                )
+            } else {
+                (subject_raw, false)
+            };
+            if !is_currency || subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX
+            {
+                continue;
+            }
+            // Pronoun-only subjects need clarification
+            let subj_lower = subject.to_lowercase();
+            if subj_lower == "it" || subj_lower == "that" || subj_lower == "this" {
+                return Some(FreshnessRequest { subject: None });
+            }
+            return Some(FreshnessRequest {
+                subject: Some(subject.to_string()),
+            });
+        }
+    }
+    // "how fresh is <subject>"
+    if let Some(_rest) = n.strip_prefix("how fresh is ") {
+        let lower = text.to_ascii_lowercase();
+        let prefix_end = lower.find("how fresh is ")?;
+        let subject = text[prefix_end + "how fresh is ".len()..].trim();
+        if subject.is_empty() || subject.chars().count() > FRESHNESS_SUBJECT_MAX {
+            return None;
+        }
+        let subj_lower = subject.to_lowercase();
+        if subj_lower == "it" || subj_lower == "that" || subj_lower == "this" {
+            return Some(FreshnessRequest { subject: None });
+        }
+        return Some(FreshnessRequest {
+            subject: Some(subject.to_string()),
+        });
+    }
+    None
+}
+
+/// A "where is X?" question about a physical thing (`KIRRA-WM-SIGHTING-001`
+/// slice 4). `name: None` is a question with no thing in it ("where is it?"),
+/// answered by asking which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhereRequest {
+    pub name: Option<String>,
+}
+
+/// Most words in a thing's name. A detector label is one to three words;
+/// a longer phrase after "where is" is a sentence, not a name.
+const WHERE_NAME_MAX_WORDS: usize = 4;
+
+/// Words that turn "where is X <word>" into a question about code or process
+/// ("where is steering authority enforced?") rather than about a thing in the
+/// room. Such a question is left to the model, never answered from what the
+/// robot has seen.
+const WHERE_NOT_A_THING: &[&str] = &[
+    "enforced",
+    "implemented",
+    "defined",
+    "declared",
+    "created",
+    "configured",
+    "handled",
+    "stored",
+    "set",
+    "used",
+    "called",
+    "computed",
+    "checked",
+    "done",
+    "written",
+    "built",
+    "tested",
+    "kept",
+    "loaded",
+    "parsed",
+    "documented",
+    "code",
+    "function",
+    "file",
+    "module",
+    "crate",
+    "test",
+];
+
+/// **"Where is X?" — the closed form, answered from Kirra World, never by the
+/// model.** Where something is is robot state the model was never given; an
+/// answer from the model would be invented.
+///
+/// Matches `where is`, `where's`, `where did you see` and `have you seen`, then strips leading
+/// determiners. Refuses (→ the model path) a name over
+/// [`WHERE_NAME_MAX_WORDS`] words or one carrying a [`WHERE_NOT_A_THING`]
+/// word, so a question about where something is implemented is not answered
+/// with "I haven't seen it".
+#[must_use]
+pub fn where_route(text: &str) -> Option<WhereRequest> {
+    let normalized = light_normalize(text);
+    let n = strip_address(&normalized);
+    let rest = [
+        "where is ",
+        "where's ",
+        "where did you see ",
+        "have you seen ",
+    ]
+    .iter()
+    .find_map(|p| n.strip_prefix(p))?;
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    while let Some(first) = words.first() {
+        if ["the", "my", "a", "an", "our", "your", "that", "this"].contains(first) {
+            words.remove(0);
+        } else {
+            break;
+        }
+    }
+    if words.is_empty() || (words.len() == 1 && ["it", "they", "them"].contains(&words[0])) {
+        return Some(WhereRequest { name: None });
+    }
+    if words.len() > WHERE_NAME_MAX_WORDS || words.iter().any(|w| WHERE_NOT_A_THING.contains(w)) {
+        return None;
+    }
+    Some(WhereRequest {
+        name: Some(words.join(" ")),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +808,7 @@ fn is_external_identity_challenge(norm: &str) -> bool {
 /// table states a falsehood it can never correct.
 #[must_use]
 pub fn identity_route(text: &str, retains_history: bool) -> Option<&'static str> {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     if n.is_empty() {
         return None;
     }
@@ -696,7 +961,7 @@ const MOTION_LEADS: &[&str] = &[
 
 #[must_use]
 pub fn is_explicit_motion_request(text: &str) -> bool {
-    let n = light_normalize(text);
+    let n = light_normalize(text.trim_end_matches('?'));
     MOTION_LEADS
         .iter()
         .any(|lead| n == *lead || n.starts_with(&format!("{lead} ")))
@@ -979,15 +1244,15 @@ impl<M: ChatModelClient> ChatService<M> {
         }
 
         // Deterministic fast paths: zero model calls, ~zero latency.
-        let deterministic_reply = if let Some(fixed) = fast_route(text) {
+        let deterministic_reply: Option<String> = if let Some(fixed) = fast_route(text) {
             self.fast_routed += 1;
-            Some(fixed)
+            Some(fixed.to_string())
         } else if let Some(fixed) = identity_route(text, self.cfg.history_turns > 0) {
             // Identity and memory are answered from the fixed table, never by
             // the model — see the identity-route section for why.
             self.fast_routed += 1;
             self.identity_routed += 1;
-            Some(fixed)
+            Some(fixed.to_string())
         } else if is_explicit_motion_request(text) {
             self.motion_refused += 1;
             eprintln!(
@@ -995,7 +1260,31 @@ impl<M: ChatModelClient> ChatService<M> {
                  (refused={}) — chat never forwards to the motion door",
                 self.motion_refused
             );
-            Some(MOTION_ROUTE_REPLY)
+            Some(MOTION_ROUTE_REPLY.to_string())
+        } else if let Some(er) = explain_route(text) {
+            self.fast_routed += 1;
+            Some(match er.subject {
+                Some(subject) => match kirra_mick::explain_client::ExplainClient::from_env() {
+                    Some(client) => client.narrate(&subject).text(),
+                    None => "Explanation is not available on this robot.".to_string(),
+                },
+                None => "Which thing should I explain?".to_string(),
+            })
+        } else if let Some(wr) = where_route(text) {
+            self.fast_routed += 1;
+            Some(match wr.name {
+                Some(name) => match kirra_mick::explain_client::ExplainClient::from_env() {
+                    Some(client) => client.say_where(&name),
+                    None => "My memory of where things are isn't set up on this robot.".to_string(),
+                },
+                None => "Which thing are you looking for?".to_string(),
+            })
+        } else if let Some(fr) = freshness_route(text) {
+            self.fast_routed += 1;
+            Some(match fr.subject {
+                Some(subject) => format!("{subject}: freshness lookup is not yet implemented."),
+                None => "Which thing should I check?".to_string(),
+            })
         } else {
             None
         };
@@ -1008,13 +1297,13 @@ impl<M: ChatModelClient> ChatService<M> {
                 deterministic: true,
             };
             emit(&StreamEvent::Sentence {
-                text: reply.to_string(),
+                text: reply.clone(),
             });
             emit(&StreamEvent::Done {
-                reply: reply.to_string(),
+                reply: reply.clone(),
                 timing,
             });
-            self.record_turn(&session_id, text, reply, t0);
+            self.record_turn(&session_id, text, &reply, t0);
             return Ok(timing);
         }
 
@@ -2674,5 +2963,180 @@ mod tests {
             }
         }
         assert!(shed >= 6, "burst bound must shed: {shed}");
+    }
+    #[test]
+    fn where_route_takes_things_and_leaves_code_questions_to_the_model() {
+        let name = |t: &str| where_route(t).and_then(|w| w.name);
+        assert_eq!(
+            name("Mick, where did you see the red cup?").as_deref(),
+            Some("red cup")
+        );
+        assert_eq!(name("Where is the red cup?").as_deref(), Some("red cup"));
+        assert_eq!(name("where's my blue box").as_deref(), Some("blue box"));
+        assert_eq!(name("Have you seen the keys?").as_deref(), Some("keys"));
+        assert_eq!(
+            where_route("where is it?"),
+            Some(WhereRequest { name: None })
+        );
+        assert_eq!(
+            where_route("where is the"),
+            Some(WhereRequest { name: None })
+        );
+        assert_eq!(where_route("where is steering authority enforced?"), None);
+        assert_eq!(where_route("where is publishing implemented"), None);
+        assert_eq!(
+            where_route("where is the function that parses intents"),
+            None
+        );
+        assert_eq!(
+            where_route("where is the big old red cup from yesterday"),
+            None,
+            "a sentence is not a name"
+        );
+        assert_eq!(where_route("where am I"), None);
+        assert_eq!(where_route("tell me where the cup is"), None);
+    }
+
+    #[test]
+    fn unicode_address_keeps_exact_subjects_and_never_panics() {
+        // U+212A KELVIN SIGN lowercases to ASCII 'k' (3 bytes -> 1), so a
+        // full-Unicode lowercase shifts byte offsets. Repeated to push the
+        // shift past a char boundary.
+        let k = "par\u{212A}er ".repeat(6);
+        assert_eq!(
+            explain_route(&format!("{k}explain Cup_7")),
+            Some(ExplainRequest {
+                subject: Some("Cup_7".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}is Dock_A current")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        assert_eq!(
+            freshness_route(&format!("{k}how fresh is Dock_A")),
+            Some(FreshnessRequest {
+                subject: Some("Dock_A".into())
+            })
+        );
+        // The subject itself may hold the Kelvin sign and is kept exactly.
+        assert_eq!(
+            explain_route("Mick, explain \u{212A}iln_2"),
+            Some(ExplainRequest {
+                subject: Some("\u{212A}iln_2".into())
+            })
+        );
+    }
+
+    #[test]
+    fn memory_routes_see_through_a_spoken_address() {
+        // Spoken questions keep the wake word; without stripping it they fell
+        // through to the model (found by the simulated R2 memory test).
+        let name = |t: &str| where_route(t).and_then(|w| w.name);
+        assert_eq!(
+            name("Mick, where is the red cup?").as_deref(),
+            Some("red cup")
+        );
+        assert_eq!(
+            name("hey Mick, please, where's my keys").as_deref(),
+            Some("keys")
+        );
+        assert_eq!(
+            name("Rabbit have you seen the blue box?").as_deref(),
+            Some("blue box")
+        );
+        assert!(explain_route("Mick, why do you believe that?").is_some());
+        assert!(freshness_route("hey mick is it current").is_some());
+        // Only LEADING address words are removed, and only whole words.
+        assert_eq!(name("mickey where is the cup"), None);
+        assert_eq!(where_route("Mick, tell me a joke"), None);
+        assert_eq!(strip_address("mick"), "mick");
+    }
+
+    #[test]
+    fn address_prefixes_match_the_voice_router() {
+        // Lock-step with robot/voice_route.py: a wake word the router strips
+        // for classification but chat does not would send a spoken memory
+        // question to the model again.
+        let router = include_str!("../../../robot/voice_route.py");
+        let tuple = |name: &str| {
+            let start = router.find(name).expect("prefix tuple in voice_route.py");
+            let body = &router[start..];
+            let body = &body[body.find('(').unwrap() + 1..body.find(')').unwrap()];
+            body.split(',')
+                .map(|p| p.trim().trim_matches('"'))
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut theirs = tuple("_WAKE_PREFIXES = (");
+        theirs.extend(tuple("_COURTESY_PREFIXES = ("));
+        let ours: Vec<String> = ADDRESS_PREFIXES.iter().map(|p| (*p).to_owned()).collect();
+        assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn explain_route_closed_set() {
+        assert!(explain_route("why").unwrap().subject.is_none());
+        assert!(explain_route("why is that").unwrap().subject.is_none());
+        assert_eq!(
+            explain_route("explain package_17")
+                .unwrap()
+                .subject
+                .as_deref(),
+            Some("package_17")
+        );
+        assert_eq!(
+            explain_route("Explain Package_17")
+                .unwrap()
+                .subject
+                .as_deref(),
+            Some("Package_17")
+        );
+        assert!(explain_route("explain how").is_none());
+        assert!(explain_route("explain navigation how").is_none());
+        assert!(explain_route("explain how navigation").is_none());
+        assert!(explain_route("why is the sky blue").is_none());
+        assert!(explain_route("why is the red cup").is_none());
+        assert!(explain_route("explain how navigation works").is_none());
+        assert!(explain_route("what is package_17").is_none());
+        assert!(explain_route("explain").is_none());
+    }
+
+    #[test]
+    fn freshness_route_closed_set() {
+        assert!(freshness_route("is it current").unwrap().subject.is_none());
+        assert!(
+            freshness_route("is package_17 current")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(
+            freshness_route("is Package_17 fresh")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("Package_17")
+        );
+        assert!(
+            freshness_route("when was package_17 last updated")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(
+            freshness_route("how fresh is package_17")
+                .unwrap()
+                .subject
+                .as_deref()
+                == Some("package_17")
+        );
+        assert!(freshness_route("is the sky blue").is_none());
+        assert!(freshness_route("what is package_17").is_none());
     }
 }

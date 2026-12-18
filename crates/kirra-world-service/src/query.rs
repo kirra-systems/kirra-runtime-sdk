@@ -329,6 +329,28 @@ impl WorldQuery for Related {
     }
 }
 
+/// **Which subject a spoken name means** — `KIRRA-WM-SIGHTING-001` slice 4.
+///
+/// Matches `name` against the subjects currently holding a sighting, by the
+/// destination resolver's exact-after-normalization rule; see
+/// [`crate::resolve`] for the contract and why it is not fuzzy. Bounded by
+/// [`crate::resolve::RESOLVE_CANDIDATE_CEILING`], refused past it.
+#[derive(Debug, Clone)]
+pub struct Resolve {
+    /// What the operator called it.
+    pub name: String,
+}
+
+impl sealed::Sealed for Resolve {}
+
+impl WorldQuery for Resolve {
+    type Output = crate::resolve::ResolveLookup;
+
+    fn execute(self, engine: &QueryEngine<'_>) -> Result<Self::Output, AskError> {
+        crate::resolve::resolve_sighting_name(engine.store(), &self.name).map(|(lookup, _)| lookup)
+    }
+}
+
 /// **The evidence behind an answer, one page at a time.**
 ///
 /// The bound rides on the [`LineageRef`] rather than sitting beside it, and that

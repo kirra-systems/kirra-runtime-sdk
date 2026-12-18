@@ -190,7 +190,7 @@ per file, so a lookup can never be ambiguous by construction.
 `map_id: "example-uncalibrated"` and all-zero poses; they are templates to
 copy, not defaults to install. Nothing in the repo's installers writes a
 registry file — creating one means measuring the real pose (e.g. from the
-consumer's `/odom` at the spot), editing the JSON by hand, and re-running
+localizer's pose in the registry map at the spot), editing the JSON by hand, and re-running
 `validate`. The CLI below is read-only on purpose.
 
 ## Tracked-object policy
@@ -283,26 +283,152 @@ python3 robot/location_registry.py lookup "the dock" --places places.json
 Read-only; validation mirrors the resolver's rules (the Rust resolver
 remains authoritative — it re-validates at load).
 
-## Verification discipline
+## Parked hardware verification
 
 **Keep the planner parked for initial verification.** With
 `kirra-planner.service` stopped, every step below exercises voice → typed
 destination → trusted resolver → refusal-or-admission and the robot cannot
 move. That is deliberate: the resolver round trip is what this integration
-adds, and it is verifiable without motion.
+adds, and it is verifiable without motion. The headless trip below exercises the driving path independently.
 
 Do **not** claim voice-to-destination navigation works on hardware until a
 real calibrated destination resolves *and* the full governed chain (Occy →
 checker → release token → verifying consumer) has been observed end to end.
 
-## Deferred (documented, not wired in this slice)
+## Speak to the workbench simulator
 
-* **Doer-bridge consumption of the grounded latch** — `occy_doer` polls
-  `GET /intent/last` (ego-frame) and does not yet read
-  `GET /destination/last`. Consuming it requires honouring the explicit
-  `frame`: a `map` pose is usable only by a consumer localized against that
-  `map_id`. Until then a grounded destination is resolved, latched and
-  auditable, but is not yet picked up by the ROS doer.
+On a Linux machine with Python 3.10+ (including venv), Cargo/rustup, a C build toolchain,
+curl, and FFmpeg with the Flite filter, run this from the repository root:
+
+```sh
+./robot/run_workbench_voice_sim.sh
+```
+
+The launcher builds the R2 simulation components, creates a Python environment
+under Cargo's target directory, and downloads and verifies the 74 MiB English
+Whisper model on first use. Open the **complete URL printed in the terminal** in
+Chrome, including the fragment after the hash. Choose **Turn on microphone**,
+allow microphone access, and wait for **Listening** before saying
+**“Mick, go to the workbench”** in one breath.
+Pause briefly. The page keeps the microphone open while the trip runs.
+Say **“Mick, stop”** while the barrier is visible or while R2 is moving.
+Watch the speed fall to zero. When the page says **Stopped. Listening for a new Mick command**, the old
+destination has been canceled. The same microphone stays on. The barrier can
+clear and R2 will hold its position. Try **“go to the charger”** and watch the
+speed stay at zero. Then say **“Mick, go to the charger.”** The map highlights
+the charger and shows the distance from R2 to it. R2 drives from its held pose
+and stops within 25 cm of the charger. Either place is available from the start.
+After arrival, keep the microphone on and ask **“Mick, where did you see the red cup?”**
+Mick replies aloud and on screen. Try asking before the drive, or ask about the
+blue box behind R2. Mick reports when it has no sighting. R2 stays parked while
+answering. Choose **End session** to switch off the microphone.
+
+At the charger, say **“Mick, take me to the red cup.”** Mick looks up the last
+recorded landmark. If the cup was seen at the workbench, R2 follows the
+simulated room’s turn lane back to the bench and checks a fresh camera frame
+at rest. Mick says **“I see the red cup”** if the cup is visible at the bench.
+You can say **“Mick, stop”** anywhere along the return. R2 stays put until
+you give another command.
+
+To try moving the cup, start the launcher with `--cup-scene moved`. The cup
+moves to the far side of the turn lane once R2 parks at the charger. At the
+bench, Mick says **“I saw it here earlier, but I don’t see it now.”** With
+`--cup-scene unseen`, the cup starts out of view and Mick declines the trip.
+The default scene keeps the cup at the workbench.
+
+The simulated forward camera records visible labels on unblocked trip frames.
+The Kirra World sighting writer saves those observations with the robot's pose
+in a temporary store. Mick reads that store for each question. Memory survives
+stops, redirects, and browser reloads for the lifetime of the simulator process.
+Ctrl+C closes the simulator and clears its temporary store.
+
+For a phone, you can run the launcher in a GitHub Codespace on this branch and
+open its printed **Codespaces HTTPS link** in a separate browser tab. Keep the
+forwarded port private. Microphone access requires a secure browser context
+(HTTPS or localhost). Audio is sent to the simulator host for local Whisper
+inference. Choose a local Linux host if audio should stay on your computer.
+
+The simulator captures separate, bounded utterances and requires the wake word
+on each. On a trip it accepts only “Mick, stop”. The isolated Mick service maps
+that exact recognized command to its sequenced hold intent without a model
+call. The navigation loop continues to receive lidar and localization while
+the verifying consumer brakes. After the barrier is clear and six consecutive
+ticks at rest, the simulator retains the pose and retires the trip. A fresh
+command for either destination starts new loopback services at that pose. It
+uses the same governed planner, verifier and signed motor consumer as the headless regression. The live view renders chassis poses
+from that loop. Running this demo does not configure the physical R2's wake
+listener or open a motor device.
+
+### Repeat the microphone tests
+
+The optional end-to-end suite uses Chromium's virtual microphone and generates
+speech with FFmpeg's Flite filter. With the launcher dependencies installed in
+the default target directory, run:
+
+```sh
+target/workbench-voice/venv/bin/pip install playwright
+target/workbench-voice/venv/bin/python -m playwright install chromium
+KIRRA_SIM_WHISPER_MODEL="$PWD/target/workbench-voice/ggml-tiny.en.bin" \
+  target/workbench-voice/venv/bin/python -m pytest -q robot/workbench_voice/test_microphone.py
+```
+
+Set `KIRRA_TEST_CHROMIUM` to an installed Chrome or Chromium executable to use
+that browser instead. The suite submits microphone samples through the same
+capture and recognition code used by a human speaker.
+
+## Headless workbench trip
+
+From the repository root on Linux, run:
+
+```sh
+python3 -m pip install pytest requests 'cryptography>=40'
+cargo build --locked -p kirra-sidecars --bin mick_service --bin taj_service --bin planner_service
+cargo build --locked -p kirra-verifier --bin kirra_verifier_service
+cargo build --locked -p kirra-consumer-ffi
+KIRRA_SIM_BIN_DIR="$PWD/target/debug" python3 -m pytest -qs ros2_ws/src/kirra_safety/test/test_workbench_navigation.py
+```
+
+The test starts at the transcript “Mick, go to the workbench.” Mick resolves the
+name from a temporary registry. The doer polls `GET /motion/last`, which orders
+ordinary intents and destinations by acceptance across both doors. For a named
+place it projects the map point into the robot frame on each tick. Occy proposes
+a curved forward approach. The checker evaluates that proposal against the
+original lidar corridor. The interceptor forwards the signed release, and the
+simulated chassis integrates only writes accepted by the verifying motor
+consumer, including its watchdog stop.
+
+The fixture replaces ROS transport, localization, lidar and chassis dynamics.
+It uses loopback services, a temporary database and disposable attestation and
+signing keys. It covers a local forward approach. Final orientation, multi-room
+routing and physical R2 measurements remain separate work. The browser demo
+above also tests a spoken stop and redirect through arrival at the charger. Its
+automated tests use synthesized speech and a virtual microphone.
+
+### Localization contract
+
+Named navigation is off until the doer has an explicit configuration. A
+simulation can supply the following settings through the doer's ROS parameters:
+
+| Parameter | Value used in the simulation |
+|---|---|
+| `mick_url` | The test's local Mick HTTP service |
+| `destination_map_id` | `workbench-sim`, exactly matching the registry |
+| `destination_pose_topic` | Supply localized `nav_msgs/Odometry` on the chosen topic. The headless test delivers the same message fields directly. |
+| `destination_base_frame` | `base_link`, matching the message child frame |
+| `destination_pose_max_age_s` | 0.5 |
+| `destination_command_max_age_s` | 2.0, applied at admission |
+| `destination_lookahead_m` | 0.12 |
+| `goal_tolerance_m` | 0.25, measured as planar distance to the registry point |
+
+The odometry header must identify the registry's map and carry a fresh timestamp
+in the doer's ROS clock. Wheel odometry with an arbitrary starting origin cannot
+supply that map identity. Loss of localization cancels the trip and invalidates
+outstanding plans. Recovery requires a new command. A newer hold cancels the trip.
+Arrival means reaching the position tolerance and holding. The test also waits
+for the simulated chassis to come to rest.
+
+## Remaining destination work
+
 * **Live target relay for object destinations** — the voice path supplies no
   `targets`, so spoken object destinations resolve `DEST_STALE`. A
   perception-aware caller (the doer bridge) supplying `targets` +

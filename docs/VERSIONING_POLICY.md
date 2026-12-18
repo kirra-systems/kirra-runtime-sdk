@@ -17,8 +17,8 @@ is what an integrator can touch from outside:
 
 | Surface | Where defined |
 |---|---|
-| HTTP API of the verifier service (routes, methods, status semantics, JSON shapes) | `src/bin/kirra_verifier_service.rs`, CLAUDE.md route matrix |
-| Environment-variable configuration (names, semantics, defaults, fail-closed behavior) | CLAUDE.md env table |
+| HTTP API of the verifier service (routes, methods, status semantics, JSON shapes) | `src/bin/kirra_verifier_service.rs`, `docs/KIRRA_REFERENCE.md` route matrix |
+| Environment-variable configuration (names, semantics, defaults, fail-closed behavior) | `docs/KIRRA_REFERENCE.md` env table |
 | Prometheus exposition (metric names + label vocabularies) | `src/metrics.rs` (WS-0.5; label values are pinned by test) |
 | C FFI (`include/kirra.h`, `src/ffi.rs`) | ADR-0006 Clause 3 boundary |
 | Wire schemas: capture schema (`kirra-capture-schema`), governor wire (`kirra-wire-client`), hypervisor contract channel (`GovernorContractView`, frozen `#[repr(C)]`) | crate docs + `docs/safety/HYPERVISOR_CONTRACT_CHANNEL.md` |

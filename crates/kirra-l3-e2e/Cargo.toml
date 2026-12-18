@@ -30,6 +30,6 @@ kirra-core = { path = "../kirra-core" }
 kirra-release-token = { path = "../kirra-release-token" }
 # The governor signing key for the harness rows (a fixed TEST key — provenance
 # is the harness, never production identity). Same vetted crate as the seam.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # SCHED_FIFO via pthread_setschedparam (POSIX — Linux and QNX/nto both have it).
 libc = "0.2"
