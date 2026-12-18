@@ -92,8 +92,6 @@ These have been blocked or reverted multiple times. Any submission that violates
 
 ---
 
----
-
 ## Common Mistakes to Reject
 
 - Using `State<Arc<AppState>>` in handlers — correct type is `State<Arc<ServiceState>>`
