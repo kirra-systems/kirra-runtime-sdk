@@ -9,7 +9,8 @@ use crate::clock::{Clock, WallClock};
 use crate::commands::ControlCommand;
 use crate::runtime::RuntimeState;
 use crate::scheduler::InferenceLoop;
-use crate::sensor::SensorStream;
+use crate::safety::SafetyPosture;
+use crate::sensor::{SensorFrame, SensorStream};
 use crate::telemetry::PostureSnapshot;
 
 /// Default number of consecutive non-degraded ticks required before the loop
@@ -32,7 +33,7 @@ pub const DEFAULT_RECOVERY_CONFIRM_TICKS: u32 = 3;
 /// this is the canonical "pull a frame each tick, run inference, transition
 /// state" loop suitable for demos and real-time control.
 pub struct ControlLoop<B: InferenceBackend, S: SensorStream> {
-    state: RuntimeState,
+    driver: FrameControlLoop,
     inner: InferenceLoop<B>,
     sensor: S,
     /// Wall-clock abstraction. All timing reads use `clock.now_ms()` so
@@ -43,13 +44,6 @@ pub struct ControlLoop<B: InferenceBackend, S: SensorStream> {
     /// Stored as Option so the first tick always fires regardless of
     /// the clock's current value (including t=0 with MockClock).
     last_tick_ms: Option<u64>,
-    /// Consecutive non-degraded ticks required to recover `Degraded -> Nominal`.
-    /// SAFETY PARAMETER — see `DEFAULT_RECOVERY_CONFIRM_TICKS`.
-    recovery_confirm_ticks: u32,
-    /// Running count of consecutive non-degraded ticks. Reset to 0 on any
-    /// degraded tick (the degrade path is immediate and unchanged); only the
-    /// recovery transition consults it against `recovery_confirm_ticks`.
-    recovery_streak: u32,
 }
 
 impl<B, S> ControlLoop<B, S>
@@ -71,14 +65,12 @@ where
         );
         let inner = InferenceLoop::new(backend, model, actuator_tx);
         Self {
-            state: RuntimeState::Warmup,
+            driver: FrameControlLoop::default(),
             inner,
             sensor,
             clock: Arc::new(WallClock),
             tick_interval_ms: (1000.0 / hz).round() as u64,
             last_tick_ms: None,
-            recovery_confirm_ticks: DEFAULT_RECOVERY_CONFIRM_TICKS,
-            recovery_streak: 0,
         }
     }
 
@@ -89,13 +81,13 @@ where
     /// A threshold of 0 is treated as 1 (at least one good tick is always
     /// required to leave a degraded condition).
     pub fn with_recovery_confirm_ticks(mut self, ticks: u32) -> Self {
-        self.recovery_confirm_ticks = ticks.max(1);
+        self.driver.recovery_confirm_ticks = ticks.max(1);
         self
     }
 
     /// Current recovery-confirmation threshold.
     pub fn recovery_confirm_ticks(&self) -> u32 {
-        self.recovery_confirm_ticks
+        self.driver.recovery_confirm_ticks
     }
 
     /// Override the clock. Primarily used in tests to inject a `MockClock`
@@ -114,7 +106,7 @@ where
     }
 
     pub fn state(&self) -> RuntimeState {
-        self.state
+        self.driver.state
     }
 
     /// Force the state machine to a specific state; bypasses transition logic.
@@ -122,7 +114,7 @@ where
     /// (integration tests). Never compiled into release builds.
     #[cfg(any(test, feature = "test-helpers"))]
     pub fn set_state_for_test(&mut self, state: RuntimeState) {
-        self.state = state;
+        self.driver.state = state;
     }
 
     /// Attach a KirraGovernor (or any `SafetyGovernor`) to this loop.
@@ -152,21 +144,76 @@ where
         self.last_tick_ms = Some(now);
 
         let Some(current_frame) = self.sensor.next_frame() else {
-            self.state = RuntimeState::EmergencyStop;
+            self.driver.state = RuntimeState::EmergencyStop;
             return Err("sensor stream exhausted".to_string());
         };
 
+        self.driver
+            .tick(&mut self.inner, current_frame, SafetyPosture::Nominal)
+            .await
+            .map(Some)
+    }
+}
+
+/// Shared control loop for externally scheduled frames and [`ControlLoop`].
+/// Keep one instance per sensor stream. The caller owns the configured
+/// inference loop, including its governor, deadline and audit sink.
+pub struct FrameControlLoop {
+    state: RuntimeState,
+    /// Consecutive non-degraded ticks required to recover `Degraded -> Nominal`.
+    /// SAFETY PARAMETER — see `DEFAULT_RECOVERY_CONFIRM_TICKS`.
+    recovery_confirm_ticks: u32,
+    /// Running count of consecutive non-degraded ticks. Reset to 0 on any
+    /// degraded tick (the degrade path is immediate and unchanged); only the
+    /// recovery transition consults it against `recovery_confirm_ticks`.
+    recovery_streak: u32,
+}
+
+impl Default for FrameControlLoop {
+    fn default() -> Self {
+        Self {
+            state: RuntimeState::Warmup,
+            recovery_confirm_ticks: DEFAULT_RECOVERY_CONFIRM_TICKS,
+            recovery_streak: 0,
+        }
+    }
+}
+
+impl FrameControlLoop {
+    /// Current lifecycle state.
+    #[must_use]
+    pub fn state(&self) -> RuntimeState {
+        self.state
+    }
+
+    /// A missed observation breaks the recovery streak without executing
+    /// inference. No startup or emergency state can be relaxed by a gap.
+    pub fn miss_frame(&mut self) {
+        self.recovery_streak = 0;
+        self.state = next_state(self.state, true, 0, self.recovery_confirm_ticks);
+    }
+
+    /// Execute one externally paced frame with escalation-only posture.
+    pub async fn tick<B: InferenceBackend + 'static>(
+        &mut self,
+        inner: &mut InferenceLoop<B>,
+        current_frame: SensorFrame,
+        source: SafetyPosture,
+    ) -> Result<PostureSnapshot, String> {
         let safety_posture = match self.state {
-            RuntimeState::Nominal => crate::safety::SafetyPosture::Nominal,
-            RuntimeState::EmergencyStop => crate::safety::SafetyPosture::LockedOut,
-            _ => crate::safety::SafetyPosture::Degraded,
+            RuntimeState::Nominal => SafetyPosture::Nominal,
+            RuntimeState::EmergencyStop => SafetyPosture::LockedOut,
+            _ => SafetyPosture::Degraded,
         };
         // Fail-closed: a propagated inner-tick error drives the runtime to
         // EmergencyStop BEFORE returning, matching the sensor-exhaustion path
         // above. This makes the runtime's own state reflect the safe condition
         // rather than relying on the caller honoring the "Err = unrecoverable"
         // contract.
-        let snapshot = match self.inner.tick(current_frame, safety_posture).await {
+        let effective = safety_posture
+            .escalate(source)
+            .escalate(inner.recommended_posture());
+        let snapshot = match inner.tick(current_frame, effective).await {
             Ok(s) => s,
             Err(e) => {
                 self.state = RuntimeState::EmergencyStop;
@@ -191,7 +238,7 @@ where
             self.recovery_confirm_ticks,
         );
 
-        Ok(Some(snapshot))
+        Ok(snapshot)
     }
 }
 

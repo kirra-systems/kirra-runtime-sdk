@@ -2,8 +2,8 @@
 //
 // One-tick driver for the Parko ROS 2 node. Owns the inference-loop
 // drive + the staleness check + the command mapping. The ROS-side
-// transport (`node.rs`) calls `run_pipeline_tick` per incoming sensor
-// observation; the unit tests below exercise it with parko-core's
+// transport (`node.rs`) calls `run_control_tick` at the configured rate.
+// The one-shot API remains available. Tests exercise both with parko-core's
 // `MockBackend`, no ROS involvement.
 //
 // Fail-closed paths:
@@ -28,6 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parko_core::backend::InferenceBackend;
 use parko_core::commands::ControlCommand;
+use parko_core::control_loop::FrameControlLoop;
+use parko_core::runtime::RuntimeState;
 use parko_core::safety::SafetyPosture;
 use parko_core::scheduler::InferenceLoop;
 use parko_core::sensor::SensorFrame;
@@ -42,6 +44,8 @@ use crate::config::ParkoNodeConfig;
 /// publish.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickError {
+    /// No usable observation arrived for this scheduled tick.
+    MissingSensorInput,
     /// Sensor frame timestamp is older than
     /// `ParkoNodeConfig::sensor_staleness_budget_ms` relative to wall
     /// clock at tick time. MRC.
@@ -217,7 +221,14 @@ where
         guard.tick(frame, effective_posture).await
     };
 
-    match tick_result {
+    project_tick(tick_result, now_ms)
+}
+
+fn project_tick(
+    result: Result<parko_core::telemetry::PostureSnapshot, String>,
+    now_ms: u64,
+) -> TickOutcome {
+    match result {
         Ok(snapshot) => {
             // The snapshot's `active_command` is the post-governor
             // command; the mapping is a pure projection of axes plus
@@ -234,6 +245,90 @@ where
             degraded: false,
         },
     }
+}
+
+/// Single-use, latest-only observation slot for the ROS clock. A bad arrival
+/// invalidates any pending frame. A duplicate cannot count toward recovery.
+#[derive(Default)]
+pub struct ControlInput {
+    pending: Option<(u64, Vec<f32>)>,
+    last_stamp: u64,
+}
+
+impl ControlInput {
+    /// Decode the stamped observation envelope without dropping bad elements.
+    /// A future timestamp cannot advance the replay watermark.
+    pub fn receive(&mut self, sample: &serde_json::Value, now_ms: u64) {
+        self.pending = None;
+        let Some(stamp) = sample["stamp_ms"].as_u64() else {
+            return;
+        };
+        if stamp <= self.last_stamp || stamp > now_ms {
+            return;
+        }
+        let Some(data) = sample["data"].as_array().filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let values = data
+            .iter()
+            .map(|v| v.as_f64().map(|n| n as f32).filter(|n| n.is_finite()))
+            .collect::<Option<Vec<_>>>();
+        if let Some(values) = values {
+            self.last_stamp = stamp;
+            self.pending = Some((stamp, values));
+        }
+    }
+
+    /// Consume the observation once, even if the next tick has no new input.
+    pub fn take(&mut self) -> Option<(u64, Vec<f32>)> {
+        self.pending.take()
+    }
+}
+
+/// One scheduled ROS tick. Keep the driver alive across frames. Gaps break
+/// recovery and produce a stop without submitting a synthetic model input.
+pub async fn run_control_tick<B: InferenceBackend + 'static>(
+    config: &ParkoNodeConfig,
+    inference: &Mutex<InferenceLoop<B>>,
+    driver: &mut FrameControlLoop,
+    frame: Option<SensorFrame>,
+    posture: SafetyPosture,
+) -> TickOutcome {
+    let stop = |error| TickOutcome {
+        twist: OutgoingTwist::stopped(current_time_ms()),
+        error: Some(error),
+        degraded: true,
+    };
+    if driver.state() == RuntimeState::EmergencyStop {
+        return stop(TickError::InferenceError("emergency stop latched".into()));
+    }
+    let Some(mut frame) = frame else {
+        driver.miss_frame();
+        return stop(TickError::MissingSensorInput);
+    };
+    let mut inner = inference.lock().await;
+    let stamp = frame.timestamp_ms;
+    let id = frame.frame_id;
+    let budget_ms = config.sensor_staleness_budget_ms;
+    let stale = |now: u64| TickError::StaleSensorInput {
+        frame_id: id,
+        frame_age_ms: now.checked_sub(stamp).unwrap_or(u64::MAX),
+        budget_ms,
+    };
+    let now = current_time_ms();
+    if stamp == 0 || stamp > now || now - stamp > budget_ms {
+        driver.miss_frame();
+        return stop(stale(now));
+    }
+    // ROS carries Unix milliseconds. The core scheduler uses process uptime.
+    frame.timestamp_ms = parko_core::sensor::current_time_ms().saturating_sub(now - stamp);
+    let result = driver.tick(&mut inner, frame, posture).await;
+    let finished = current_time_ms();
+    if result.is_ok() && (finished < stamp || finished - stamp > budget_ms) {
+        driver.miss_frame();
+        return stop(stale(finished));
+    }
+    project_tick(result, finished)
 }
 
 pub(crate) fn current_time_ms() -> u64 {
@@ -355,6 +450,101 @@ mod tick_pipeline_tests {
 
     fn default_config() -> ParkoNodeConfig {
         ParkoNodeConfig::default()
+    }
+
+    #[test]
+    fn slot_consumes_latest_once_and_rejects_replays_and_partial_vectors() {
+        use serde_json::json;
+
+        let mut slot = ControlInput::default();
+        slot.receive(&json!({"stamp_ms":1,"data":[1]}), 10);
+        slot.receive(&json!({"stamp_ms":2,"data":[2,3]}), 10);
+        assert_eq!(slot.take(), Some((2, vec![2.0, 3.0])));
+        assert!(slot.take().is_none());
+        for bad in [
+            json!({"data":[1]}),
+            json!({"stamp_ms":2,"data":[1]}),
+            json!({"stamp_ms":1,"data":[1]}),
+            json!({"stamp_ms":11,"data":[1]}),
+            json!({"stamp_ms":3,"data":[]}),
+            json!({"stamp_ms":3,"data":[1,null,2]}),
+            json!({"stamp_ms":3,"data":[1e100]}),
+        ] {
+            slot.receive(&bad, 10);
+            assert!(slot.take().is_none());
+        }
+        slot.receive(&json!({"stamp_ms":4,"data":[1]}), 10);
+        slot.receive(&serde_json::Value::Null, 10);
+        assert!(slot.take().is_none());
+        slot.receive(&json!({"stamp_ms":5,"data":[1]}), 10);
+        assert!(slot.take().is_some());
+    }
+
+    #[tokio::test]
+    async fn scheduled_gap_stops_and_recovery_requires_consecutive_frames() {
+        let (infer, _rx) = build_loop(0.1, 0.2);
+        let mut driver = FrameControlLoop::default();
+        let cfg = default_config();
+        let nominal = SafetyPosture::Nominal;
+        assert_eq!(driver.state(), RuntimeState::Warmup);
+        for (id, expected) in [
+            (1, RuntimeState::Nominal),
+            (2, RuntimeState::Degraded),
+            (3, RuntimeState::Recovery),
+            (4, RuntimeState::Degraded),
+            (5, RuntimeState::Recovery),
+            (6, RuntimeState::Recovery),
+            (7, RuntimeState::Nominal),
+        ] {
+            let frame = match id {
+                2 => None,
+                4 => Some(make_frame(id, cfg.sensor_staleness_budget_ms + 1)),
+                _ => Some(make_frame(id, 0)),
+            };
+            let out = run_control_tick(&cfg, &infer, &mut driver, frame, nominal).await;
+            assert_eq!(driver.state(), expected);
+            if id == 2 || id == 4 {
+                assert!(out.error.is_some());
+                assert_eq!(out.twist.linear_x_mps, 0.0);
+                assert_eq!(out.twist.angular_z_rads, 0.0);
+            } else {
+                assert!(out.error.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_control_respects_both_lockout_sources() {
+        use SafetyPosture::{LockedOut, Nominal};
+
+        for (source, recommendation) in [(LockedOut, Nominal), (Nominal, LockedOut)] {
+            let infer = build_loop_with(RecommendsPosture(recommendation), 0.1, 0.2);
+            let mut driver = FrameControlLoop::default();
+            let cfg = default_config();
+            let frame = Some(make_frame(1, 0));
+            let out = run_control_tick(&cfg, &infer, &mut driver, frame, source).await;
+            assert!(out.error.is_none());
+            assert_eq!(out.twist.linear_x_mps, 0.0);
+            assert_eq!(out.twist.angular_z_rads, 0.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_error_latches_and_refuses_later_motion() {
+        let failed = build_loop_with_backend(Arc::new(FailingBackend));
+        let mut driver = FrameControlLoop::default();
+        let cfg = default_config();
+        let nominal = SafetyPosture::Nominal;
+        let frame = Some(make_frame(1, 0));
+        let out = run_control_tick(&cfg, &failed, &mut driver, frame, nominal).await;
+        assert!(matches!(out.error, Some(TickError::InferenceError(_))));
+        assert_eq!(driver.state(), RuntimeState::EmergencyStop);
+        let (good, _rx) = build_loop(0.1, 0.2);
+        let frame = Some(make_frame(2, 0));
+        let out = run_control_tick(&cfg, &good, &mut driver, frame, nominal).await;
+        assert!(matches!(out.error, Some(TickError::InferenceError(_))));
+        assert_eq!(out.twist.linear_x_mps, 0.0);
+        assert_eq!(out.twist.angular_z_rads, 0.0);
     }
 
     // ---- Happy path ----------------------------------------------------

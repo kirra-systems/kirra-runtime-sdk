@@ -5,8 +5,7 @@
 //
 // Responsibility:
 //   - r2r context + node init
-//   - Subscribe to the configured sensor topic; per-message →
-//     `SensorInputMapping::to_frame` → `run_pipeline_tick`.
+//   - Consume at most one fresh observation per configured control tick.
 //   - Publish each tick's `OutgoingTwist` to the configured actuator
 //     topic.
 //   - Honour shutdown signals from the binary (the `JoinHandle::abort`
@@ -24,13 +23,12 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use parko_core::backend::InferenceBackend;
+use parko_core::control_loop::FrameControlLoop;
 use parko_core::safety::SafetyPosture;
 use parko_core::scheduler::InferenceLoop;
 use tokio::sync::Mutex;
 
-use crate::clearance_gate::{
-    run_pipeline_tick_with_clearance, ContactCell, ImpactInputs, NodeClearance,
-};
+use crate::clearance_gate::{with_clearance, ContactCell, ImpactInputs, NodeClearance};
 use crate::command_mapping::OutgoingTwist;
 use crate::commit_zone_producer::{produce_commit_zone_scene, CommitZoneEvidence, EgoPose};
 use crate::config::ParkoNodeConfig;
@@ -43,7 +41,7 @@ use crate::taj_corridor::{laserscan_msg_to_taj, CorridorSnapshot, EGO_REAR_COVER
 use crate::taj_objects::{
     apply_object_rss_gate, courier_rss_params, object_snapshot_to_vanished_scene, ObjectSnapshot,
 };
-use crate::tick_pipeline::{current_time_ms, TickError};
+use crate::tick_pipeline::{current_time_ms, run_control_tick, ControlInput, TickError};
 use parko_core::commit_zone::CommitZoneScene;
 use parko_core::rss::OcclusionScene;
 use parko_core::water::WaterScene;
@@ -97,19 +95,30 @@ where
 
     // --- Subscriptions ------------------------------------------------
     //
-    // The sensor topic carries the integrator's observation message.
-    // For M2 we expect a vector-of-f32 payload via a JSON-wrapped
-    // sensor msg (project-local convention). Production integrators
-    // swap this for their typed message + a corresponding
-    // `SensorInputMapping<Sample = TheirMsg>`.
+    // Float32MultiArray has no acquisition timestamp. Keep the legacy wire
+    // type fail-closed and opt into an explicitly stamped JSON topic.
+    let stamped_topic = match std::env::var("PARKO_STAMPED_SENSOR_TOPIC") {
+        Ok(topic) if topic.trim().is_empty() => {
+            return Err("PARKO_STAMPED_SENSOR_TOPIC cannot be blank".into());
+        }
+        Ok(topic) => Some(topic),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let (topic, wire) = match stamped_topic.as_deref() {
+        Some(topic) => (topic, "std_msgs/msg/String"),
+        None => {
+            tracing::warn!("unstamped Float32MultiArray cannot authorize motion");
+            (config.sensor_topic.as_str(), "std_msgs/msg/Float32MultiArray")
+        }
+    };
     let sensor_sub = node.subscribe_untyped(
-        &config.sensor_topic,
-        // The wire type is integrator-defined; we use a JSON-shaped
-        // message so the M2 default works with any publisher that can
-        // emit a JSON array of floats. Integrators replace this with
-        // their own message + mapping.
-        "std_msgs/msg/Float32MultiArray",
-        r2r::QosProfile::default(),
+        topic,
+        wire,
+        r2r::QosProfile {
+            depth: 1,
+            ..r2r::QosProfile::default()
+        },
     )?;
 
     // --- Publisher ----------------------------------------------------
@@ -421,28 +430,38 @@ where
         let mut drain_ood = drain_ood;
         let mut frame_id: u64 = 0;
         let mut stream = sensor_sub;
-        while let Some(msg) = stream.next().await {
-            let msg = match msg {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::warn!(error = ?e,
-                        "parko-ros2 sensor stream error; sensor staleness will derate to stop");
+        let mut driver = FrameControlLoop::default();
+        let mut input = ControlInput::default();
+        let period = drain_config.tick_period();
+        let mut clock = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = clock.tick() => {}
+                message = stream.next() => {
+                    let Some(message) = message else {
+                        break;
+                    };
+                    let sample = match message {
+                        Ok(msg) if stamped_topic.is_some() => msg["data"]
+                            .as_str()
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or(serde_json::Value::Null),
+                        Ok(msg) => msg,
+                        Err(e) => {
+                            tracing::warn!(error = ?e, "sensor stream error");
+                            serde_json::Value::Null
+                        }
+                    };
+                    input.receive(&sample, current_time_ms());
                     continue;
                 }
-            };
-            // Project-local JSON shape: { "data": [f32, ...], "stamp_ms": u64 }
-            let sample_vec: Vec<f32> = msg
-                .get("data")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|n| n.as_f64().map(|f| f as f32))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let stamp_ms: u64 = msg.get("stamp_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+            }
             frame_id = frame_id.saturating_add(1);
-            let frame = drain_mapping.to_frame(frame_id, stamp_ms, &sample_vec);
+            let frame = input
+                .take()
+                .map(|(stamp, values)| drain_mapping.to_frame(frame_id, stamp, &values));
 
             // Assemble this tick's SG6 evidence from the latest sensor readings.
             // Absent sources read as their no-signal defaults (no fabrication).
@@ -510,16 +529,24 @@ where
                 None => posture,
             };
 
-            let cleared = run_pipeline_tick_with_clearance(
+            let previous = driver.state();
+            let tick = run_control_tick(
                 &drain_config,
-                Arc::clone(&drain_infer),
+                &drain_infer,
+                &mut driver,
                 frame,
                 tick_posture,
+            );
+            let cleared = with_clearance(
+                tick,
                 clearance.as_mut(),
                 &impact_inputs,
                 vanished_scene.as_ref(),
             )
             .await;
+            if previous != driver.state() {
+                tracing::info!(frame_id, ?previous, state = ?driver.state(), "control transition");
+            }
             let outcome = cleared.tick;
 
             // ADR-0029 Phase 3b: gate the governed command against the live
@@ -644,6 +671,8 @@ where
 
             if let Some(err) = &outcome.error {
                 match err {
+                    TickError::MissingSensorInput =>
+                        tracing::debug!(frame_id, "no new sensor sample; publishing stop"),
                     TickError::StaleSensorInput { frame_id, frame_age_ms, budget_ms } =>
                         tracing::warn!(frame_id, frame_age_ms, budget_ms,
                             "parko-ros2: sensor input stale; publishing MRC"),
@@ -681,10 +710,10 @@ where
                      the next tick will retry");
             }
         }
-        tracing::error!(
-            "parko-ros2: sensor subscription stream closed — \
-                         tick loop exiting; the actuator will see staleness"
-        );
+        if let Err(e) = publish_twist(&cmd_pub, OutgoingTwist::stopped(current_time_ms())) {
+            tracing::error!(error = ?e, "failed to publish final stop");
+        }
+        tracing::error!("parko-ros2: sensor subscription closed");
     });
 
     // Drive the r2r executor until the drain task ends or we're
