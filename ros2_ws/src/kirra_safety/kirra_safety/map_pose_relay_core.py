@@ -19,12 +19,16 @@ Fail-closed rules (every one returns None, so nothing is published):
   odometry sample (AMCL stopped), or more than `max_tf_lead_ms` newer (AMCL
   stamps its transform ahead by its `transform_tolerance`, ~1 s by default,
   so some lead is normal; a large one means the clocks disagree);
+* the odometry twist (forwarded as the output's velocity) or its covariance
+  is non-finite;
 * AMCL has not reported a pose yet, or its position spread (1-sigma, the
   larger of x and y) exceeds `max_position_std_m` — "localized" has to mean
   confident, or the map frame is a guess.
 
 Planar only: the R2 drives on a floor, so x, y and yaw are composed and z,
-roll and pitch are dropped (the output quaternion is pure yaw).
+roll and pitch are dropped (the output quaternion is pure yaw). The output's
+pose covariance is AMCL's x / y / yaw block (see `map_pose_covariance`), with
+z / roll / pitch marked unknown, never the all-zero "exactly known" default.
 """
 from __future__ import annotations
 
@@ -105,6 +109,54 @@ def position_std_m(covariance: Sequence[float]) -> Optional[float]:
     if not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in (vx, vy)):
         return None
     return math.sqrt(max(vx, vy))
+
+
+# Covariance for an axis this planar relay does not estimate (z, roll,
+# pitch): large, so a consumer that reads it treats the axis as unknown
+# rather than as known exactly (an all-zero covariance claims certainty).
+UNKNOWN_AXIS_VARIANCE = 1.0e6
+_PLANAR = (0, 1, 5)  # x, y, yaw in the 6x6 (x, y, z, roll, pitch, yaw) order
+
+
+def all_finite(values: Sequence[float]) -> bool:
+    """True if every value is a finite real number (no NaN, no inf)."""
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in values)
+
+
+def twist_ok(linear: Sequence[float], angular: Sequence[float],
+             covariance: Sequence[float]) -> bool:
+    """The odometry twist is forwarded as-is, so it must be finite throughout
+    (velocities and their 6x6 covariance) or the sample is refused."""
+    return (len(linear) == 3 and len(angular) == 3 and len(covariance) == 36
+            and all_finite(list(linear) + list(angular) + list(covariance)))
+
+
+def map_pose_covariance(amcl_covariance: Sequence[float]) -> Optional[Tuple[float, ...]]:
+    """The published pose covariance: AMCL's own x / y / yaw block, with the
+    axes a floor robot does not estimate marked unknown.
+
+    Why AMCL's block and not AMCL ⊕ odometry. AMCL's estimate already folds in
+    the same wheel odometry (its motion model), so adding the odometry's
+    covariance as if independent would double-count it. What AMCL does not
+    cover is the odometry increment since its last filter update, and that is
+    bounded by AMCL's own update thresholds (`update_min_d` / `update_min_a`,
+    0.1 m and 0.2 rad in `r2_localization.launch.py`), so it is small next to
+    the 0.5 m confidence gate. Refuses (None) a covariance that is the wrong
+    size, non-finite, or has a negative x / y / yaw variance.
+    """
+    if len(amcl_covariance) != 36 or not all_finite(amcl_covariance):
+        return None
+    if any(amcl_covariance[i * 6 + i] < 0 for i in _PLANAR):
+        return None
+    out = [0.0] * 36
+    for i in range(6):
+        if i not in _PLANAR:
+            out[i * 6 + i] = UNKNOWN_AXIS_VARIANCE
+    for i in _PLANAR:
+        for j in _PLANAR:
+            out[i * 6 + j] = float(amcl_covariance[i * 6 + j])
+    return tuple(out)
 
 
 def relay(cfg: RelayConfig,

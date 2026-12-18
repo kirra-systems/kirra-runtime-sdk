@@ -16,17 +16,20 @@ small Kirra pieces. None of them can command motion.
 
 ## 0. Wheel odometry on
 
-Add to `/etc/kirra/kirra.env` (the scale is the measured one from
-`robot/install/env.template`); odometry needs `KIRRA_DRIVE_MODE=r2_ackermann`:
+Add to `/etc/kirra/robot.env`, the file the `kirra-consumer` unit reads
+(NOT `kirra.env`, which is the verifier's). The scale is the measured one from
+`robot/install/env.template`; odometry needs `KIRRA_DRIVE_MODE=r2_ackermann`
+in the same file:
 
 ```bash
-sudo tee -a /etc/kirra/kirra.env <<'EOF'
+sudo grep -E "DRIVE_MODE|ODOM" /etc/kirra/robot.env   # expect r2_ackermann
+sudo tee -a /etc/kirra/robot.env <<'EOF'
 KIRRA_R2_ODOM_ENABLED=1
 KIRRA_R2_M_PER_TICK=0.00025101
 KIRRA_R2_ODOM_PERIOD_MS=50
 EOF
 sudo systemctl restart kirra-consumer
-ros2 topic echo --once /odom --field header      # frame_id: odom
+timeout 5 ros2 topic echo --once /odom --field header   # frame_id: odom
 ```
 
 Build the package once on the robot (not with sudo):

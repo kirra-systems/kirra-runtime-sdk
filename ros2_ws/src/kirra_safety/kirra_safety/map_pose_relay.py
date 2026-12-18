@@ -3,7 +3,8 @@
 Inputs (all from the robot's own stack, nothing Kirra-specific):
   * wheel odometry, `nav_msgs/Odometry` in `odom_frame` (default `/odom`);
   * AMCL's `map_frame → odom_frame` transform on /tf;
-  * AMCL's `/amcl_pose`, read only for its covariance (how sure it is).
+  * AMCL's `/amcl_pose`, read only for its covariance (how sure it is),
+    which is also published as the output's pose covariance.
 
 Output: `nav_msgs/Odometry` on `output_topic` (default
 `/localization/odometry`) with `header.frame_id = map_id` and
@@ -33,10 +34,12 @@ from tf2_ros import Buffer, TransformListener
 
 from kirra_safety.map_pose_relay_core import (
     RelayConfig,
+    map_pose_covariance,
     pose_from_parts,
     position_std_m,
     quaternion_from_yaw,
     relay,
+    twist_ok,
 )
 
 SENSOR_QOS = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -74,6 +77,7 @@ class MapPoseRelay(Node):
         self._tf = Buffer()
         self._tf_listener = TransformListener(self._tf, self)
         self._amcl_std = None
+        self._amcl_cov = None
         self._counts = {}
         self._pub = self.create_publisher(Odometry, out_topic, SENSOR_QOS)
         self.create_subscription(Odometry, odom_topic, self._on_odom, SENSOR_QOS)
@@ -84,10 +88,12 @@ class MapPoseRelay(Node):
             f'{out_topic} (map {self._cfg.map_id!r}, base {self._cfg.base_frame!r})')
 
     def _on_amcl(self, msg: PoseWithCovarianceStamped):
-        if msg.header.frame_id != self._map_frame:
-            self._amcl_std = None
-            return
-        self._amcl_std = position_std_m(list(msg.pose.covariance))
+        cov = list(msg.pose.covariance)
+        published = map_pose_covariance(cov) if msg.header.frame_id == self._map_frame else None
+        # Both or neither: an AMCL report whose covariance cannot be published
+        # honestly counts as "not localized", never as a zero-variance pose.
+        self._amcl_cov = published
+        self._amcl_std = position_std_m(cov) if published is not None else None
 
     def _map_T_odom(self):
         try:
@@ -105,6 +111,14 @@ class MapPoseRelay(Node):
         pose, why = relay(self._cfg, msg.header.frame_id, msg.child_frame_id,
                           pose_from_parts((pp.x, pp.y), (q.x, q.y, q.z, q.w)),
                           _stamp_ms(msg.header.stamp), map_T_odom, tf_ms, self._amcl_std)
+        if pose is not None and not twist_ok(
+                (msg.twist.twist.linear.x, msg.twist.twist.linear.y, msg.twist.twist.linear.z),
+                (msg.twist.twist.angular.x, msg.twist.twist.angular.y, msg.twist.twist.angular.z),
+                list(msg.twist.covariance)):
+            pose, why = None, 'odom_twist_invalid'
+        cov = self._amcl_cov
+        if pose is not None and cov is None:
+            pose, why = None, 'not_localized'
         self._counts[why] = self._counts.get(why, 0) + 1
         if pose is None:
             return
@@ -115,7 +129,8 @@ class MapPoseRelay(Node):
         out.pose.pose.position.x, out.pose.pose.position.y = pose.x, pose.y
         (out.pose.pose.orientation.x, out.pose.pose.orientation.y,
          out.pose.pose.orientation.z, out.pose.pose.orientation.w) = quaternion_from_yaw(pose.yaw)
-        out.twist = msg.twist  # body-frame velocity: same base frame
+        out.pose.covariance = list(cov)
+        out.twist = msg.twist  # body-frame velocity: same base frame (checked finite above)
         self._pub.publish(out)
 
     def _report(self):

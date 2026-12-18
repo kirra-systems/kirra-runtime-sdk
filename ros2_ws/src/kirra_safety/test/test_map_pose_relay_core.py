@@ -12,7 +12,11 @@ from kirra_safety.map_pose_relay_core import (  # noqa: E402
     RelayConfig,
     compose,
     pose_from_parts,
+    UNKNOWN_AXIS_VARIANCE,
+    all_finite,
+    map_pose_covariance,
     position_std_m,
+    twist_ok,
     quaternion_from_yaw,
     relay,
     yaw_from_quaternion,
@@ -112,3 +116,41 @@ def test_output_meets_the_recorders_pose_contract():
                              (pose.x, pose.y), quaternion_from_yaw(pose.yaw), 10_000)
     assert got is not None and got.x_m == pytest.approx(pose.x)
     assert got.heading_rad == pytest.approx(pose.yaw)
+
+
+def test_twist_must_be_finite_throughout():
+    ok_cov = [0.0] * 36
+    assert twist_ok((0.2, 0.0, 0.0), (0.0, 0.0, 0.1), ok_cov)
+    assert not twist_ok((math.nan, 0.0, 0.0), (0.0, 0.0, 0.1), ok_cov)
+    assert not twist_ok((0.2, 0.0, 0.0), (0.0, 0.0, math.inf), ok_cov)
+    bad_cov = list(ok_cov)
+    bad_cov[35] = math.nan
+    assert not twist_ok((0.2, 0.0, 0.0), (0.0, 0.0, 0.1), bad_cov)
+    assert not twist_ok((0.2, 0.0), (0.0, 0.0, 0.1), ok_cov)
+    assert not all_finite([True])
+
+
+def test_published_covariance_is_amcls_planar_block():
+    amcl = [0.0] * 36
+    amcl[0], amcl[7], amcl[35] = 0.04, 0.09, 0.01  # x, y, yaw variances
+    amcl[1] = amcl[6] = 0.02                         # x-y correlation
+    amcl[5] = amcl[30] = 0.003                       # x-yaw correlation
+    amcl[14] = 7.0                                   # z: AMCL's value is not ours
+    out = map_pose_covariance(amcl)
+    assert out[0] == 0.04 and out[7] == 0.09 and out[35] == 0.01
+    assert out[1] == out[6] == 0.02 and out[5] == out[30] == 0.003
+    for i in (2, 3, 4):  # z, roll, pitch: unknown, never "exactly zero"
+        assert out[i * 6 + i] == UNKNOWN_AXIS_VARIANCE
+    assert any(out)  # never the all-zero default
+
+
+def test_published_covariance_refuses_bad_amcl_reports():
+    good = [0.0] * 36
+    assert map_pose_covariance(good[:35]) is None
+    for idx in (0, 7, 35):
+        bad = list(good)
+        bad[idx] = -0.1
+        assert map_pose_covariance(bad) is None
+    bad = list(good)
+    bad[14] = math.nan  # even an axis we discard must be a real number
+    assert map_pose_covariance(bad) is None
