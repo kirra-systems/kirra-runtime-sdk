@@ -21,6 +21,10 @@ An empty topic setting refuses startup. With the variable unset the original Flo
 - Warmup and recovery use at least Degraded posture. A gap breaks the recovery streak. Recovery from Degraded requires three consecutive healthy ticks by default. Governor recommendations, the source posture and the OOD monitor can only escalate restrictions. A propagated inference error latches EmergencyStop until the node is restarted.
 - Clearance delivery and impact detection precede inference. Immobilization, IMU freshness, corridor containment, object RSS and scene vetoes remain on the publication path. Existing deployment requirements for object perception still apply.
 
+## R2 deployment
+
+Check the [Jetson preflight](JETSON_PREFLIGHT.md) for the stamped producer, matching map ID, and packaging checks. The stock R2 map relay publishes a site-specific ID on `/localization/odometry`. Pin `PARKO_POSE_MAP_ID` explicitly when using that relay.
+
 ## Verification
 
 From `parko/`, run `cargo test -p parko-core control_loop` and `cargo test -p parko-ros2`. The ROS 2 build lanes compile the production node with ONNX and TensorRT. Before deployment, verify time synchronization, command timing, sensor disconnects, recovery and clearance on an isolated target with motion inhibited.

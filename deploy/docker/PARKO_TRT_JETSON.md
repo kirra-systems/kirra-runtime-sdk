@@ -76,9 +76,13 @@ present and the fail-closed probe stops the node (which is the point).
 4. **ROS Humble on the l4t base** — installed from the ros.org apt repo (arm64,
    22.04). The curated `autoware_*_msgs` + `kirra_safety` overlay builds on Humble
    unchanged (the ADR-0036 cross-distro invariant).
-5. **Camera perception** — the depth-camera (Astra Plus) perception doer is a
-   separate node; this scaffold covers the parko inference doer. Same container
-   family when it lands.
+5. **Camera perception** — run the detector as a separate process with its own model. Camera drivers and depth calibration remain external.
+
+## Select one process per container
+
+Both binaries are installed. The entrypoint runs the same TensorRT probe for both, using the bundled QDQ graph at `/opt/parko/artifacts/doer-eval/planner_int8_qdq.onnx`. Keep `PARKO_TRT_REQUIRE_EP=1`. Select `PARKO_NODE_ROLE=detector` for perception-only bring-up. Set `PARKO_MODEL_PATH` to the mounted detector model, set `PARKO_DETECTOR_MAX_AGE_MS`, and provide the [camera settings](../../parko/DETECTOR.md). The default role is `policy`. Set it explicitly for the control model. Unknown and empty role names are rejected.
+
+Complete the [Jetson preflight](../../parko/JETSON_PREFLIGHT.md) before enabling motion. The Docker build and execution provider still require target verification.
 
 ## Retirement
 When NVIDIA ships a Jazzy-native l4t-jetpack (JetPack 7 / 24.04 with CUDA), this

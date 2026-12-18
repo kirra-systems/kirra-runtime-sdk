@@ -8,6 +8,13 @@
 # silently degrading to CPU. No MockBackend fallback in this image.
 set -euo pipefail
 
+# Exactly one role per container. Both pass through the same EP probe.
+case "${PARKO_NODE_ROLE-policy}" in
+  policy) node=/opt/parko/bin/parko_ros2_node ;;
+  detector) node=/opt/parko/bin/parko_detector_node ;;
+  *) echo "FATAL: PARKO_NODE_ROLE must be policy or detector" >&2; exit 2 ;;
+esac
+
 # ROS setup scripts reference unbound vars under `set -u`; relax around sourcing.
 set +u
 source /opt/ros/humble/setup.bash
@@ -35,4 +42,4 @@ if ! /opt/parko/bin/parko_trt_probe --nocapture; then
   exit 1
 fi
 
-exec /opt/parko/bin/parko_ros2_node "$@"
+exec "$node" "$@"

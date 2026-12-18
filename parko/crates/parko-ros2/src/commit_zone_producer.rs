@@ -250,6 +250,53 @@ pub struct EgoPose {
     pub y_m: f64,
 }
 
+/// Explicit coordinate identity of the site map used by the commit-zone spec.
+/// Never infer this from the first incoming message.
+pub struct PoseMapId(String);
+
+impl PoseMapId {
+    /// Preserve the original map frame unless deployment pins a site ID.
+    pub fn new(configured: Option<String>) -> Result<Self, &'static str> {
+        let id = configured.unwrap_or_else(|| "map".into());
+        if id.is_empty()
+            || id.chars().any(char::is_whitespace)
+            || matches!(
+                id.trim_start_matches('/'),
+                "odom" | "base_link" | "base_footprint"
+            )
+        {
+            return Err("PARKO_POSE_MAP_ID must name a map, not a local odometry or body frame");
+        }
+        Ok(Self(id))
+    }
+
+    /// Only a matching localization source may anchor this site's polygons.
+    pub fn anchor(
+        &self,
+        frame: &str,
+        sample: &OdomSample,
+        arrival_ms: u64,
+    ) -> Option<StampedScene<EgoPose>> {
+        Self::in_frame(&self.0, frame, sample, arrival_ms)
+    }
+
+    fn in_frame(
+        expected: &str,
+        frame: &str,
+        sample: &OdomSample,
+        arrival_ms: u64,
+    ) -> Option<StampedScene<EgoPose>> {
+        let [x_m, y_m, _] = sample.position;
+        if frame != expected || !x_m.is_finite() || !y_m.is_finite() {
+            return None;
+        }
+        Some(StampedScene {
+            scene: EgoPose { x_m, y_m },
+            stamp_ms: arrival_ms,
+        })
+    }
+}
+
 impl EgoPose {
     /// Anchor a map-frame pose at the node's arrival time. The conservative
     /// distance check uses only planar position, never body twist or heading.
@@ -259,14 +306,7 @@ impl EgoPose {
         sample: &OdomSample,
         arrival_ms: u64,
     ) -> Option<StampedScene<Self>> {
-        let [x_m, y_m, _] = sample.position;
-        if frame != "map" || !x_m.is_finite() || !y_m.is_finite() {
-            return None;
-        }
-        Some(StampedScene {
-            scene: Self { x_m, y_m },
-            stamp_ms: arrival_ms,
-        })
+        PoseMapId::in_frame("map", frame, sample, arrival_ms)
     }
 }
 
@@ -484,7 +524,16 @@ mod tests {
         assert!(!pose.is_fresh(111, 10));
         assert!(EgoPose::from_odometry("odom", &sample, 100).is_none());
         assert!(EgoPose::from_odometry("", &sample, 100).is_none());
+        let site = PoseMapId::new(Some("r2-lab-v1".into())).unwrap();
+        assert!(site.anchor("r2-lab-v1", &sample, 100).is_some());
+        assert!(site.anchor("map", &sample, 100).is_none());
+        assert!(site.anchor("r2-lab-v2", &sample, 100).is_none());
+        assert!(EgoPose::from_odometry("r2-lab-v1", &sample, 100).is_none());
+        for bad in ["", " ", " lab", "odom", "base_link", "base_footprint"] {
+            assert!(PoseMapId::new(Some(bad.into())).is_err());
+        }
         sample.position[0] = f64::NAN;
+        assert!(site.anchor("r2-lab-v1", &sample, 100).is_none());
         assert!(EgoPose::from_odometry("map", &sample, 100).is_none());
         sample.position = [0.0, f64::INFINITY, 0.0];
         assert!(EgoPose::from_odometry("map", &sample, 100).is_none());
