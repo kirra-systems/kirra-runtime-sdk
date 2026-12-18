@@ -260,6 +260,8 @@ def find_holder_pids(resolved: str, consumer_pid: int | None) -> tuple[list[int]
                     gap = f"could not inspect pid={pid}: {exc.strerror}"
             except FileNotFoundError:
                 continue  # unrelated process exited
+            except OSError as stat_error:
+                gap = f"could not determine owner of pid={pid}: {stat_error}"
     try:
         out = subprocess.run(["lsof", "-t", resolved], capture_output=True,
                              text=True, timeout=1).stdout
@@ -312,6 +314,11 @@ def collect(port: str | None = None, unit: str = CONSUMER_UNIT) -> dict:
             if attempt == 0:
                 continue
             reason = f"consumer changed during retry: {before} → {after}"
+            return verdict_for(port, resolved, holders, pid, None, unclear=reason)
+
+        current_target = resolve_device(port)
+        if current_target != resolved:
+            reason = f"motor port target changed during scan: {resolved} → {current_target}"
             return verdict_for(port, resolved, holders, pid, None, unclear=reason)
 
         inactive = state in ("inactive", "failed") and pid is None

@@ -298,6 +298,43 @@ def test_inaccessible_consumer_fds_are_incomplete_even_without_lsof():
     assert not pids and str(CONSUMER) in gap
 
 
+def test_unreadable_pid_owner_keeps_previously_observed_holder():
+    tty = "/dev/ttyUSB2"
+    with patch.object(os, "listdir", side_effect=[[str(VENDOR), "321"], ["3"],
+                                                 PermissionError(13, "denied")]), \
+            patch.object(os, "readlink", return_value=tty), \
+            patch.object(os, "stat", side_effect=PermissionError(13, "denied")), \
+            patch.object(authority.subprocess, "run", side_effect=FileNotFoundError):
+        pids, gap = authority.find_holder_pids(tty, CONSUMER)
+    assert pids == [VENDOR] and "321" in gap
+    row = _doctor_snapshot([(CONSUMER, "active")] * 2, [(pids, gap)])
+    assert row["status"] == FAIL and str(VENDOR) in row["info"]
+
+
+def test_port_alias_retargeted_during_restart_is_unknown():
+    old, new = (774, "active"), (1074521, "active")
+    with tempfile.TemporaryDirectory() as directory:
+        first = Path(directory) / "ttyUSB2"
+        second = first.with_name("ttyUSB3")
+        first.touch()
+        second.touch()
+        alias = first.with_name("myserial")
+        alias.symlink_to(first)
+
+        def scan(target, pid):
+            if pid == old[0]:
+                alias.unlink()
+                alias.symlink_to(second)
+            return [], None
+
+        with patch.object(authority, "consumer_state", side_effect=[old, new, new, new]), \
+                patch.object(authority, "find_holder_pids", side_effect=scan):
+            result = authority.collect(str(alias))
+        assert result["verdict"] == authority.UNKNOWN
+        assert "target changed" in result["summary"]
+        assert str(first) in result["summary"] and str(second) in result["summary"]
+
+
 def test_real_fd_seen_through_port_alias():
     # Exercise the Linux /proc reader using a pseudo-terminal; no robot needed.
     import pty
