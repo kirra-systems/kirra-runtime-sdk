@@ -1,0 +1,26 @@
+# Parko perception node
+
+Run the detector in its own process, separate from the motion policy. Source ROS 2 and configure the ONNX Runtime shared library as for the Parko ONNX backend. From `parko/`, with a matching model and a deployment-specific freshness budget, an example launch is
+
+```sh
+PARKO_BACKEND=onnx PARKO_MODEL_PATH=/models/detector.onnx PARKO_DETECTOR_MAX_AGE_MS=100 \
+  cargo run --release -p parko-ros2 --features ros2,onnx-backend --bin parko_detector_node
+```
+
+For Jetson use `tensorrt-backend` and `PARKO_BACKEND=tensorrt`. TensorRT takes precedence when both features are enabled. The process binds one model path at startup. The existing model allowlist and platform checks apply. Mock-only builds refuse startup.
+
+## Wire contract
+
+Both topics carry `std_msgs/msg/String` with JSON. The input topic is `/parko/detector/input`. Provide a numeric frame ID, Unix milliseconds from a synchronized clock and a flat array of finite floats in the model's input order. For a three-element input, send
+
+```json
+{"frame_id":7,"stamp_ms":1700000000000,"data":[0.2,0.6,0.1]}
+```
+
+Replace the example timestamp at capture. The sensor adapter owns preprocessing. Use one fixed-shape input and a fixed `detections` output shaped `[N,6]` or `[1,N,6]` with 1–1024 rows. Each row contains center x, center y, width, height, confidence and integer class ID. Use zero-confidence padding. Default confidence cutoff is 0.5 and class-aware IoU suppression uses 0.45.
+
+The output topic `/parko/detector/detections` echoes the frame ID and timestamp with a `detections` array. Each detection contains `class_id`, `confidence` and `bbox` in the original model coordinates. Only a successful inference can publish an empty list. Bad, future or expired samples and inference errors produce no observation. Consumers must enforce their own freshness limits. These boxes have no calibrated depth or world position and must not be used directly for clearance or motion.
+
+## Tests
+
+Run `cargo test -p parko-ros2 perception::tests`. With ORT installed and `ORT_DYLIB_PATH` set, run `PARKO_ONNX_REQUIRE_ORT=1 cargo test -p parko-ros2 --features onnx-backend --test detector_ort`. The tiny identity graph checks wiring and suppression by confidence. Validate accuracy and timing separately with the deployed model and target.

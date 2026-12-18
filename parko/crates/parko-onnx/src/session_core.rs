@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use ort::{
     session::Session,
+    tensor::TensorElementType,
     value::{Tensor, ValueType},
 };
 
@@ -42,6 +43,31 @@ impl OrtRunCore {
             session: Arc::new(Mutex::new(session)),
             model_id_prefix: model_id_prefix.into(),
         }
+    }
+
+    /// Check original ONNX metadata before load_model normalizes dynamic axes.
+    /// This detector requires static f32 tensors, including auxiliary outputs
+    /// because run extracts every output as f32.
+    pub fn validate_detector_signature(&self) -> Result<(), BackendError> {
+        let session = self.session.lock().map_err(|e| {
+            BackendError::InitializationError(format!("session lock poisoned: {e}"))
+        })?;
+        for port in session.inputs().iter().chain(session.outputs()) {
+            match port.dtype() {
+                ValueType::Tensor {
+                    ty: TensorElementType::Float32,
+                    shape,
+                    ..
+                } if !shape.is_empty() && shape.iter().all(|&d| d > 0) => {}
+                _ => {
+                    return Err(BackendError::InitializationError(format!(
+                        "detector tensor {} must have fixed positive dimensions and f32 elements",
+                        port.name()
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Read input/output shapes off the session into a `ModelHandle`. Relocated

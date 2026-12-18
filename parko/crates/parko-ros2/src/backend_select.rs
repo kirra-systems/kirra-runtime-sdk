@@ -83,7 +83,7 @@ fn check_backend_declaration(declared: Option<&str>) -> Result<(), BackendError>
 /// A production backend build must be given a real model path, not the dev
 /// sentinel — reject it fail-closed rather than try to load `mock://…`.
 #[cfg(any(feature = "tensorrt-backend", feature = "onnx-backend"))]
-fn require_real_model_path(model_path: &str) -> Result<(), BackendError> {
+pub(crate) fn require_real_model_path(model_path: &str) -> Result<(), BackendError> {
     if model_path.is_empty() || model_path.starts_with("mock://") {
         return Err(BackendError::InitializationError(format!(
             "a production backend build ({SELECTED_BACKEND}) requires PARKO_MODEL_PATH to point at a \
