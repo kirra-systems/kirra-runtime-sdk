@@ -1005,6 +1005,48 @@ def t43_world_path_unit_activates_the_motor_consumer() -> None:
     finally:
         fx.close()
 
+def t44_dev_edge_onto_a_non_doer_checker_is_walked() -> None:
+    """#1536: the parko-kirra shape. A safety root dev-depends on a crate that
+    is NOT one of the named doers; that crate depends on Kirra World. The old
+    blanket dev-edge skip admitted it; the doer list must not."""
+    fx = Fixture()
+    try:
+        base_safety_workspace(fx)
+        fx.crate("kirra-world")
+        fx.crate("parko-kirra", deps=["kirra-world", "kirra-core"])
+        fx.crate("kirra-trajectory", deps=["kirra-core"], dev=["parko-kirra"])
+        expect_breach(fx, "44 dev edge onto a non-doer checker crate is walked", "B", "parko-kirra")
+    finally:
+        fx.close()
+
+
+def t45_dev_edge_onto_a_named_doer_still_skipped() -> None:
+    """The negative control for t44: the same shape through a NAMED doer stays
+    green, so the doer list is what decides, not the dev edge itself."""
+    fx = Fixture()
+    try:
+        base_safety_workspace(fx)
+        fx.crate("kirra-world")
+        fx.crate("kirra-taj", deps=["kirra-world", "kirra-core"])
+        fx.crate("kirra-trajectory", deps=["kirra-core"], dev=["kirra-taj"])
+        expect_intact(fx, "45 dev edge onto a named doer is still skipped")
+    finally:
+        fx.close()
+
+
+def t46_a_safety_root_on_the_doer_list_is_refused() -> None:
+    fx = Fixture()
+    saved = dict(fence.DEV_EDGE_DOERS)
+    try:
+        base_safety_workspace(fx)
+        fence.DEV_EDGE_DOERS["kirra-trajectory"] = "mistake"
+        expect_breach(fx, "46 a safety root listed as a doer is refused", "B", "doer list")
+    finally:
+        fence.DEV_EDGE_DOERS.clear()
+        fence.DEV_EDGE_DOERS.update(saved)
+        fx.close()
+
+
 ALL = [v for k, v in sorted(globals().items()) if k.startswith("t") and k[1:3].isdigit()]
 
 
