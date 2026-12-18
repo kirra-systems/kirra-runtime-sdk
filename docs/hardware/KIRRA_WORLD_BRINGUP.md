@@ -22,12 +22,30 @@ rules: `CAMERA_PERCEPTION_INTEGRATION.md` and `docs/design/WM_SCOPE.md`
   `/camera/depth/image_raw` (registered to colour) and
   `/camera/color/camera_info`. See `CAMERA_PERCEPTION_INTEGRATION.md` §Bring-up.
 * **A map-localized pose.** You need a `nav_msgs/Odometry` whose
-  `header.frame_id` is your map id and whose `child_frame_id` is `base_link`.
+  `header.frame_id` is your map id and whose `child_frame_id` is the robot
+  base frame (`base_frame`, default `base_link`).
   This is the same contract `occy_doer` uses for named destinations
   (`R2_DESTINATIONS.md` §Localization contract). Wheel odometry in `odom`
-  is refused: it can't say where in the map the robot is. If your
-  localizer publishes only a `PoseWithCovarianceStamped` (for example AMCL),
-  relay it to Odometry with the map id as `frame_id`.
+  is refused: it can't say where in the map the robot is.
+
+  On the R2, `R2_LOCALIZATION.md` sets this up end to end (wheel odometry,
+  a map, AMCL). With AMCL running, `map_pose_relay` does the last step. It
+  composes AMCL's `map -> odom` transform with wheel odometry, so the pose
+  stays live while the robot stands still and `/amcl_pose` goes quiet:
+
+  ```bash
+  ros2 topic echo --once /odom | grep child_frame_id   # your base frame
+  ros2 run kirra_safety map_pose_relay --ros-args \
+    -p map_id:=r2-lab-v1 -p base_frame:=<that frame>
+  ```
+
+  It publishes `/localization/odometry` (the example params' `pose_topic`).
+  Set the same `base_frame` in the camera params, or the recorder refuses
+  every pose (the relay also refuses odometry about any other frame). It publishes
+  nothing until AMCL is localized and sure to within `max_position_std_m`
+  (default 0.5 m), and nothing while AMCL's transform is stale. Every 30 s it
+  logs counts by reason (`ok`, `not_localized`, `localization_uncertain`,
+  `map_transform_stale`, ...).
 
 ## 1. Build and install
 
