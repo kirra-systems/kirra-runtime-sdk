@@ -979,6 +979,32 @@ def t42_a_violation_line_number_survives_a_block_comment() -> None:
         fx.close()
 
 
+
+def t43_world_path_unit_activates_the_motor_consumer() -> None:
+    """A `.path` unit is scanned, and what it ACTIVATES (`Unit=`) counts.
+
+    Slice 5 ships the first Kirra World `.path` unit. Before it, `.path` was
+    not a scanned suffix and `Unit=` not a dependency line, so a watch that
+    starts the motor consumer would have passed the fence silently.
+    """
+    fx = Fixture()
+    try:
+        base_safety_workspace(fx)
+        fx.unit(
+            "deploy/systemd/kirra-world-inbox.path",
+            """
+            [Unit]
+            Description=Kirra World inbox
+
+            [Path]
+            PathExistsGlob=/var/lib/kirra/world/inbox/*.jsonl
+            Unit=kirra-consumer.service
+            """,
+        )
+        expect_breach(fx, "43 Kirra World .path unit activates the motor consumer", "A", "actuation")
+    finally:
+        fx.close()
+
 ALL = [v for k, v in sorted(globals().items()) if k.startswith("t") and k[1:3].isdigit()]
 
 

@@ -23,4 +23,13 @@ ignore = [
     #
     # Tracked in #713. REMOVE this entry once zenoh bumps lz4_flex to a fixed line.
     "RUSTSEC-2026-0041",
+    # Unmaintained, no fix available. Compile-time or non-critical paths.
+    "RUSTSEC-2025-0141",  # bincode unmaintained
+    "RUSTSEC-2026-0543",  # chrono unmaintained
+    "RUSTSEC-2026-0542",  # humantime unmaintained
+    "RUSTSEC-2024-0436",  # paste unmaintained (proc-macro)
+    "RUSTSEC-2025-0134",  # rustls-pemfile unmaintained
+    "RUSTSEC-2024-0449",  # unsafe-libyaml unmaintained
+    # zstd-safe 5.0.2: no in-range fix (needs >=7.4.0). Transitive via older zstd.
+    "RUSTSEC-2026-0403",
 ]

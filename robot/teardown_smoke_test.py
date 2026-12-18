@@ -131,6 +131,11 @@ class UInt8MultiArray:
         self.data: list[int] = []
 
 
+class UInt64:  # #1230 Part A: the consumer's boot-epoch publication
+    def __init__(self) -> None:
+        self.data = 0
+
+
 def install_stubs(ctx: StubContext) -> None:
     rclpy = types.ModuleType("rclpy")
     rclpy.init = ctx.init
@@ -148,6 +153,7 @@ def install_stubs(ctx: StubContext) -> None:
     std_msgs = types.ModuleType("std_msgs")
     std_msgs_msg = types.ModuleType("std_msgs.msg")
     std_msgs_msg.UInt8MultiArray = UInt8MultiArray
+    std_msgs_msg.UInt64 = UInt64
     std_msgs.msg = std_msgs_msg
 
     rosmaster_lib = types.ModuleType("Rosmaster_Lib")
@@ -241,6 +247,8 @@ def main() -> int:
         # The publisher now mints evidence-bound V2 frames, which bind a pinned
         # platform profile digest and so require one to be configured.
         "KIRRA_PROFILE_DIGEST": "ab" * 32,
+        # #1230 Part A: V3 frames are signed for a consumer boot epoch.
+        "KIRRA_PUB_CONSUMER_EPOCH": "0x1230",
     })
     ctx.ok_calls_until_signal = 3  # 3 loop iterations, then "SIGTERM arrived"
     sys.argv = ["kirra_release_publisher.py", "--valid"]
@@ -258,12 +266,12 @@ def main() -> int:
         check(len(node.pub.published) == 3,
               "(1) publisher must still publish its frames (behavior unchanged)")
         check(node.destroyed == 1, "(1) node destroyed exactly once")
-        # The bench publisher mints through the minter's `frame-v2` subcommand,
-        # so --valid emits the evidence-bound 272-byte frame the live motor
-        # consumer accepts (payload 176 + token 96). See bound_consumer_test.py
-        # for the wire contract and ffi_smoke_test.py (h8-h12) for end-to-end.
-        check(all(len(f) == 272 for f in node.pub.published),
-              "(1) valid mode must emit 272-byte evidence-bound V2 frames")
+        # The bench publisher mints through the minter's `frame-v3` subcommand,
+        # so --valid emits the epoch-bound 280-byte frame the live motor
+        # consumer accepts (payload 184 + token 96). See bound_consumer_test.py
+        # for the wire contract and ffi_smoke_test.py (i1-i5) for end-to-end.
+        check(all(len(f) == 280 for f in node.pub.published),
+              "(1) valid mode must emit 280-byte epoch-bound V3 frames")
         print(f"(1) publisher/SIGTERM → exit 0, {len(node.pub.published)} frames, "
               f"no double shutdown")
     check(ctx.shutdown_calls == 0,

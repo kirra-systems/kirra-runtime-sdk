@@ -136,7 +136,9 @@ mod shim_tests {
 
     #[test]
     fn hallucinated_999_clamps_to_odd_cap_on_robotaxi() {
-        let out = run_native(2, 0, 999.0, 20.0, 0.1, 0.0, 0.0);
+        // Current speed 22.2 m/s so the ODD cap (22.35) binds before the
+        // acceleration limit (+0.25 m/s over dt = 0.1 s) does.
+        let out = run_native(2, 0, 999.0, 22.2, 0.1, 0.0, 0.0);
         assert_eq!(out[0], 1.0); // ClampLinear
         assert!((out[2] - URBAN_ODD_SPEED_CAP_MPS).abs() < 1e-12);
     }

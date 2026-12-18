@@ -184,6 +184,40 @@ impl<'a> ReadSnapshot<'a> {
         current_on(&self.tx, subject, now_ms)
     }
 
+    /// The subjects that currently hold a sighting, in subject order, at most
+    /// `limit` of them — read in THIS snapshot.
+    ///
+    /// The candidate set `Resolve` matches a spoken name against
+    /// (`KIRRA-WM-SIGHTING-001` slice 4). Snapshot-scoped so the caller can
+    /// pin which state it resolved against ([`Self::coordinate`]) and refuse
+    /// to combine it with an answer read from a later one. Bounded by
+    /// `limit`; the caller asks for one more than it will use, so it can tell
+    /// a complete list from a cut one. With no projection installed there is
+    /// nothing to resolve and the list is empty.
+    pub fn sighting_subjects(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+        let installed: Option<i64> = self
+            .tx
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='world_current'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if installed.is_none() {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.tx.prepare(
+            "SELECT DISTINCT subject FROM world_current
+             WHERE kind = ?1 ORDER BY subject LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![crate::sighting_record::SIGHTING_KIND, limit],
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The identity graph, loaded from this snapshot.
     ///
     /// Unlike [`WorldStore::identity_view`] before 3c, the rows and the

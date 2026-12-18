@@ -144,6 +144,21 @@ pub const RULED: &[(SemanticClass, FreshnessPolicy)] = &[
             max_age_ms: 5 * 60 * 1_000,
         },
     ),
+    // `KIRRA-WM-SIGHTING-001` ruling 2 (2026-12-17). A detector sighting is
+    // its own semantic class -- kind `sighting`, not `mission` -- because it
+    // is written by a different producer under different trust, and folding
+    // it into `mission` would rule it by accident. Bounded at the same five
+    // minutes as the `mission` row, for the same reason: a thing not seen
+    // again in five minutes is a thing whose location is a guess.
+    (
+        SemanticClass {
+            kind: "sighting",
+            predicate: Some("last_seen_at"),
+        },
+        FreshnessPolicy::Bounded {
+            max_age_ms: 5 * 60 * 1_000,
+        },
+    ),
     // A position is the canonical recency-sensitive fact: it is a statement
     // about where something WAS, and everything that makes it useful decays.
     (

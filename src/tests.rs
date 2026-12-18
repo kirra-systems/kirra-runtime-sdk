@@ -853,9 +853,7 @@ fn test_valid_ed25519_signature_verification_passes() {
     use kirra_fleet_types::federation::{
         canonical_federation_payload, verify_federated_report_signature, FederatedTrustReport,
     };
-    use rand::rngs::OsRng;
-
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
     let verifying_key = signing_key.verifying_key();
     let public_key_b64 = b64.encode(verifying_key.to_bytes());
     let current_time = 1_716_300_000_000u64;
@@ -885,9 +883,7 @@ fn test_tampered_payload_ed25519_verification_fails() {
     use kirra_fleet_types::federation::{
         canonical_federation_payload, verify_federated_report_signature, FederatedTrustReport,
     };
-    use rand::rngs::OsRng;
-
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
     let verifying_key = signing_key.verifying_key();
     let public_key_b64 = b64.encode(verifying_key.to_bytes());
     let current_time = 1_716_300_000_000u64;
@@ -920,10 +916,8 @@ fn test_wrong_key_ed25519_verification_fails() {
     use kirra_fleet_types::federation::{
         canonical_federation_payload, verify_federated_report_signature, FederatedTrustReport,
     };
-    use rand::rngs::OsRng;
-
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let wrong_key = SigningKey::from_bytes(&[8u8; 32]);
     let wrong_public_key_b64 = b64.encode(wrong_key.verifying_key().to_bytes());
     let current_time = 1_716_300_000_000u64;
 

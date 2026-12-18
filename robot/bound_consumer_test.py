@@ -631,9 +631,9 @@ def _run_all() -> int:
     return 1 if failures else 0
 
 
-if __name__ == "__main__":
-    print("evidence-bound V2 consumer host tests (pure, no ROS/motor/.so):")
-    sys.exit(_run_all())
+# NOTE: the `__main__` entry point lives at the END of this file. It used to
+# sit here, which meant every test defined below it (the #1214 clock-guard
+# tests) was never registered when CI ran this file as a script.
 
 
 # ---------------------------------------------------------------------------
@@ -754,3 +754,73 @@ def test_a_healthy_clock_is_never_disturbed_by_the_guard():
     assert len(guarded_core.frames) == len(bare_core.frames)
     assert len(guarded_serial.writes) == len(bare_serial.writes)
     assert warn.messages == []
+
+
+# ---------------------------------------------------------------------------
+# #1230 Part A — the epoch-armed (V3) release path
+# ---------------------------------------------------------------------------
+
+V3_FRAME = (bytes(range(256)) * 2)[:280]
+
+
+class _FakeEpochCore(_FakeCore):
+    """An epoch-armed core: takes ONLY V3, exposes epoch counters."""
+
+    epoch_bound = True
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.v3_frames = []
+
+    def on_frame(self, payload, token, now_ms):  # pragma: no cover - must not run
+        raise AssertionError("an epoch-armed path must never submit a V2 frame")
+
+    def on_frame_v3(self, payload, token, now_ms):
+        self.v3_frames.append((payload, token, now_ms))
+        return self._results.pop(0) if self._results else _FrameResult()
+
+    def epoch_health(self):
+        return _Health(token_epoch_mismatch=2, epoch_binding_required=0)
+
+
+def test_epoch_armed_path_hands_the_exact_280_byte_split_to_on_frame_v3():
+    core = _FakeEpochCore()
+    d = decide_bound_frame(core, V3_FRAME, 1000)
+    assert d.write is True
+    payload, token, _ = core.v3_frames[0]
+    assert payload == V3_FRAME[:184] and token == V3_FRAME[184:]
+
+
+def test_epoch_armed_path_treats_a_v2_frame_as_malformed():
+    core = _FakeEpochCore()
+    d = decide_bound_frame(core, GOOD_FRAME, 1000)  # 272 bytes: V2
+    assert d.write is False and d.reason == "MALFORMED_FRAME_272B"
+    assert core.v3_frames == []
+
+
+def test_epoch_mismatch_refusal_is_named_and_logged_with_epoch_counters():
+    core = _FakeEpochCore(results=[_FrameResult(write=0, refusal_code=112)])
+    serial = _Serial()
+    handle, warn, _ = _handler(core, serial)
+    handle(V3_FRAME)
+    assert serial.writes == []
+    assert "TOKEN_EPOCH_MISMATCH" in warn.messages[0]
+    assert "token_epoch_mismatch=2" in warn.messages[0]
+
+
+def test_epoch_refusal_codes_have_stable_names():
+    assert bound_refusal_name(111) == "TOKEN_PREDATES_BOOT"
+    assert bound_refusal_name(112) == "TOKEN_EPOCH_MISMATCH"
+    assert bound_refusal_name(113) == "EPOCH_BINDING_REQUIRED"
+
+
+def test_split_bound_v3_frame_is_exactly_280():
+    from kirra_ffi import split_bound_v3_frame
+    assert split_bound_v3_frame(V3_FRAME) == (V3_FRAME[:184], V3_FRAME[184:])
+    for n in (0, 128, 184, 272, 279, 281, 560):
+        assert split_bound_v3_frame(b"\x00" * n) is None, n
+
+
+if __name__ == "__main__":
+    print("evidence-bound V2 consumer host tests (pure, no ROS/motor/.so):")
+    sys.exit(_run_all())

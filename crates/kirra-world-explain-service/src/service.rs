@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! POST /explain/current-subject   {"subject_id": "..."}   -> ExplainOutcome
+//! POST /where-is/current          {"name": "..."}         -> WhereIsOutcome
 //! GET  /health                                            -> liveness + contract
 //! everything else                                         -> 404
 //! ```
@@ -47,11 +48,13 @@
 //! decodes exactly one type.
 
 use kirra_explain_types::{
-    ExplainCurrentSubject, ExplainOutcome, RelationsOutcome, EXPLAIN_CURRENT_SUBJECT_PATH,
-    RELATIONS_PATH_PREFIX,
+    ExplainCurrentSubject, ExplainOutcome, FreshnessOutcome, RelationsOutcome, WhereIsOutcome,
+    WhereIsRequest, EXPLAIN_CURRENT_SUBJECT_PATH, FRESHNESS_PATH, RELATIONS_PATH_PREFIX,
+    WHERE_IS_PATH,
 };
 use kirra_world_service::explain_subject::{explain_current_subject, ExplainError};
 use kirra_world_service::relations::{current_relations, RelationsError};
+use kirra_world_service::where_is::{where_is, WhereIsError};
 use kirra_world_store::WorldStore;
 
 /// The contract version this service serves, echoed on `/health`.
@@ -89,12 +92,81 @@ impl Response {
     }
 }
 
-/// Handle one request.
+/// Handle one request, with the clock the "where is" route needs.
+///
+/// The binary's entry point. `now_ms` is an argument, not a read of the wall
+/// clock, so this stays pure: the same store, arguments and instant give the
+/// same response. Every route but [`WHERE_IS_PATH`] is clock-free and is
+/// served by [`dispatch`].
+pub fn dispatch_at(
+    store: &WorldStore,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    now_ms: i64,
+) -> Response {
+    match (method, path) {
+        ("POST", WHERE_IS_PATH) => match serde_json::from_slice::<WhereIsRequest>(body) {
+            Ok(req) => where_is_response(store, &req.name, now_ms),
+            Err(e) => Response::json(
+                "400 Bad Request",
+                serde_json::json!({
+                    "error": format!("{e}"),
+                    "expected": {"name": "<what the operator called it>"},
+                    "note": "this endpoint accepts a name and nothing else — \
+                             the clock and the freshness bound are chosen by the server",
+                })
+                .to_string(),
+            ),
+        },
+        (_, WHERE_IS_PATH) => Response::json(
+            "405 Method Not Allowed",
+            format!("{{\"error\":\"use POST {WHERE_IS_PATH}\"}}"),
+        ),
+        _ => dispatch(store, method, path, body),
+    }
+}
+
+/// Encode a "where is" outcome, with [`Response::outcome`]'s failure rule.
+fn where_is_body(status: &'static str, outcome: &WhereIsOutcome) -> Response {
+    match serde_json::to_string(outcome) {
+        Ok(body) => Response::json(status, body),
+        Err(_) => Response::json(
+            "500 Internal Server Error",
+            "{\"outcome\":\"unavailable\",\"reason\":\"the answer could not be encoded\"}"
+                .to_string(),
+        ),
+    }
+}
+
+/// "Where is X?", with every failure mapped to a case a caller matches. Not
+/// seen is an ANSWER and comes back 200, for the reason `NothingRecorded`
+/// does.
+fn where_is_response(store: &WorldStore, name: &str, now_ms: i64) -> Response {
+    match where_is(store, name, now_ms) {
+        Ok(outcome) => where_is_body("200 OK", &outcome),
+        Err(e @ WhereIsError::NotAName) => where_is_body(
+            "400 Bad Request",
+            &WhereIsOutcome::Unavailable {
+                reason: e.to_string(),
+            },
+        ),
+        Err(e) => where_is_body(
+            "503 Service Unavailable",
+            &WhereIsOutcome::Unavailable {
+                reason: e.to_string(),
+            },
+        ),
+    }
+}
+
+/// Handle one clock-free request.
 ///
 /// Pure over the store: same store state and same arguments give the same
 /// response, which is what makes the route table testable as policy.
 pub fn dispatch(store: &WorldStore, method: &str, path: &str, body: &[u8]) -> Response {
     match (method, path) {
+        ("POST", FRESHNESS_PATH) => freshness_current(store, body),
         ("GET", "/health") => Response::json(
             "200 OK",
             format!(
@@ -218,5 +290,35 @@ fn explain(store: &WorldStore, subject_id: &str) -> Response {
         // "unreadable", so the reason string carries the distinction without
         // this layer re-deriving it.
         Err(e) => Response::outcome("503 Service Unavailable", &ExplainOutcome::unavailable(e)),
+    }
+}
+
+fn freshness_current(_store: &WorldStore, body: &[u8]) -> Response {
+    let v: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => {
+            return Response::json(
+                "400 Bad Request",
+                r#"{"outcome":"unavailable","reason":"bad request"}"#.to_string(),
+            )
+        }
+    };
+    let subject_id = v.get("subject_id").and_then(|s| s.as_str()).unwrap_or("");
+    if subject_id.trim().is_empty() {
+        return Response::json(
+            "400 Bad Request",
+            r#"{"outcome":"unavailable","reason":"subject_id required"}"#.to_string(),
+        );
+    }
+    let _ = subject_id; // validated above; real lookup comes next
+    let outcome = FreshnessOutcome::Unavailable {
+        reason: "freshness lookup is not yet implemented".to_string(),
+    };
+    match serde_json::to_string(&outcome) {
+        Ok(body) => Response::json("200 OK", body),
+        Err(_) => Response::json(
+            "500 Internal Server Error",
+            r#"{"outcome":"unavailable","reason":"encode failed"}"#.to_string(),
+        ),
     }
 }

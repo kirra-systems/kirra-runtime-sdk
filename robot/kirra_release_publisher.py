@@ -1,28 +1,36 @@
 #!/usr/bin/env python3
 """Governor stand-in publisher for the elevated first-run test (DEV/DEMO only).
 
-Publishes evidence-bound V2 release frames on KIRRA_RELEASE_TOPIC for the
-consumer to verify. It mints them with `kirra_ros_release_mint frame-v2` (the
-SAME Rust `issue_ros_bound_command_release` the governor uses — no Python
+Publishes epoch-bound V3 release frames on KIRRA_RELEASE_TOPIC for the
+consumer to verify. It mints them with `kirra_ros_release_mint frame-v3` (the
+SAME Rust `issue_ros_bound_command_v3_release` the governor uses — no Python
 crypto), then publishes them as std_msgs/UInt8MultiArray.
+
+#1230 Part A: the live consumer is epoch-armed — it admits only frames signed
+for ITS boot epoch, which it logs at startup and publishes on
+/kirra/consumer_epoch. By default this publisher FOLLOWS that topic (waits up
+to 5 s for the first epoch, then tracks a consumer restart), exactly like the
+interceptor. Setting KIRRA_PUB_CONSUMER_EPOCH pins one value instead — after a
+consumer restart that pinned value is refused (TOKEN_EPOCH_MISMATCH), which is
+how to watch the #1230 property on the bench.
 
 ⚠️ DEV/DEMO ONLY. The signing seed is a well-known test key; a real deployment's
 frames come from the verifier's provisioned key, not this script.
 
-V2 (272 bytes = payload 176 + token 96) is what the live motor consumer accepts;
-it refuses the old 128-byte V1 frame outright. Every field the consumer's gate
+V3 (280 bytes = payload 184 + token 96) is what the live motor consumer
+accepts; it refuses the 272-byte V2 and 128-byte V1 frames outright. Every field the consumer's gate
 checks is therefore minted here: the pinned profile digest, an explicit signed
 expiry, and a perception-frame identity.
 
 Modes (exactly one):
     --valid       publish signed, freshly-stamped, strictly-advancing frames
-    --unsigned    publish the bare 176-byte payload with NO token. V2 has no
+    --unsigned    publish the bare 184-byte payload with NO token. V3 has no
                   unsigned wire form, so the consumer refuses this at its strict
-                  272-byte parse — logged as REFUSED (MALFORMED_FRAME_176B), and
+                  280-byte parse — logged as REFUSED (MALFORMED_FRAME_184B), and
                   the bytes never reach the verify core. (Under V1 this reached
                   the core and came back NO_TOKEN; that arm is now unreachable
                   from the topic, which is the stricter outcome.)
-    --corrupt-sig publish a well-formed 272-byte frame whose signature bit is
+    --corrupt-sig publish a well-formed 280-byte frame whose signature bit is
                   flipped. This DOES reach the core, so it exercises the Ed25519
                   gate itself → REFUSED (SIGNATURE_INVALID). Use this when the
                   point is to prove the crypto check rather than the wire parse.
@@ -46,6 +54,9 @@ Env:
                        maximum or the gate refuses LIFETIME_TOO_LONG; defaulting
                        from the consumer's own knob keeps the two in step.
     KIRRA_PUB_TRACKER_GEN  bound tracker generation (default 1)
+    KIRRA_PUB_CONSUMER_EPOCH  optional — PIN the consumer boot epoch (nonzero,
+                       decimal or 0x-hex) instead of following
+                       KIRRA_CONSUMER_EPOCH_TOPIC (default /kirra/consumer_epoch).
 """
 
 from __future__ import annotations
@@ -80,14 +91,16 @@ def find_mint() -> str:
 def mint_frame(mint: str, seed: str, seq: int, issued_ms: int,
                linear: float, angular: float, unsigned: bool,
                *, profile_digest: str, lifetime_ms: int,
-               scan_seq: int, tracker_gen: int, corrupt_sig: bool = False) -> bytes:
-    """Mint one evidence-bound V2 frame (272 bytes; 176 with `unsigned`).
+               scan_seq: int, tracker_gen: int, consumer_epoch: int,
+               corrupt_sig: bool = False) -> bytes:
+    """Mint one epoch-bound V3 frame (280 bytes; 184 with `unsigned`).
 
     The command sequence doubles as the nonce (the minter's default), which is
     what the gate wants: both must strictly advance, and this publisher
     advances `seq` once per frame.
     """
-    args = [mint, "--seed", seed, "frame-v2", "--seq", str(seq),
+    args = [mint, "--seed", seed, "frame-v3", "--seq", str(seq),
+            "--epoch", str(consumer_epoch),
             "--issued-ms", str(issued_ms), "--linear", str(linear),
             "--angular", str(angular),
             "--profile-digest", profile_digest,
@@ -145,6 +158,18 @@ def main() -> int:
         print(f"FATAL: token lifetime must be > 0 ms, got {lifetime_ms}", file=sys.stderr)
         return 2
     tracker_gen = int(os.environ.get("KIRRA_PUB_TRACKER_GEN", "1"))
+    raw_epoch = (os.environ.get("KIRRA_PUB_CONSUMER_EPOCH") or "").strip()
+    pinned_epoch = None
+    if raw_epoch:
+        try:
+            pinned_epoch = int(raw_epoch, 0)
+        except ValueError:
+            pinned_epoch = 0
+        if not 0 < pinned_epoch < (1 << 64):
+            print("FATAL: KIRRA_PUB_CONSUMER_EPOCH must be a nonzero u64 (decimal or "
+                  f"0x-hex), or unset to follow the consumer's topic. Got {raw_epoch!r}.",
+                  file=sys.stderr)
+            return 2
     # Fail fast on a nonsensical rate (Copilot #901): 0 divides, NaN/Inf breaks
     # sleep(). This script drives the guided first-run test — a bad knob must be
     # a clear error, not a crash mid-procedure.
@@ -160,11 +185,40 @@ def main() -> int:
     rclpy.init()
     node = Node("kirra_release_publisher")
     pub = node.create_publisher(UInt8MultiArray, topic, 10)
-    mode = ("UNSIGNED (expect REFUSED: MALFORMED_FRAME_176B)" if unsigned
+
+    # #1230 Part A: the consumer boot epoch every frame is signed for.
+    epoch_state = {"epoch": pinned_epoch}
+    following = pinned_epoch is None
+    if following:
+        from std_msgs.msg import UInt64
+
+        def _on_epoch(msg) -> None:
+            value = getattr(msg, "data", None)
+            if isinstance(value, int) and not isinstance(value, bool) \
+                    and 0 < value < (1 << 64):
+                if value != epoch_state["epoch"]:
+                    node.get_logger().info(f"consumer boot epoch {value:#018x}")
+                epoch_state["epoch"] = value
+
+        epoch_topic = os.environ.get("KIRRA_CONSUMER_EPOCH_TOPIC", "/kirra/consumer_epoch")
+        node.create_subscription(UInt64, epoch_topic, _on_epoch, 1)
+        deadline = time.monotonic() + 5.0
+        while epoch_state["epoch"] is None and time.monotonic() < deadline and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
+        if epoch_state["epoch"] is None:
+            print(f"FATAL: no consumer boot epoch on {epoch_topic} within 5 s — is "
+                  "kirra_motor_consumer running? (or pin KIRRA_PUB_CONSUMER_EPOCH)",
+                  file=sys.stderr)
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+            return 2
+    mode = ("UNSIGNED (expect REFUSED: MALFORMED_FRAME_184B)" if unsigned
             else "CORRUPT-SIG (expect REFUSED: SIGNATURE_INVALID)" if corrupt_sig
             else "VALID governed")
     node.get_logger().info(
-        f"publishing evidence-bound V2 {mode} frames on {topic} at {rate_hz} Hz "
+        f"publishing epoch-bound V3 {mode} frames on {topic} at {rate_hz} Hz "
+        f"epoch={epoch_state['epoch']:#018x}{' (following)' if following else ' (pinned)'} "
         f"linear={linear} angular={angular} lifetime={lifetime_ms}ms "
         f"profile={profile_digest[:16]}…"
     )
@@ -196,12 +250,14 @@ def main() -> int:
     period = 1.0 / rate_hz
     try:
         while rclpy.ok():
+            if following:
+                rclpy.spin_once(node, timeout_sec=0)  # track a consumer restart
             issued_ms = int(time.time() * 1000)  # fresh each frame
             frame = mint_frame(
                 mint, seed, seq, issued_ms, linear, angular, unsigned,
                 profile_digest=profile_digest, lifetime_ms=lifetime_ms,
                 scan_seq=scan_seq, tracker_gen=tracker_gen,
-                corrupt_sig=corrupt_sig,
+                consumer_epoch=epoch_state["epoch"], corrupt_sig=corrupt_sig,
             )
             msg = UInt8MultiArray()
             msg.data = list(frame)
