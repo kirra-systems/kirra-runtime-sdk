@@ -5,7 +5,7 @@
 This is a Rust Cargo workspace ("Kirra" — a fail-closed runtime safety governor).
 The root crate is `kirra-verifier`; sibling crates live under `crates/*`; `parko/`
 is a **separate** Cargo workspace consumed via `path =` deps. See `README.md` and
-`CLAUDE.md` for architecture; standard build/test/run commands are in `README.md`.
+`CLAUDE.md` (invariants) and `docs/KIRRA_REFERENCE.md` (architecture); standard build/test/run commands are in `README.md`.
 
 ### Toolchain (important)
 - The repo has **no `rust-toolchain.toml`** and CI uses the latest **stable** Rust.
