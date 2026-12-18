@@ -30,8 +30,11 @@
     map_id: r2-lab-v1
     pose_frame: map
     # A localized nav_msgs/Odometry: header.frame_id == map_id,
-    # child_frame_id == base_link (the same topic occy_doer's destinations use).
+    # child_frame_id == base_frame (the same topic occy_doer's destinations
+    # use). On the R2, map_pose_relay publishes it from AMCL + /odom; set
+    # base_frame to /odom's child_frame_id, the same value the relay uses.
     pose_topic: /localization/odometry
+    base_frame: base_link
     inbox_dir: /var/lib/kirra/world/inbox
     max_pose_skew_ms: 100
     min_interval_ms: 1000

@@ -39,6 +39,7 @@ setup(
             'camera_detect = kirra_safety.camera_detect:main',
             'world_sightings = kirra_safety.world_sightings:main',
             'object_detect = kirra_safety.object_detect:main',
+            'map_pose_relay = kirra_safety.map_pose_relay:main',
         ],
     },
 )
