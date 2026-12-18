@@ -1282,7 +1282,9 @@ jobs:
           # self-skip everywhere else (the root --workspace lanes absorb
           # parko-onnx as an implicit member and install no ORT runtime).
           PARKO_ONNX_REQUIRE_ORT: "1"
-        run: cargo test -p parko-onnx -- --nocapture
+        run: |
+          cargo test -p parko-onnx -- --nocapture
+          cargo test -p parko-ros2 --features onnx-backend --test detector_ort
 
       # parko-tensorrt's fail-closed test (PARK-021) moved to the weekly
       # `frozen-weekly.yml` lane with the rest of the frozen TensorRT backend
@@ -2153,8 +2155,8 @@ jobs:
         working-directory: parko
         run: |
           source /opt/ros/jazzy/setup.bash
-          cargo build -p parko-ros2 --bin parko_ros2_node --features ros2,onnx-backend
-          cargo build -p parko-ros2 --bin parko_ros2_node --features ros2,tensorrt-backend
+          cargo build -p parko-ros2 --bin parko_ros2_node --bin parko_detector_node --features ros2,onnx-backend
+          cargo build -p parko-ros2 --bin parko_ros2_node --bin parko_detector_node --features ros2,tensorrt-backend
 
   # ── Kirra Console (Next.js operator console) ─────────────────────────────
   # Typecheck + production build + headless smoke: every route must render

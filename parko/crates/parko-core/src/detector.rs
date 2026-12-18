@@ -175,7 +175,35 @@ pub fn run_detector(
         .named_tensors
         .get(&cfg.output_tensor)
         .ok_or_else(|| DetectError::MissingOutputTensor(cfg.output_tensor.clone()))?;
-    Ok(decode_detections(tensor.as_slice(), cfg))
+    // A malformed inference is not evidence of an empty scene. Keep the
+    // standalone decoder tolerant for offline use, but reject partial frames
+    // here, before the quadratic suppression pass.
+    let raw = tensor.as_slice();
+    if let Some(shape) = model.output_shapes.get(&cfg.output_tensor) {
+        let expected = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+        if expected != Some(raw.len()) {
+            return Err(DetectError::Backend(BackendError::ExecutionFailure(
+                "detector output size differs from model".into(),
+            )));
+        }
+    }
+    if cfg.stride < 6
+        || !raw.len().is_multiple_of(cfg.stride)
+        || raw.chunks_exact(cfg.stride).any(|row| {
+            !row[..6].iter().all(|v| v.is_finite())
+                || !(0.0..=1.0).contains(&row[4])
+                || (row[4] >= cfg.conf_threshold
+                    && (row[2] <= 0.0
+                        || row[3] <= 0.0
+                        || !(0.0..4294967296.0).contains(&row[5])
+                        || row[5].fract() != 0.0))
+        })
+    {
+        return Err(DetectError::Backend(BackendError::ExecutionFailure(
+            "malformed detector output".into(),
+        )));
+    }
+    Ok(decode_detections(raw, cfg))
 }
 
 #[cfg(test)]
