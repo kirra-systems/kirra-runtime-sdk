@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Remove the Kirra systemd services. Leaves /etc/kirra (your secrets) and
-# /var/lib/kirra (the verifier DB) in place by default — pass --purge to delete them.
+# /var/lib/kirra (the verifier DB and the Kirra World store) in place by default — pass --purge to delete them.
 #
 #   sudo deploy/systemd/uninstall.sh [--purge]
 set -euo pipefail
@@ -18,6 +18,17 @@ rm -f /etc/systemd/system/kirra-verifier.service \
       /etc/systemd/system/kirra-mick-chat.service \
       /etc/systemd/system/kirra.target
 rm -rf /etc/systemd/system/kirra-verifier.service.d
+# Kirra World (deploy/systemd/install_world.sh), if it was installed. The store
+# itself is under /var/lib/kirra and goes only with --purge.
+systemctl disable --now kirra-world-sighting-writer.path kirra-world-sighting-writer.service \
+  kirra-world-explain.service kirra-world-retention.service 2>/dev/null || true
+rm -f /etc/systemd/system/kirra-world-explain.service \
+      /etc/systemd/system/kirra-world-retention.service \
+      /etc/systemd/system/kirra-world-sighting-writer.service \
+      /etc/systemd/system/kirra-world-sighting-writer.path \
+      /etc/systemd/system/kirra-mick.service.d/20-kirra-world.conf \
+      /etc/systemd/system/kirra-mick-chat.service.d/20-kirra-world.conf
+rmdir /etc/systemd/system/kirra-mick.service.d /etc/systemd/system/kirra-mick-chat.service.d 2>/dev/null || true
 rm -rf /opt/kirra
 systemctl daemon-reload
 echo "removed units + /opt/kirra binaries"

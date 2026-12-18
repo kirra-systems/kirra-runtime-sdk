@@ -35,7 +35,8 @@ pub use kirra_release_token::ros_twist::{
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use kirra_release_token::ros_bound_command::{
-    issue_ros_bound_command_release, RosBoundCommandPayload,
+    issue_ros_bound_command_release, issue_ros_bound_command_v3_release, RosBoundCommandPayload,
+    RosBoundCommandPayloadV3,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -146,6 +147,50 @@ impl RosReleaseSigner {
         };
 
         let token = issue_ros_bound_command_release(&payload, &self.signing_key);
+        (payload, token)
+    }
+
+    /// #1230 Part A — mint an epoch-bound V3 release: the same V2 fields and
+    /// the same sequence/nonce counters, plus the motor consumer's per-boot
+    /// epoch, signed under the V3 domains. A consumer that restarted since the
+    /// epoch was published refuses the token structurally.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_bound_v3(
+        &self,
+        linear_mps: f64,
+        angular_rad_s: f64,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+        scan_sequence: u64,
+        camera_sequence: Option<u64>,
+        tracker_generation: u64,
+        profile_digest: [u8; 32],
+        evidence_digest: [u8; 32],
+        proposal_digest: [u8; 32],
+        consumer_epoch: std::num::NonZeroU64,
+    ) -> (RosBoundCommandPayloadV3, ReleaseToken) {
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let nonce = self.nonce.fetch_add(1, Ordering::Relaxed) + 1;
+
+        let payload = RosBoundCommandPayloadV3 {
+            bound: RosBoundCommandPayload {
+                sequence,
+                nonce,
+                issued_at_ms,
+                expires_at_ms,
+                linear_mps,
+                angular_rad_s,
+                scan_sequence,
+                camera_sequence,
+                tracker_generation,
+                profile_digest,
+                evidence_digest,
+                proposal_digest,
+            },
+            consumer_epoch: consumer_epoch.get(),
+        };
+
+        let token = issue_ros_bound_command_v3_release(&payload, &self.signing_key);
         (payload, token)
     }
 

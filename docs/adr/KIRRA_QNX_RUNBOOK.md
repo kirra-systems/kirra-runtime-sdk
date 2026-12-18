@@ -61,7 +61,8 @@ script's first path — a direct `rustc --target` cross-build — is used instea
 nightly/rust-src are not needed. The script tries direct first, then build-std.)
 
 > **WS-5.1 — this recipe is now a pipeline.** CI cross-builds the judge for
-> BOTH qnx800 tuples on every PR (`qnx-governor-artifact` job), and every
+> BOTH qnx800 tuples weekly (`qnx-governor-artifact` job in
+> `frozen-weekly.yml`; the QNX lane is frozen, see `docs/FROZEN.md`), and every
 > release ships `kirra-<version>-qnx800-judge.tar.gz` (staticlibs + the
 > `kirra_ffi.h` ABI + a provenance manifest) through the SHA256SUMS + cosign
 > chain. Entry point: `scripts/build_qnx_judge_artifact.sh` — stable +

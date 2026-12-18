@@ -4,7 +4,7 @@
 **Cross-refs:** `REQUIREMENTS_TRACEABILITY.md` (SG-015), `src/bin/kirra_verifier_service.rs`
 (router construction), `src/security.rs` (`admin_token_ok`, `constant_time_compare`),
 `src/gateway/policy_layer.rs` (`enforce_posture_routing`, `is_posture_exempt`),
-CLAUDE.md "Route Authorization Matrix".
+`docs/KIRRA_REFERENCE.md` "Route Authorization Matrix".
 
 ---
 

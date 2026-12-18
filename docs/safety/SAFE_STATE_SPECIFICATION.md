@@ -343,7 +343,7 @@ RESOLVED (below), the Hiwonder half remains open:
      platform. This is verified in-process today (unit + the
      `governor_closes_loop_proof` axis); hardware bring-up is separate and
      remains blocked on the hardware.
-  3. **#49 ↔ #92 scope overlap.** Triage (`docs/ISSUE_TRIAGE_2026-06-01.md`)
+  3. **#49 ↔ #92 scope overlap.** Triage (`docs/archive/ISSUE_TRIAGE_2026-06-01.md`)
      flags overlap between #49 (ROS2 cmd_vel wiring) and #92 (Occy Governor
      trajectory check). The overlap is unaffected by — and orthogonal to —
      the Degraded behavior change here.

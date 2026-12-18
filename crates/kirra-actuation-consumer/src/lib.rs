@@ -32,7 +32,7 @@ pub mod enrollment;
 
 pub use kirra_release_token::ros_bound_command::{
     RosBoundCommandGate, RosBoundCommandPayload, RosBoundCommandRefusal,
-    ROS_BOUND_COMMAND_PAYLOAD_LEN,
+    ROS_BOUND_COMMAND_PAYLOAD_LEN, ROS_BOUND_COMMAND_V3_PAYLOAD_LEN,
 };
 pub use kirra_release_token::ros_twist::{
     RosReleaseGate, RosReleaseRefusal, RosTwistPayload, ROS_TWIST_PAYLOAD_LEN,
@@ -244,6 +244,13 @@ pub struct BoundRefusalBreakdown {
     /// predates-boot = a restart happened and pre-boot traffic is being
     /// correctly discarded.
     pub token_predates_boot: u64,
+    /// #1230 Part A: a V3 token signed for a different consumer epoch — minted
+    /// for a previous process (a restart happened) or another consumer.
+    /// Structural, clock-independent.
+    pub token_epoch_mismatch: u64,
+    /// #1230 Part A: an epoch-less V2 frame reached an epoch-armed consumer
+    /// (refused outright: admitting it would be a downgrade around the epoch).
+    pub epoch_binding_required: u64,
     pub expired: u64,
     pub lifetime_too_long: u64,
     pub sequence_not_advanced: u64,
@@ -265,6 +272,8 @@ impl BoundRefusalBreakdown {
             RosBoundCommandRefusal::Undecodable(_) => self.undecodable += 1,
             RosBoundCommandRefusal::FutureIssued { .. } => self.future_issued += 1,
             RosBoundCommandRefusal::TokenPredatesBoot { .. } => self.token_predates_boot += 1,
+            RosBoundCommandRefusal::TokenEpochMismatch { .. } => self.token_epoch_mismatch += 1,
+            RosBoundCommandRefusal::EpochBindingRequired => self.epoch_binding_required += 1,
             RosBoundCommandRefusal::Expired { .. } => self.expired += 1,
             RosBoundCommandRefusal::LifetimeTooLong { .. } => self.lifetime_too_long += 1,
             RosBoundCommandRefusal::SequenceNotAdvanced { .. } => self.sequence_not_advanced += 1,
@@ -283,6 +292,9 @@ impl BoundRefusalBreakdown {
             + self.signature_invalid
             + self.undecodable
             + self.future_issued
+            + self.token_predates_boot
+            + self.token_epoch_mismatch
+            + self.epoch_binding_required
             + self.expired
             + self.lifetime_too_long
             + self.sequence_not_advanced
@@ -576,16 +588,84 @@ impl<S: MotorSerial> BoundMotorConsumer<S> {
         })
     }
 
+    /// #1230 Part A — an epoch-armed consumer. `consumer_epoch` is this
+    /// process's per-boot epoch (drawn once at startup from the OS random
+    /// generator by the caller, never persisted, never reused). The consumer
+    /// then admits ONLY V3 frames signed for that epoch
+    /// ([`Self::on_bound_frame_v3`]) and refuses every V2 frame with
+    /// `EpochBindingRequired`.
+    pub fn new_epoch_bound(
+        governor_vk: VerifyingKey,
+        expected_profile_digest: [u8; 32],
+        maximum_token_lifetime_ms: u64,
+        boot_wall_ms: u64,
+        consumer_epoch: core::num::NonZeroU64,
+        cfg: ConsumerConfig,
+        serial: S,
+    ) -> Result<Self, ConfigError> {
+        let mut consumer = Self::new(
+            governor_vk,
+            expected_profile_digest,
+            maximum_token_lifetime_ms,
+            boot_wall_ms,
+            cfg,
+            serial,
+        )?;
+        consumer.gate = RosBoundCommandGate::new_epoch_bound(
+            governor_vk,
+            expected_profile_digest,
+            maximum_token_lifetime_ms,
+            boot_wall_ms,
+            consumer_epoch,
+        );
+        Ok(consumer)
+    }
+
+    /// The epoch this consumer publishes for the governor to bind, or `None`
+    /// for a V2-only consumer.
+    #[must_use]
+    pub fn consumer_epoch(&self) -> Option<core::num::NonZeroU64> {
+        self.gate.consumer_epoch()
+    }
+
     /// Ingest one 176-byte V2 evidence-bound command and optional 96-byte token.
     ///
-    /// Only a complete `RosBoundCommandGate` pass can reach `MotorSerial`.
+    /// Only a complete `RosBoundCommandGate` pass can reach `MotorSerial`. On
+    /// an epoch-armed consumer every V2 frame is refused.
     pub fn on_bound_frame(
         &mut self,
         payload_bytes: &[u8; ROS_BOUND_COMMAND_PAYLOAD_LEN],
         token: Option<&ReleaseToken>,
         now_ms: u64,
     ) -> BoundFrameOutcome {
-        match self.gate.release(payload_bytes, token, now_ms) {
+        let result = self.gate.release(payload_bytes, token, now_ms);
+        self.settle(result, now_ms)
+    }
+
+    /// #1230 Part A — ingest one 184-byte V3 (epoch-bound) command and
+    /// optional 96-byte token. Same chokepoint semantics as V2: only a full
+    /// gate pass, including the epoch match, can reach `MotorSerial`.
+    pub fn on_bound_frame_v3(
+        &mut self,
+        payload_bytes: &[u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN],
+        token: Option<&ReleaseToken>,
+        now_ms: u64,
+    ) -> BoundFrameOutcome {
+        let result = self
+            .gate
+            .release_v3(payload_bytes, token, now_ms)
+            .map(|released| released.bound);
+        self.settle(result, now_ms)
+    }
+
+    /// Shared post-gate handling: a pass feeds liveness and writes the exact
+    /// signed twist; a refusal is counted and never feeds liveness.
+    fn settle(
+        &mut self,
+        result: Result<RosBoundCommandPayload, RosBoundCommandRefusal>,
+        now_ms: u64,
+    ) -> BoundFrameOutcome {
+        match result {
             Ok(released) => {
                 self.last_valid_at_ms = Some(now_ms);
                 self.state = DriveState::Driving {
@@ -1171,5 +1251,100 @@ mod tests {
         let n = m.serial.writes.len();
         m.on_tick(10_600);
         assert_eq!(m.serial.writes.len(), n);
+    }
+
+    // ------------------------------------------------------------------
+    // #1230 Part A — epoch-armed consumer
+    // ------------------------------------------------------------------
+
+    const EPOCH: u64 = 0x0123_4567_89AB_CDEF;
+
+    fn epoch_consumer(epoch: u64) -> BoundMotorConsumer<RecordingSerial> {
+        BoundMotorConsumer::new_epoch_bound(
+            sk().verifying_key(),
+            TEST_PROFILE_DIGEST,
+            200,
+            0,
+            core::num::NonZeroU64::new(epoch).unwrap(),
+            cfg(),
+            RecordingSerial::default(),
+        )
+        .unwrap()
+    }
+
+    fn v3_frame(
+        epoch: u64,
+        sequence: u64,
+        nonce: u64,
+        issued: u64,
+    ) -> ([u8; ROS_BOUND_COMMAND_V3_PAYLOAD_LEN], ReleaseToken) {
+        use kirra_release_token::ros_bound_command::{
+            issue_ros_bound_command_v3_release, RosBoundCommandPayloadV3,
+        };
+        let p = RosBoundCommandPayloadV3 {
+            bound: bound_payload(sequence, nonce, issued, 0.4),
+            consumer_epoch: epoch,
+        };
+        (p.encode(), issue_ros_bound_command_v3_release(&p, &sk()))
+    }
+
+    #[test]
+    fn epoch_armed_consumer_drives_only_on_its_own_epoch() {
+        let mut c = epoch_consumer(EPOCH);
+        assert_eq!(c.consumer_epoch().map(|e| e.get()), Some(EPOCH));
+
+        // A token for a previous process's epoch: refused, nothing written.
+        let (old, old_token) = v3_frame(EPOCH ^ 1, 10, 10, 10_000);
+        assert!(matches!(
+            c.on_bound_frame_v3(&old, Some(&old_token), 10_050),
+            BoundFrameOutcome::Refused(RosBoundCommandRefusal::TokenEpochMismatch { .. })
+        ));
+        assert!(c.serial().writes.is_empty());
+
+        // The first token for THIS epoch releases (no bootstrap deadlock).
+        let (own, own_token) = v3_frame(EPOCH, 11, 11, 10_000);
+        assert!(matches!(
+            c.on_bound_frame_v3(&own, Some(&own_token), 10_060),
+            BoundFrameOutcome::Released { sequence: 11, .. }
+        ));
+        assert_eq!(c.serial().writes, vec![(0.4, 0.1)]);
+
+        let h = c.health();
+        assert_eq!(h.refusals.token_epoch_mismatch, 1);
+        assert_eq!(c.refusal_count(), 1, "epoch refusals count in the total");
+    }
+
+    #[test]
+    fn epoch_armed_consumer_refuses_v2_and_counts_it() {
+        let mut c = epoch_consumer(EPOCH);
+        let p = bound_payload(10, 10, 10_000, 0.4);
+        let token = issue_ros_bound_command_release(&p, &sk());
+        assert_eq!(
+            c.on_bound_frame(&p.encode(), Some(&token), 10_050),
+            BoundFrameOutcome::Refused(RosBoundCommandRefusal::EpochBindingRequired)
+        );
+        assert!(c.serial().writes.is_empty());
+        assert_eq!(c.health().refusals.epoch_binding_required, 1);
+        assert_eq!(c.refusal_count(), 1);
+    }
+
+    /// `total()` previously omitted `token_predates_boot`, so a restart storm
+    /// was invisible in the aggregate refusal count. Pinned here.
+    #[test]
+    fn predates_boot_refusals_count_in_the_total() {
+        let mut c = BoundMotorConsumer::new(
+            sk().verifying_key(),
+            TEST_PROFILE_DIGEST,
+            200,
+            20_000,
+            cfg(),
+            RecordingSerial::default(),
+        )
+        .unwrap();
+        let p = bound_payload(10, 10, 10_000, 0.4);
+        let token = issue_ros_bound_command_release(&p, &sk());
+        let _ = c.on_bound_frame(&p.encode(), Some(&token), 20_050);
+        assert_eq!(c.health().refusals.token_predates_boot, 1);
+        assert_eq!(c.refusal_count(), 1);
     }
 }

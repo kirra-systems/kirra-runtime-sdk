@@ -44,6 +44,9 @@ ed25519-dalek = { version = "3" }
 # Python re-implementation would be a third dialect that nothing differentially
 # tests against `wire.cpp` or against this one.
 kirra-r2cp = { path = "../kirra-r2cp" }
+# #1230 Part A: the per-boot consumer epoch is drawn from the OS CSPRNG inside
+# Rust (never chosen by the Python caller). Already in the lockfile.
+getrandom = "0.3"
 
 [dev-dependencies]
 nix = { version = "0.31.3", features = ["term", "poll"] }

@@ -37,17 +37,15 @@ governed.
 | Stable local conversation | **Implemented / Tested** | Local Ollama; deterministic identity and memory routes; sentence-safe output |
 | Governed explicit motion | **Implemented / Tested** | Text → typed intent → doer → checker → release token → verifying consumer |
 | Semantic destination admission | **Implemented / Tested** | Language picks the destination *type*; a trusted resolver picks the coordinates → [`docs/hardware/R2_DESTINATIONS.md`](docs/hardware/R2_DESTINATIONS.md) |
-| **Frame-aware governed destination bridge** | **Planned** | The grounded-destination latch exists; the frame-aware consumer that would let it drive does not. Must reject unknown or mismatched `map_id`, stale sequence, duplicate sequence, unsupported frame, route metadata mistaken for a complete route, and a missing map↔planner transform |
+| Frame-aware governed destination bridge | **Named places tested in simulation** | Uses fresh map-to-base localization, cancels on localization loss, and drives through the existing checker and signed motor consumer. |
 | Trusted world-state inputs | **Partial** | Perception and registry paths implemented; broader world state in progress |
 | Robot installer | **Implemented** | [`robot/install/`](robot/install/), [`deploy/systemd/install.sh`](deploy/systemd/install.sh) |
 | Diagnostics | **Implemented** | [`robot/doctor/`](robot/doctor/), [`docs/diagnostics.md`](docs/diagnostics.md) |
 | Hardware verification | **In progress** | Rosmaster R2 + Jetson Orin NX reference → [`docs/hardware/RABBIT_BRINGUP_RUNBOOK.md`](docs/hardware/RABBIT_BRINGUP_RUNBOOK.md) |
 
-> **Honest status.** Voice-to-destination today performs **resolution and
-> admission**, not completed navigation. A spoken destination resolves to a
-> trusted pose and is admitted by the checker; the bridge that would carry it
-> to the wheels is the planned work above. Do not read the implemented rows as
-> "the robot drives where you tell it."
+> The workbench trip starts at the transcript boundary in a simulated room.
+> Physical R2 navigation, final docking orientation and multi-room routing
+> still need separate verification.
 
 ---
 

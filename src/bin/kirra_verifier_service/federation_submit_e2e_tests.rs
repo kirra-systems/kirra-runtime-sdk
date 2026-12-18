@@ -148,14 +148,20 @@ async fn replayed_nonce_is_rejected() {
     register(&svc, "ctrl-a", &sk);
     let report = signed_report(&sk, "ctrl-a", "lidar_front", "nonce-dup", Some(1));
 
-    let (_, first) = submit(svc.clone(), report.clone()).await;
+    let (_, first) = submit(svc.clone(), report).await;
     assert_eq!(
         first["accepted"],
         serde_json::json!(true),
         "first submit must be accepted: {first}"
     );
 
-    let (_, second) = submit(svc.clone(), report).await;
+    // #1226: re-sign the SAME nonce with a fresh `issued_at_ms` rather than
+    // resubmitting the original bytes. A >= 5 s host stall between the two
+    // submits otherwise ages the original out of the replay window, so it is
+    // rejected for the wrong reason. A freshly-stamped, validly-signed report
+    // isolates the nonce burn as the ONLY thing that can reject it.
+    let replay = signed_report(&sk, "ctrl-a", "lidar_front", "nonce-dup", Some(1));
+    let (_, second) = submit(svc.clone(), replay).await;
     assert_eq!(second["accepted"], serde_json::json!(false));
     assert_eq!(
         second["reason"],

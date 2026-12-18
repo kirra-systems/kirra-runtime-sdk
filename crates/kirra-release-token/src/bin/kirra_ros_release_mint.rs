@@ -3,7 +3,11 @@
 //! emits either wire format:
 //!   `frame`    — V1, signed `payload(32) || token(96)` (128 bytes).
 //!   `frame-v2` — evidence-bound V2, signed `payload(176) || token(96)`
-//!                (272 bytes) — the format the live R2 motor consumer accepts.
+//!                (272 bytes).
+//!   `frame-v3` — epoch-bound V3 (#1230 Part A), signed `payload(184) ||
+//!                token(96)` (280 bytes) — the format the live, epoch-armed
+//!                R2 motor consumer accepts. Same flags as `frame-v2` plus a
+//!                REQUIRED `--epoch N` (the consumer's published boot epoch).
 //! Both can also emit the bare unsigned payload with `--no-token`.
 //!
 //! Why this exists: the Python consumer must NEVER hold a signing key or
@@ -50,7 +54,8 @@
 
 use ed25519_dalek::SigningKey;
 use kirra_release_token::ros_bound_command::{
-    issue_ros_bound_command_release, RosBoundCommandPayload,
+    issue_ros_bound_command_release, issue_ros_bound_command_v3_release, RosBoundCommandPayload,
+    RosBoundCommandPayloadV3,
 };
 use kirra_release_token::ros_twist::{issue_ros_release, RosTwistPayload};
 
@@ -67,7 +72,47 @@ const DEFAULT_PROPOSAL_DIGEST_HEX: &str =
 /// is given. Matches the verifier's ROS_BOUND_RELEASE_LIFETIME_MS.
 const DEFAULT_LIFETIME_MS: u64 = 200;
 
-const SUBCOMMANDS: [&str; 3] = ["pubkey", "frame", "frame-v2"];
+const SUBCOMMANDS: [&str; 4] = ["pubkey", "frame", "frame-v2", "frame-v3"];
+
+/// The evidence-bound V2 fields from the CLI flags (shared by `frame-v2` and
+/// `frame-v3`, so the two can never drift in what they mint).
+fn bound_payload_from_args(args: &[String]) -> RosBoundCommandPayload {
+    let sequence = req_u64(args, "--seq");
+    let issued_at_ms = req_u64(args, "--issued-ms");
+
+    // Expiry: --expires-ms is absolute and wins; --lifetime-ms is
+    // relative to issued_at_ms; neither → the verifier's default.
+    // Both together is a contradiction, not a precedence puzzle.
+    let expires_at_ms = match (
+        opt_u64(args, "--expires-ms"),
+        opt_u64(args, "--lifetime-ms"),
+    ) {
+        (Some(_), Some(_)) => die("pass --expires-ms OR --lifetime-ms, not both"),
+        (Some(absolute), None) => absolute,
+        (None, Some(lifetime)) => issued_at_ms.saturating_add(lifetime),
+        (None, None) => issued_at_ms.saturating_add(DEFAULT_LIFETIME_MS),
+    };
+
+    RosBoundCommandPayload {
+        sequence,
+        // Sequence and nonce must BOTH strictly advance, so tying the
+        // nonce to the sequence is the natural bench behaviour; an
+        // explicit --nonce covers the nonce-replay negative test.
+        nonce: opt_u64(args, "--nonce").unwrap_or(sequence),
+        issued_at_ms,
+        expires_at_ms,
+        linear_mps: req_f64(args, "--linear"),
+        angular_rad_s: req_f64(args, "--angular"),
+        scan_sequence: opt_u64(args, "--scan-seq").unwrap_or(1),
+        // Absent → None (the "no camera contribution" encoding).
+        camera_sequence: opt_u64(args, "--camera-seq"),
+        tracker_generation: opt_u64(args, "--tracker-gen").unwrap_or(1),
+        // Required: must equal the consumer's pinned digest.
+        profile_digest: hex_to_32(&req(args, "--profile-digest"), "--profile-digest"),
+        evidence_digest: opt_hex_32(args, "--evidence-digest", DEFAULT_EVIDENCE_DIGEST_HEX),
+        proposal_digest: opt_hex_32(args, "--proposal-digest", DEFAULT_PROPOSAL_DIGEST_HEX),
+    }
+}
 
 fn die(msg: &str) -> ! {
     eprintln!("kirra_ros_release_mint: {msg}");
@@ -185,50 +230,7 @@ fn main() {
             println!("{}", hex_line(&frame));
         }
         Some("frame-v2") => {
-            let sequence = req_u64(&args, "--seq");
-            let issued_at_ms = req_u64(&args, "--issued-ms");
-
-            // Expiry: --expires-ms is absolute and wins; --lifetime-ms is
-            // relative to issued_at_ms; neither → the verifier's default.
-            // Both together is a contradiction, not a precedence puzzle.
-            let expires_at_ms = match (
-                opt_u64(&args, "--expires-ms"),
-                opt_u64(&args, "--lifetime-ms"),
-            ) {
-                (Some(_), Some(_)) => die("pass --expires-ms OR --lifetime-ms, not both"),
-                (Some(absolute), None) => absolute,
-                (None, Some(lifetime)) => issued_at_ms.saturating_add(lifetime),
-                (None, None) => issued_at_ms.saturating_add(DEFAULT_LIFETIME_MS),
-            };
-
-            let payload = RosBoundCommandPayload {
-                sequence,
-                // Sequence and nonce must BOTH strictly advance, so tying the
-                // nonce to the sequence is the natural bench behaviour; an
-                // explicit --nonce covers the nonce-replay negative test.
-                nonce: opt_u64(&args, "--nonce").unwrap_or(sequence),
-                issued_at_ms,
-                expires_at_ms,
-                linear_mps: req_f64(&args, "--linear"),
-                angular_rad_s: req_f64(&args, "--angular"),
-                scan_sequence: opt_u64(&args, "--scan-seq").unwrap_or(1),
-                // Absent → None (the "no camera contribution" encoding).
-                camera_sequence: opt_u64(&args, "--camera-seq"),
-                tracker_generation: opt_u64(&args, "--tracker-gen").unwrap_or(1),
-                // Required: must equal the consumer's pinned digest.
-                profile_digest: hex_to_32(&req(&args, "--profile-digest"), "--profile-digest"),
-                evidence_digest: opt_hex_32(
-                    &args,
-                    "--evidence-digest",
-                    DEFAULT_EVIDENCE_DIGEST_HEX,
-                ),
-                proposal_digest: opt_hex_32(
-                    &args,
-                    "--proposal-digest",
-                    DEFAULT_PROPOSAL_DIGEST_HEX,
-                ),
-            };
-
+            let payload = bound_payload_from_args(&args);
             let mut frame: Vec<u8> = payload.encode().to_vec();
             append_token(
                 &mut frame,
@@ -237,6 +239,21 @@ fn main() {
             );
             println!("{}", hex_line(&frame));
         }
-        _ => die("expected a subcommand: `pubkey`, `frame` or `frame-v2`"),
+        Some("frame-v3") => {
+            // Required: the consumer's published boot epoch. A defaulted
+            // epoch would mint frames the consumer refuses as a mismatch.
+            let payload = RosBoundCommandPayloadV3 {
+                bound: bound_payload_from_args(&args),
+                consumer_epoch: req_u64(&args, "--epoch"),
+            };
+            let mut frame: Vec<u8> = payload.encode().to_vec();
+            append_token(
+                &mut frame,
+                &args,
+                issue_ros_bound_command_v3_release(&payload, &sk).to_bytes(),
+            );
+            println!("{}", hex_line(&frame));
+        }
+        _ => die("expected a subcommand: `pubkey`, `frame`, `frame-v2` or `frame-v3`"),
     }
 }

@@ -136,8 +136,8 @@ pub fn load_server_config(
     let certs = load_cert_chain(cert_path)?;
     let key = load_private_key(key_path)?;
 
-    // Explicit ring provider — no dependence on a process-global default provider,
-    // and aws-lc-rs is never referenced.
+    // Explicit ring provider — no process-global default; aws-lc-rs never referenced.
+    #[allow(deprecated)] // rustls 0.23.48 deprecates ring (no PQ); sole successor is aws-lc-rs.
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

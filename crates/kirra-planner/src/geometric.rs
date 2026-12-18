@@ -205,6 +205,9 @@ pub struct GeometricPlannerConfig {
     /// guide is used unchanged (byte-identical). KIRRA still bounds containment + kinematics; a
     /// candidate is bounded to keep the footprint inside the corridor.
     pub joint_path_optimize: bool,
+    /// Approach a forward localized place along a curve tangent to the ego heading.
+    /// Only changes the proposed path. The checker still uses the lidar corridor.
+    pub approach_place: bool,
 }
 
 impl Default for GeometricPlannerConfig {
@@ -245,6 +248,7 @@ impl Default for GeometricPlannerConfig {
             max_steering_rate_rads: 0.4,
             wheelbase_m: 2.7,
             joint_path_optimize: false,
+            approach_place: false,
         }
     }
 }
@@ -944,7 +948,44 @@ impl Planner for GeometricPlanner {
 
         // Guide path: corridor centerline if usable, else a straight ego→goal line.
         let center = centerline_from(input.map.left_boundary(), input.map.right_boundary());
-        let raw_guide: Vec<(f64, f64)> = if center.len() >= 2 {
+        let raw_guide: Vec<(f64, f64)> = if self.cfg.approach_place {
+            let pose = input.ego.pose;
+            let dx = input.goal.target.x_m - pose.x_m;
+            let dy = input.goal.target.y_m - pose.y_m;
+            let (sin, cos) = pose.heading_rad.sin_cos();
+            let ahead = dx * cos + dy * sin;
+            if ahead <= 0.0 {
+                return PlanOutput::safe_stop(pose);
+            }
+            // Quadratic Bezier with its middle control point half the forward
+            // distance along the current heading. Sample only a proposed guide.
+            let mut guide: Vec<_> = (0..=16)
+                .map(|i| {
+                    let t = f64::from(i) / 16.0;
+                    let tangent = (1.0 - t) * t * ahead;
+                    (
+                        pose.x_m + tangent * cos + t * t * dx,
+                        pose.y_m + tangent * sin + t * t * dy,
+                    )
+                })
+                .collect();
+            // Project obstacles beyond the destination to their own stations.
+            // A guide ending at the goal projects a distant wall onto the goal.
+            let tx = dx - 0.5 * ahead * cos;
+            let ty = dy - 0.5 * ahead * sin;
+            let length = tx.hypot(ty);
+            let extent = input.objects.iter().fold(1.0_f64, |extent, obj| {
+                extent.max(
+                    (obj.pos.x_m - input.goal.target.x_m)
+                        .hypot(obj.pos.y_m - input.goal.target.y_m),
+                )
+            });
+            guide.push((
+                input.goal.target.x_m + extent * tx / length,
+                input.goal.target.y_m + extent * ty / length,
+            ));
+            guide
+        } else if center.len() >= 2 {
             center
         } else {
             vec![
@@ -1166,7 +1207,14 @@ impl Planner for GeometricPlanner {
 
         // Arrived, blocked too close to advance, or the mode admits no forward
         // speed → HOLD (never re-accelerate, never creep into the gap).
-        if dist <= self.cfg.goal_tolerance_m || target <= STOP_EPSILON_MPS {
+        // The reference car stops within half a metre. A named robot place
+        // needs a finer arrival window. Keep all obstacle/yield gaps intact.
+        let tolerance = if self.cfg.approach_place && matches!(limit_kind, LimitKind::Goal) {
+            self.cfg.goal_tolerance_m.min(0.12)
+        } else {
+            self.cfg.goal_tolerance_m
+        };
+        if dist <= tolerance || target <= STOP_EPSILON_MPS {
             return PlanOutput::safe_stop(input.ego.pose);
         }
 
@@ -1210,7 +1258,7 @@ impl Planner for GeometricPlanner {
             });
 
             let remaining = dist - s;
-            if remaining <= self.cfg.goal_tolerance_m {
+            if remaining <= tolerance {
                 reached = true;
                 break;
             }
