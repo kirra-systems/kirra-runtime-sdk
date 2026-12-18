@@ -383,21 +383,22 @@ def lanemap_stays_deleted() -> bool:
     return ok
 
 
-def measured_cases_are_still_orphans() -> bool:
-    """The two retained cases must be reported as orphans by the REAL gate.
+def measured_cases_match_production_wiring() -> bool:
+    """Keep the real-tree controls alongside the wrapped re-export fixtures.
 
-    Fixtures prove the rules work on shapes; this proves they work on the tree
-    they were measured against. Without it, a rule could be correct in miniature
-    and still not fire on the module that motivated it.
+    The detector node now consumes both core modules. PointCloud2 still has
+    no node caller and remains the negative control for rule A.
     """
     ok = True
     orphs = set(G.find_orphans())
-    for mod, rule in (
-        ("parko_ros2::pointcloud2_shim", "A"),
-        ("parko_core::backend_selector", "B"),
+    for mod, expected in (
+        ("parko_ros2::pointcloud2_shim", True),
+        ("parko_core::backend_selector", False),
+        ("parko_core::detector", False),
     ):
-        hit = mod in orphs
-        print(f"  {'PASS' if hit else 'FAIL'}  {mod} is an orphan (rule {rule})")
+        hit = (mod in orphs) == expected
+        state = "an orphan" if expected else "consumed"
+        print(f"  {'PASS' if hit else 'FAIL'}  {mod} is {state}")
         ok = ok and hit
     return ok
 
@@ -408,7 +409,7 @@ def main() -> int:
     results.extend(rule_a_cases())
     results.extend(rule_b_cases())
     results.append(lanemap_stays_deleted())
-    results.append(measured_cases_are_still_orphans())
+    results.append(measured_cases_match_production_wiring())
 
     results.append(
         case(

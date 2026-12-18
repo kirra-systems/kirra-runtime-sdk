@@ -323,6 +323,42 @@ mod tests {
     }
 
     #[test]
+    fn live_detector_rejects_partial_or_invalid_observations() {
+        let inputs = TensorBatch {
+            named_tensors: HashMap::new(),
+            metadata: HashMap::new(),
+        };
+        let run = |raw: Vec<f32>, stride: usize, expected: usize| {
+            let out = HashMap::from([("detections".to_string(), raw)]);
+            let backend = MockBackend::new(out, BackendDescriptor::Cpu);
+            let mut model = backend.load_model("test").unwrap();
+            model
+                .output_shapes
+                .insert("detections".into(), vec![expected]);
+            let config = DetectorConfig { stride, ..cfg() };
+            run_detector(&backend, &model, &inputs, &config)
+        };
+        let valid = vec![1.0, 1.0, 2.0, 2.0, 0.9, 2.0];
+        assert!(run(valid.clone(), 6, 12).is_err());
+        assert!(run(valid.clone(), 0, 6).is_err());
+        assert!(run(valid.clone(), 7, 6).is_err());
+        for (index, value) in [
+            (0, f32::NAN),
+            (2, 0.0),
+            (3, -1.0),
+            (4, 1.1),
+            (5, -1.0),
+            (5, 0.5),
+            (5, 4294967296.0),
+        ] {
+            let mut row = valid.clone();
+            row[index] = value;
+            assert!(run(row, 6, 6).is_err());
+        }
+        assert!(run(vec![0.0; 6], 6, 6).unwrap().is_empty());
+    }
+
+    #[test]
     fn run_detector_fails_closed_on_a_missing_output_tensor() {
         let mut out = HashMap::new();
         out.insert("something_else".to_string(), vec![0.0_f32; 6]);

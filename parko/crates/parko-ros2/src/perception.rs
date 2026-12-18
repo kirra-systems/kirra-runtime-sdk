@@ -58,8 +58,12 @@ impl Detector {
         budget_ms: u64,
     ) -> Result<Value, BackendError> {
         let sample: Value = serde_json::from_str(message).map_err(|_| invalid("invalid JSON"))?;
-        let id = sample["frame_id"].as_u64().ok_or_else(|| invalid("frame_id"))?;
-        let stamp = sample["stamp_ms"].as_u64().ok_or_else(|| invalid("stamp_ms"))?;
+        let id = sample["frame_id"]
+            .as_u64()
+            .ok_or_else(|| invalid("frame_id"))?;
+        let stamp = sample["stamp_ms"]
+            .as_u64()
+            .ok_or_else(|| invalid("stamp_ms"))?;
         let fresh = || {
             stamp != 0
                 && now_ms()
