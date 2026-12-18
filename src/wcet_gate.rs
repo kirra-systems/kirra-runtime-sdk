@@ -390,12 +390,20 @@ mod ci_gate_tests {
     ///  1. target p99.9 under `GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS` → pass
     ///     (unchanged from the old absolute gate; a quiet runner never needs the
     ///     baseline);
-    ///  2. over it, the run is excused as noise ONLY if the target/baseline median
-    ///     ratio is within `DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI` AND the target
-    ///     p99.9 is under `DEPLOYED_SHAPE_NOISE_CEILING_MICROS`. The ceiling bounds
-    ///     what the baseline can excuse, so a regression that slows the baseline
-    ///     too (a serde_json-wide blowup) cannot hide behind it;
+    ///  2. over it, the run is excused as noise ONLY if ALL of:
+    ///     * the target/baseline MEDIAN ratio is within
+    ///       `DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI` (steady-state cost unchanged);
+    ///     * the target/baseline p99.9 ratio is within the same limit — the
+    ///       baseline's tail must CORROBORATE the noise. Without this, a
+    ///       target-only tail regression (e.g. 0.2% of calls hitting a 5 ms lock
+    ///       wait) leaves the median untouched and would be excused;
+    ///     * the target p99.9 is under `DEPLOYED_SHAPE_NOISE_CEILING_MICROS`, which
+    ///       bounds what the baseline can excuse, so a regression that slows the
+    ///       baseline too (a serde_json-wide blowup) cannot hide behind it;
     ///  3. anything else fails.
+    ///
+    /// The decision itself is the pure `deployed_shape_gate_decision`, pinned by
+    /// deterministic synthetic-distribution tests below.
     fn assert_deployed_shape_under_budget_vs_baseline(
         name: &str,
         target: SampleStats,
@@ -421,30 +429,129 @@ mod ci_gate_tests {
             ratio_milli % 1000,
             GOVERNOR_VERDICT_WCET_TARGET_MICROS,
         );
-        if p999_us < threshold_us {
-            return;
+        let tail_ratio_milli = target.p999_ns.saturating_mul(1000) / baseline.p999_ns.max(1);
+        match deployed_shape_gate_decision(target, baseline) {
+            DeployedShapeGate::UnderThreshold => {}
+            DeployedShapeGate::ExcusedAsNoise => println!(
+                "NOTE {name}: p99.9 {p999_us}us is over the {threshold_us}us threshold, but \
+                 the same-run baseline's tail inflated with it (p99.9 ratio {}.{:03}), the \
+                 median cost relative to it is unchanged, and the tail is under the {}us \
+                 ceiling: runner noise, not a regression.",
+                tail_ratio_milli / 1000,
+                tail_ratio_milli % 1000,
+                DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+            ),
+            DeployedShapeGate::Regression => panic!(
+                "GOVERNOR LATENCY REGRESSION on {name}: p99.9 {p999_us}us exceeds CI \
+                 threshold {threshold_us}us and is NOT explained by runner noise \
+                 (target/baseline median ratio {}.{:03}, p99.9 ratio {}.{:03}, limit {}.{:03} \
+                 for both; p99.9 noise ceiling {}us). The typed deserializer or the verdict \
+                 path got slower relative to an identical-bytes serde_json::Value round-trip \
+                 measured in the same window. Investigate before merging. (Host-indicative \
+                 regression gate, NOT certified WCET.)",
+                ratio_milli / 1000,
+                ratio_milli % 1000,
+                tail_ratio_milli / 1000,
+                tail_ratio_milli % 1000,
+                DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI / 1000,
+                DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI % 1000,
+                DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+            ),
         }
-        let ratio_ok = ratio_milli <= DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI;
+    }
+
+    /// Outcome of the deployed-shape gate (see
+    /// `assert_deployed_shape_under_budget_vs_baseline` for the rules).
+    #[derive(Debug, PartialEq, Eq)]
+    enum DeployedShapeGate {
+        UnderThreshold,
+        ExcusedAsNoise,
+        Regression,
+    }
+
+    /// Pure decision for the deployed-shape gate. Integer-only; fails closed (any
+    /// condition not proven → `Regression`).
+    fn deployed_shape_gate_decision(
+        target: SampleStats,
+        baseline: SampleStats,
+    ) -> DeployedShapeGate {
+        let threshold_us = GOVERNOR_VERDICT_WCET_CI_THRESHOLD_MICROS as u128;
+        let p999_us = target.p999_ns / 1000;
+        if p999_us < threshold_us {
+            return DeployedShapeGate::UnderThreshold;
+        }
+        let median_ratio_milli = target.p50_ns.saturating_mul(1000) / baseline.p50_ns.max(1);
+        let tail_ratio_milli = target.p999_ns.saturating_mul(1000) / baseline.p999_ns.max(1);
+        let median_ok = median_ratio_milli <= DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI;
+        let tail_corroborated = tail_ratio_milli <= DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI;
         let under_ceiling = p999_us < DEPLOYED_SHAPE_NOISE_CEILING_MICROS;
-        assert!(
-            ratio_ok && under_ceiling,
-            "GOVERNOR LATENCY REGRESSION on {name}: p99.9 {p999_us}us exceeds CI threshold \
-             {threshold_us}us and is NOT explained by runner noise (target/baseline median \
-             ratio {}.{:03}, limit {}.{:03}; p99.9 noise ceiling {}us). The typed \
-             deserializer or the verdict path got slower relative to an identical-bytes \
-             serde_json::Value round-trip measured in the same window. Investigate before \
-             merging. (Host-indicative regression gate, NOT certified WCET.)",
-            ratio_milli / 1000,
-            ratio_milli % 1000,
-            DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI / 1000,
-            DEPLOYED_SHAPE_MAX_BASELINE_RATIO_MILLI % 1000,
-            DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+        if median_ok && tail_corroborated && under_ceiling {
+            DeployedShapeGate::ExcusedAsNoise
+        } else {
+            DeployedShapeGate::Regression
+        }
+    }
+
+    /// Build a synthetic sample set and summarize it exactly as a measurement would.
+    fn synthetic(runs: &[(usize, u128)]) -> SampleStats {
+        let mut v = Vec::new();
+        for &(count, ns) in runs {
+            v.extend(std::iter::repeat_n(ns, count));
+        }
+        summarize(v)
+    }
+
+    #[test]
+    fn deployed_shape_gate_quiet_runner_passes_without_baseline() {
+        let t = synthetic(&[(100_000, 20_000)]);
+        let b = synthetic(&[(100_000, 25_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::UnderThreshold
         );
-        println!(
-            "NOTE {name}: p99.9 {p999_us}us is over the {threshold_us}us threshold, but the \
-             median cost relative to the same-run baseline is unchanged and the tail is \
-             under the {}us ceiling: runner noise, not a regression.",
-            DEPLOYED_SHAPE_NOISE_CEILING_MICROS,
+    }
+
+    #[test]
+    fn deployed_shape_gate_excuses_noise_that_hits_both_tails() {
+        // The #1514/#1522 shape: a runner stall lands on ~0.2% of BOTH sample sets.
+        let t = synthetic(&[(99_800, 20_000), (200, 3_000_000)]);
+        let b = synthetic(&[(99_800, 25_000), (200, 3_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::ExcusedAsNoise
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_target_only_tail_regression() {
+        // Review finding on #1542: 0.2% of target calls at 5 ms against a FLAT
+        // baseline. Median ratio 0.8 — only the tail-corroboration rule catches it.
+        let t = synthetic(&[(99_800, 20_000), (200, 5_000_000)]);
+        let b = synthetic(&[(100_000, 25_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_steady_state_regression_under_noise() {
+        // Every target call got 13× slower AND the runner was noisy: median ratio fails.
+        let t = synthetic(&[(99_800, 160_000), (200, 8_000_000)]);
+        let b = synthetic(&[(99_800, 12_000), (200, 8_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
+        );
+    }
+
+    #[test]
+    fn deployed_shape_gate_rejects_tail_past_ceiling_even_if_baseline_matches() {
+        let t = synthetic(&[(99_800, 20_000), (200, 25_000_000)]);
+        let b = synthetic(&[(99_800, 25_000), (200, 25_000_000)]);
+        assert_eq!(
+            deployed_shape_gate_decision(t, b),
+            DeployedShapeGate::Regression
         );
     }
 
