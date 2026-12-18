@@ -526,7 +526,9 @@ mod tick_pipeline_tests {
         let next = latest_control_frame(&mut rx, &mapping, 2).unwrap().unwrap();
         assert_eq!(first.timestamp_ms, 1);
         assert_eq!(next.timestamp_ms, 3);
-        assert!(latest_control_frame(&mut rx, &mapping, 3).unwrap().is_none());
+        assert!(latest_control_frame(&mut rx, &mapping, 3)
+            .unwrap()
+            .is_none());
         drop(tx);
         assert!(latest_control_frame(&mut rx, &mapping, 4).is_err());
     }
@@ -611,7 +613,10 @@ mod tick_pipeline_tests {
             clock.replace(clock.get() + 1000)
         })
         .await;
-        assert!(matches!(late.error, Some(TickError::StaleSensorInput { .. })));
+        assert!(matches!(
+            late.error,
+            Some(TickError::StaleSensorInput { .. })
+        ));
         assert!(rx.try_recv().unwrap().linear_velocity > 0.0);
         run_control_tick(&cfg, &infer, &mut driver, fresh(), nominal).await;
         assert_eq!(rx.try_recv().unwrap().linear_velocity, 0.0);
