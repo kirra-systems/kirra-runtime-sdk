@@ -414,6 +414,113 @@ fn breaches(value: f64, threshold: f64, direction: Direction) -> bool {
     }
 }
 
+/// Bounded accumulator for the local verifier ledger. Never retain raw event
+/// payloads or allocate a new counter for an unrecognised event type.
+pub struct LiveWindow {
+    registry: SpiRegistry,
+    counts: BTreeMap<String, u64>,
+    degraded: u64,
+    locked_out: u64,
+    malformed_transitions: u64,
+    rows: u64,
+}
+
+impl LiveWindow {
+    pub fn from_registry() -> serde_json::Result<Self> {
+        let raw = include_str!("../ci/spi_registry.json");
+        let registry: SpiRegistry = serde_json::from_str(raw)?;
+        let mut counts = BTreeMap::new();
+        for spi in &registry.spis {
+            for event in spi.event_types.iter().chain(&spi.denominator) {
+                counts.insert(event.clone(), 0);
+            }
+        }
+        Ok(Self {
+            registry,
+            counts,
+            degraded: 0,
+            locked_out: 0,
+            malformed_transitions: 0,
+            rows: 0,
+        })
+    }
+
+    pub fn observe(&mut self, event_type: &str, payload: &str) {
+        self.rows += 1;
+        if let Some(count) = self.counts.get_mut(event_type) {
+            *count += 1;
+        }
+        if event_type == "SYSTEM_POSTURE_TRANSITION" {
+            #[derive(Deserialize)]
+            struct Transition {
+                new_posture: String,
+            }
+            let transition = serde_json::from_str::<Transition>(payload);
+            match transition.as_ref().map(|t| t.new_posture.as_str()) {
+                Ok("Degraded") => self.degraded += 1,
+                Ok("LockedOut") => self.locked_out += 1,
+                Ok("Nominal") => {}
+                _ => self.malformed_transitions += 1,
+            }
+        }
+    }
+
+    /// Never present a partial window, an unavailable source or an undefined
+    /// rate as a measured zero. Integrity remains visible on failure.
+    pub fn report(&self, verified: bool, excluded: u64) -> serde_json::Value {
+        use serde_json::json;
+
+        let rollup = evaluate(&self.registry, &self.counts, verified);
+        let mut indicators = BTreeMap::new();
+        for (def, mut metric) in self.registry.spis.iter().zip(rollup.values) {
+            let malformed = self.malformed_transitions > 0;
+            let reason = match def.id.as_str() {
+                _ if def.source == SpiSource::Integrity => None,
+                _ if !verified => Some("chain_failed"),
+                _ if excluded > 0 => Some("unsigned_or_legacy_rows"),
+                _ if self.rows == 0 => Some("empty_window"),
+                _ if def.source == SpiSource::Parko => Some("node_local_source"),
+                "SPI-L06" => Some("recovery_pairing_unavailable"),
+                "SPI-L05" | "SPI-G01" if malformed => Some("invalid_transition"),
+                "SPI-L05" | "SPI-G01" => {
+                    metric.value = if def.id == "SPI-L05" {
+                        self.degraded as f64
+                    } else {
+                        self.locked_out as f64
+                    };
+                    metric.breached = def
+                        .threshold
+                        .is_some_and(|t| breaches(metric.value, t, def.direction));
+                    None
+                }
+                _ if !metric.evaluated => Some("zero_denominator"),
+                _ => None,
+            };
+            let unit = if def.denominator.is_some() {
+                "ratio"
+            } else {
+                "count"
+            };
+            indicators.insert(
+                &def.id,
+                json!({
+                    "unit": unit,
+                    "value": reason.is_none().then_some(metric.value),
+                    "unavailable": reason,
+                    "threshold": def.threshold,
+                    "breached": def.threshold.filter(|_| reason.is_none()).map(|_| metric.breached),
+                }),
+            );
+        }
+        json!({
+            "verified": verified,
+            "signed_v2_rows": verified.then_some(self.rows),
+            "excluded_rows": verified.then_some(excluded),
+            "indicators": indicators,
+        })
+    }
+}
+
 /// Parse the SPI IDs declared in `UL4600_SAFETY_CASE.md §5.2` — every catalogue
 /// row starts `| SPI-XNN |`. Used by the completeness gate (registry ↔ catalogue).
 #[must_use]
@@ -437,6 +544,26 @@ pub fn parse_catalogue_spi_ids(safety_case_md: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_window_distinguishes_missing_inputs_from_zero() {
+        let mut window = LiveWindow::from_registry().unwrap();
+        let report = window.report(true, 0);
+        assert_eq!(report["indicators"]["SPI-G04"]["unavailable"], "empty_window");
+
+        window.observe("SYSTEM_POSTURE_TRANSITION", "{}");
+        let report = window.report(true, 0);
+        let indicators = &report["indicators"];
+        assert_eq!(indicators["SPI-G04"]["value"], 0.0);
+        assert!(indicators["SPI-L05"]["value"].is_null());
+        assert!(indicators["SPI-G01"]["value"].is_null());
+        assert!(indicators["SPI-G02"]["value"].is_null());
+        assert!(indicators["SPI-G04"]["breached"].is_null());
+
+        let partial = window.report(true, 1);
+        assert!(partial["indicators"]["SPI-G04"]["value"].is_null());
+        assert_eq!(partial["excluded_rows"], 1);
+    }
 
     const REGISTRY_JSON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/ci/spi_registry.json");
     const SAFETY_CASE_MD: &str = concat!(

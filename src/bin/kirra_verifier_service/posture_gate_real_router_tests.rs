@@ -750,6 +750,7 @@ async fn ws1_scope_gated_routes_fail_closed_on_real_router() {
         ("POST", "/system/principals"),
         // carved auditor group (SCOPE_AUDIT_READ) — must NOT be accidentally open.
         ("GET", "/system/audit/verify"),
+        ("GET", "/system/audit/spi"),
         // integration group, switched admin-token → SCOPE_INTEGRATION_EVALUATE.
         ("POST", "/action_filter/evaluate"),
         // WS-4 node adoption report — identity-gated (a node write needs a credential).
@@ -895,4 +896,73 @@ async fn last_verdict_sidecar_is_auditor_gated_on_the_real_router() {
         status == StatusCode::UNAUTHORIZED || status == StatusCode::SERVICE_UNAVAILABLE,
         "unauthenticated access to the narration sidecar must be refused (got {status})"
     );
+}
+
+#[tokio::test]
+async fn audit_spi_reads_signed_events_and_rejects_unverified_windows() {
+    use super::audit::audit_spi;
+    use axum::routing::get;
+    use ed25519_dalek::SigningKey;
+
+    let mut svc = state_with(FleetPosture::Nominal);
+    let key = SigningKey::from_bytes(&[7; 32]);
+    Arc::get_mut(&mut svc).unwrap().audit_verifying_key = Some(key.verifying_key());
+    svc.app
+        .store
+        .with(|store| {
+            store.set_signing_key(key);
+            let degraded = r#"{"new_posture":"Degraded"}"#;
+            let locked = r#"{"new_posture":"LockedOut"}"#;
+            for (time, kind, payload) in [
+                (9, "FABRIC_COMMAND_DENIED", "{}"),
+                (10, "MOTION_COMMAND_ADMITTED", "{}"),
+                (11, "MOTION_COMMAND_ADMITTED", "{}"),
+                (12, "FABRIC_COMMAND_DENIED", "{}"),
+                (13, "SYSTEM_POSTURE_TRANSITION", degraded),
+                (14, "SYSTEM_POSTURE_TRANSITION", locked),
+                (15, "FABRIC_COMMAND_DENIED", "{}"),
+            ] {
+                store.save_posture_event_chained("test", kind, payload, None, time)?;
+            }
+            Ok::<(), rusqlite::Error>(())
+        })
+        .unwrap();
+
+    async fn request(svc: Arc<ServiceState>, uri: &str) -> (StatusCode, serde_json::Value) {
+        let response = axum::Router::new()
+            .route("/spi", get(audit_spi))
+            .with_state(svc)
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    let unsigned = state_with(FleetPosture::Nominal);
+    let (status, _) = request(unsigned, "/spi").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, report) = request(svc.clone(), "/spi?since_ms=10&until_ms=15").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["signed_v2_rows"], 5);
+    let values = &report["indicators"];
+    assert_eq!(values["SPI-G02"]["value"], 0.5);
+    assert_eq!(values["SPI-L05"]["value"], 1.0);
+    assert_eq!(values["SPI-G01"]["value"], 1.0);
+    assert_eq!(values["SPI-G06"]["breached"], false);
+    assert!(values["SPI-L01"]["value"].is_null());
+    assert!(values["SPI-L06"]["value"].is_null());
+
+    let (status, _) = request(svc.clone(), "/spi?since_ms=15&until_ms=15").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let other = SigningKey::from_bytes(&[8; 32]);
+    Arc::get_mut(&mut svc).unwrap().audit_verifying_key = Some(other.verifying_key());
+    let (status, report) = request(svc, "/spi").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(report["indicators"]["SPI-G06"]["breached"], true);
+    assert!(report["indicators"]["SPI-G02"]["value"].is_null());
 }
