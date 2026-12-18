@@ -46,6 +46,7 @@ use parko_core::commit_zone::{
 };
 
 use crate::scene_vetoes::StampedScene;
+use crate::sensor_mapping::OdomSample;
 
 /// The one spec schema version this build understands. A different version is
 /// a REFUSAL, never a best-effort parse (a future schema could carry fields
@@ -249,6 +250,26 @@ pub struct EgoPose {
     pub y_m: f64,
 }
 
+impl EgoPose {
+    /// Anchor a map-frame pose at the node's arrival time. The conservative
+    /// distance check uses only planar position, never body twist or heading.
+    #[must_use]
+    pub fn from_odometry(
+        frame: &str,
+        sample: &OdomSample,
+        arrival_ms: u64,
+    ) -> Option<StampedScene<Self>> {
+        let [x_m, y_m, _] = sample.position;
+        if frame != "map" || !x_m.is_finite() || !y_m.is_finite() {
+            return None;
+        }
+        Some(StampedScene {
+            scene: Self { x_m, y_m },
+            stamp_ms: arrival_ms,
+        })
+    }
+}
+
 /// Distance from a point to a closed polygon: 0.0 inside (or on the boundary),
 /// else the minimum distance to any edge. Assumes finite, pre-validated
 /// vertices (the spec loader enforces this); the POINT is the caller's to
@@ -442,6 +463,31 @@ mod tests {
 
     fn cfg() -> CommitZoneCfg {
         CommitZoneCfg::default() // look_ahead 94 m, vehicle 4.5 m, margin 1.0 m
+    }
+
+    // ---- odometry anchor --------------------------------------------------
+
+    #[test]
+    fn odometry_anchor_uses_map_position_and_arrival_freshness() {
+        use crate::odometry_shim::{odometry_to_sample, OdometryRawFields};
+
+        let mut sample = odometry_to_sample(&OdometryRawFields {
+            position: [4.25, -2.5, 0.0],
+            orientation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            linear_velocity: [8.0, 9.0, 0.0],
+            angular_velocity: [0.0; 3],
+        });
+        let pose = EgoPose::from_odometry("map", &sample, 100).unwrap();
+        assert_eq!(pose.scene.x_m, 4.25);
+        assert_eq!(pose.scene.y_m, -2.5);
+        assert!(pose.is_fresh(110, 10));
+        assert!(!pose.is_fresh(111, 10));
+        assert!(EgoPose::from_odometry("odom", &sample, 100).is_none());
+        assert!(EgoPose::from_odometry("", &sample, 100).is_none());
+        sample.position[0] = f64::NAN;
+        assert!(EgoPose::from_odometry("map", &sample, 100).is_none());
+        sample.position = [0.0, f64::INFINITY, 0.0];
+        assert!(EgoPose::from_odometry("map", &sample, 100).is_none());
     }
 
     // ---- spec load (fail-closed) -------------------------------------------

@@ -36,6 +36,7 @@ use crate::commit_zone_producer::{produce_commit_zone_scene, CommitZoneEvidence,
 use crate::config::ParkoNodeConfig;
 use crate::containment_gate::{apply_containment_gate, CONTAINMENT_HORIZON_S, CONTAINMENT_STEP_S};
 use crate::imu_shim::imu_msg_to_sample;
+use crate::odometry_shim::odometry_msg_to_sample;
 use crate::scene_vetoes::{apply_scene_gates, SceneGateChain, StampedScene};
 use crate::sensor_mapping::{ImuSample, SensorInputMapping};
 use crate::taj_corridor::{laserscan_msg_to_taj, CorridorSnapshot, EGO_REAR_COVER_M};
@@ -310,19 +311,18 @@ where
             use futures::StreamExt;
             let mut s = pose_stream;
             while let Some(msg) = s.next().await {
-                let p = &msg.pose.pose.position;
-                let sample = StampedScene {
-                    scene: EgoPose { x_m: p.x, y_m: p.y },
-                    stamp_ms: current_time_ms(),
-                };
+                let arrival = current_time_ms();
+                let sample = odometry_msg_to_sample(&msg);
+                // Replace even on rejection. A previous valid fix must not
+                // mask a frame change or invalid localization.
                 if let Ok(mut g) = cell.lock() {
-                    *g = Some(sample);
+                    *g = EgoPose::from_odometry(&msg.header.frame_id, &sample, arrival);
                 }
             }
-            tracing::warn!(
-                "parko-ros2: pose stream closed — the commit-zone producer's anchor goes stale \
-                 and an armed commit-zone gate fails closed (stop)"
-            );
+            if let Ok(mut g) = cell.lock() {
+                *g = None;
+            }
+            tracing::warn!("parko-ros2: pose stream closed; commit-zone anchor cleared");
         });
         tracing::info!(topic = %topic,
             "parko-ros2: ego-pose channel subscribed (map-anchored producer anchor, #1124)");

@@ -395,6 +395,8 @@ def measured_cases_match_production_wiring() -> bool:
         ("parko_ros2::pointcloud2_shim", True),
         ("parko_core::backend_selector", False),
         ("parko_core::detector", False),
+        ("parko_ros2::image_shim", False),
+        ("parko_ros2::odometry_shim", False),
     ):
         hit = (mod in orphs) == expected
         state = "an orphan" if expected else "consumed"
