@@ -285,6 +285,22 @@ impl ControlInput {
     }
 }
 
+/// Map the newest unread observation. The watch borrow ends before the
+/// caller starts inference, so producers can replace the slot concurrently.
+pub fn latest_control_frame(
+    latest: &mut tokio::sync::watch::Receiver<Option<(u64, Vec<f32>)>>,
+    mapping: &impl crate::sensor_mapping::SensorInputMapping<Sample = Vec<f32>>,
+    frame_id: u64,
+) -> Result<Option<SensorFrame>, tokio::sync::watch::error::RecvError> {
+    if !latest.has_changed()? {
+        return Ok(None);
+    }
+    Ok(latest
+        .borrow_and_update()
+        .as_ref()
+        .map(|(stamp, values)| mapping.to_frame(frame_id, *stamp, values)))
+}
+
 /// One scheduled ROS tick. Keep the driver alive across frames. Gaps break
 /// recovery and produce a stop without submitting a synthetic model input.
 pub async fn run_control_tick<B: InferenceBackend + 'static>(
@@ -294,19 +310,34 @@ pub async fn run_control_tick<B: InferenceBackend + 'static>(
     frame: Option<SensorFrame>,
     posture: SafetyPosture,
 ) -> TickOutcome {
-    let stop = |error| TickOutcome {
-        twist: OutgoingTwist::stopped(current_time_ms()),
-        error: Some(error),
-        degraded: true,
+    control_tick_at(config, inference, driver, frame, posture, current_time_ms).await
+}
+
+async fn control_tick_at<B: InferenceBackend + 'static>(
+    config: &ParkoNodeConfig,
+    inference: &Mutex<InferenceLoop<B>>,
+    driver: &mut FrameControlLoop,
+    frame: Option<SensorFrame>,
+    posture: SafetyPosture,
+    now_ms: impl Fn() -> u64,
+) -> TickOutcome {
+    let mut inner = inference.lock().await;
+    let stop = |inner: &mut InferenceLoop<B>, error| {
+        inner.record_external_stop();
+        TickOutcome {
+            twist: OutgoingTwist::stopped(now_ms()),
+            error: Some(error),
+            degraded: true,
+        }
     };
     if driver.state() == RuntimeState::EmergencyStop {
-        return stop(TickError::InferenceError("emergency stop latched".into()));
+        let error = TickError::InferenceError("emergency stop latched".into());
+        return stop(&mut inner, error);
     }
     let Some(mut frame) = frame else {
         driver.miss_frame();
-        return stop(TickError::MissingSensorInput);
+        return stop(&mut inner, TickError::MissingSensorInput);
     };
-    let mut inner = inference.lock().await;
     let stamp = frame.timestamp_ms;
     let id = frame.frame_id;
     let budget_ms = config.sensor_staleness_budget_ms;
@@ -315,18 +346,21 @@ pub async fn run_control_tick<B: InferenceBackend + 'static>(
         frame_age_ms: now.checked_sub(stamp).unwrap_or(u64::MAX),
         budget_ms,
     };
-    let now = current_time_ms();
+    let now = now_ms();
     if stamp == 0 || stamp > now || now - stamp > budget_ms {
         driver.miss_frame();
-        return stop(stale(now));
+        return stop(&mut inner, stale(now));
     }
     // ROS carries Unix milliseconds. The core scheduler uses process uptime.
     frame.timestamp_ms = parko_core::sensor::current_time_ms().saturating_sub(now - stamp);
     let result = driver.tick(&mut inner, frame, posture).await;
-    let finished = current_time_ms();
+    let finished = now_ms();
     if result.is_ok() && (finished < stamp || finished - stamp > budget_ms) {
         driver.miss_frame();
-        return stop(stale(finished));
+        return stop(&mut inner, stale(finished));
+    }
+    if result.is_err() {
+        inner.record_external_stop();
     }
     project_tick(result, finished)
 }
@@ -480,6 +514,23 @@ mod tick_pipeline_tests {
         assert!(slot.take().is_some());
     }
 
+    #[test]
+    fn queued_arrivals_coalesce_without_replaying_a_consumed_frame() {
+        let mapping = crate::sensor_mapping::VectorMapping::new("observation");
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        tx.send(Some((1, vec![1.0]))).unwrap();
+        let first = latest_control_frame(&mut rx, &mapping, 1).unwrap().unwrap();
+        // Model an overrun. The first frame is still owned by inference.
+        tx.send(Some((2, vec![2.0]))).unwrap();
+        tx.send(Some((3, vec![3.0]))).unwrap();
+        let next = latest_control_frame(&mut rx, &mapping, 2).unwrap().unwrap();
+        assert_eq!(first.timestamp_ms, 1);
+        assert_eq!(next.timestamp_ms, 3);
+        assert!(latest_control_frame(&mut rx, &mapping, 3).unwrap().is_none());
+        drop(tx);
+        assert!(latest_control_frame(&mut rx, &mapping, 4).is_err());
+    }
+
     #[tokio::test]
     async fn scheduled_gap_stops_and_recovery_requires_consecutive_frames() {
         let (infer, _rx) = build_loop(0.1, 0.2);
@@ -527,6 +578,43 @@ mod tick_pipeline_tests {
             assert_eq!(out.twist.linear_x_mps, 0.0);
             assert_eq!(out.twist.angular_z_rads, 0.0);
         }
+    }
+
+    #[tokio::test]
+    async fn stopped_ticks_replace_moving_scheduler_history() {
+        let mut outputs = HashMap::new();
+        outputs.insert("cmd_vel_linear".into(), vec![0.4]);
+        outputs.insert("cmd_vel_angular".into(), vec![0.2]);
+        let backend = Arc::new(MockBackend::new(outputs, BackendDescriptor::Cpu));
+        let model = backend.load_model("test").unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let infer = Mutex::new(InferenceLoop::new(backend, model, tx));
+        let mut driver = FrameControlLoop::default();
+        let cfg = default_config();
+        let nominal = SafetyPosture::Nominal;
+        let fresh = || Some(make_frame(1, 0));
+        for rejected in [None, Some(make_frame(2, 1000))] {
+            let out = run_control_tick(&cfg, &infer, &mut driver, fresh(), nominal).await;
+            assert!(out.twist.linear_x_mps > 0.0);
+            while rx.try_recv().is_ok() {}
+            let out = run_control_tick(&cfg, &infer, &mut driver, rejected, nominal).await;
+            assert_eq!(out.twist.linear_x_mps, 0.0);
+            run_control_tick(&cfg, &infer, &mut driver, fresh(), nominal).await;
+            let flushed = rx.try_recv().unwrap();
+            assert_eq!(flushed.linear_velocity, 0.0);
+            assert_eq!(flushed.angular_velocity, 0.0);
+            while rx.try_recv().is_ok() {}
+        }
+        let frame = make_frame(3, 0);
+        let clock = std::cell::Cell::new(frame.timestamp_ms);
+        let late = control_tick_at(&cfg, &infer, &mut driver, Some(frame), nominal, || {
+            clock.replace(clock.get() + 1000)
+        })
+        .await;
+        assert!(matches!(late.error, Some(TickError::StaleSensorInput { .. })));
+        assert!(rx.try_recv().unwrap().linear_velocity > 0.0);
+        run_control_tick(&cfg, &infer, &mut driver, fresh(), nominal).await;
+        assert_eq!(rx.try_recv().unwrap().linear_velocity, 0.0);
     }
 
     #[tokio::test]

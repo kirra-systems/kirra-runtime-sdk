@@ -41,7 +41,9 @@ use crate::taj_corridor::{laserscan_msg_to_taj, CorridorSnapshot, EGO_REAR_COVER
 use crate::taj_objects::{
     apply_object_rss_gate, courier_rss_params, object_snapshot_to_vanished_scene, ObjectSnapshot,
 };
-use crate::tick_pipeline::{current_time_ms, run_control_tick, ControlInput, TickError};
+use crate::tick_pipeline::{
+    current_time_ms, latest_control_frame, run_control_tick, ControlInput, TickError,
+};
 use parko_core::commit_zone::CommitZoneScene;
 use parko_core::rss::OcclusionScene;
 use parko_core::water::WaterScene;
@@ -109,7 +111,10 @@ where
         Some(topic) => (topic, "std_msgs/msg/String"),
         None => {
             tracing::warn!("unstamped Float32MultiArray cannot authorize motion");
-            (config.sensor_topic.as_str(), "std_msgs/msg/Float32MultiArray")
+            (
+                config.sensor_topic.as_str(),
+                "std_msgs/msg/Float32MultiArray",
+            )
         }
     };
     let sensor_sub = node.subscribe_untyped(
@@ -420,48 +425,47 @@ where
     let drain_commit_zone_producer = config.commit_zone_producer_armed();
     let drain_pose = Arc::clone(&latest_pose);
 
-    let drain_task = tokio::spawn(async move {
+    // Receive independently of inference. The watch slot holds only the
+    // newest arrival, even if the previous tick ran past its deadline.
+    let (samples, mut latest) = tokio::sync::watch::channel(None);
+    tokio::spawn(async move {
         use futures::StreamExt;
-        // The node-owned clearance gate (Phase-B). Owned by the single drain task
-        // so the per-tick `&mut` borrow needs no extra locking.
+        let mut stream = sensor_sub;
+        let mut input = ControlInput::default();
+        while let Some(message) = stream.next().await {
+            let sample = match message {
+                Ok(msg) if stamped_topic.is_some() => msg["data"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or(serde_json::Value::Null),
+                Ok(msg) => msg,
+                Err(e) => {
+                    tracing::warn!(error = ?e, "sensor stream error");
+                    serde_json::Value::Null
+                }
+            };
+            input.receive(&sample, current_time_ms());
+            if samples.send(input.take()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let drain_task = tokio::spawn(async move {
         let mut clearance = clearance;
-        // EP-05: the OOD feed is likewise owned by the single drain task
-        // (per-tick `&mut` observe/assess, no lock).
         let mut drain_ood = drain_ood;
         let mut frame_id: u64 = 0;
-        let mut stream = sensor_sub;
         let mut driver = FrameControlLoop::default();
-        let mut input = ControlInput::default();
         let period = drain_config.tick_period();
         let mut clock = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
-                biased;
-                _ = clock.tick() => {}
-                message = stream.next() => {
-                    let Some(message) = message else {
-                        break;
-                    };
-                    let sample = match message {
-                        Ok(msg) if stamped_topic.is_some() => msg["data"]
-                            .as_str()
-                            .and_then(|s| serde_json::from_str(s).ok())
-                            .unwrap_or(serde_json::Value::Null),
-                        Ok(msg) => msg,
-                        Err(e) => {
-                            tracing::warn!(error = ?e, "sensor stream error");
-                            serde_json::Value::Null
-                        }
-                    };
-                    input.receive(&sample, current_time_ms());
-                    continue;
-                }
-            }
+            clock.tick().await;
             frame_id = frame_id.saturating_add(1);
-            let frame = input
-                .take()
-                .map(|(stamp, values)| drain_mapping.to_frame(frame_id, stamp, &values));
+            let frame = match latest_control_frame(&mut latest, drain_mapping.as_ref(), frame_id) {
+                Ok(frame) => frame,
+                Err(_) => break,
+            };
 
             // Assemble this tick's SG6 evidence from the latest sensor readings.
             // Absent sources read as their no-signal defaults (no fabrication).
@@ -703,13 +707,22 @@ where
                 }
             }
 
-            // Publish the gated twist (always — happy path OR MRC OR clearance veto).
+            // A veto can replace a moving proposal after the scheduler has
+            // stored it. Keep the next governor comparison aligned with zero.
+            if latest.has_changed().is_err() {
+                break;
+            }
+            if outcome.twist.linear_x_mps == 0.0 && outcome.twist.angular_z_rads == 0.0 {
+                drain_infer.lock().await.record_external_stop();
+            }
             if let Err(e) = publish_twist(&cmd_pub, outcome.twist) {
+                drain_infer.lock().await.record_external_stop();
                 tracing::warn!(error = ?e,
                     "parko-ros2: failed to publish OutgoingTwist; \
                      the next tick will retry");
             }
         }
+        drain_infer.lock().await.record_external_stop();
         if let Err(e) = publish_twist(&cmd_pub, OutgoingTwist::stopped(current_time_ms())) {
             tracing::error!(error = ?e, "failed to publish final stop");
         }
