@@ -1,5 +1,13 @@
 # Kirra World — what is left, and what "done" means
 
+> **Short version:** [`WM_DECISIONS.md`](WM_DECISIONS.md) lists every ruling and
+> the current state in one page. This file is the full dated log behind it.
+>
+> **Open work is tracked in GitHub issues**, labelled
+> [`kirra-world`](https://github.com/kirra-systems/kirra-runtime-sdk/issues?q=is%3Aopen+label%3Akirra-world)
+> (list in `WM_DECISIONS.md` → "Open work"). The unticked boxes below are the
+> history of how each item was reached; many were closed later in the log.
+
 | | |
 |---|---|
 | **Identifier** | KIRRA-WM-SCOPE-001 |
@@ -4083,6 +4091,10 @@ line is part of this scope, not a footnote to it.
 
 ### Finding — `parko-kirra` is a checker that the dev-edge exclusion treats as a doer
 
+> **Resolved 2026-12-18** by `KIRRA-WM-FENCE-DEV-EDGE-001` /
+> [ADR-0043](../adr/0043-kirra-world-fence-dev-edge-doer-allowlist.md): option 2
+> below. The finding is kept as the reasoning behind the ruling.
+
 Surfaced by the Tier 2.5 placement survey and recorded **here rather than in
 §5.5**, because it is not Tier 2.5's to fix and folding it in would make that
 milestone's acceptance hostage to an unrelated question.
@@ -6159,3 +6171,219 @@ bounded *by argument* with a SQL `LIMIT` and one extra probe row so truncation i
 reported rather than inferred, and is classified `bounded` today. A
 `ChangesSince` built that way, with a consumer, passes the same gate that refuses
 the wrapper.
+
+### KIRRA-WM-SIGHTING-001 — the first location writer, ruled before code — 2026-12-17
+
+**Ruled 2026-12-17 by Justin Looney, World Model owner**, accepting the five
+recommendations in the location-writer scope. Recorded before any write-path
+code, because each one decides something a writer would otherwise decide
+silently. The deciding half is `kirra_world::sighting`.
+
+Why now: the read side can explain a sighting, but no production writer has ever
+recorded one. Every `last_seen_at` fact in the tree is test-authored, and the
+only production writer (`kirra-world-ingest`) proposes `same_as`. A sighting
+writer is also the first consumer `Resolve` and `WhatIsAt` would have (rule 1).
+
+1. **Trust.** A sensor sighting is written `confirmed` *as an observation*, with
+   origin Observed, Uncorroborated, adjudication Pending
+   (`TrustAxes::observed`). Only identity stays a candidate. The writer does not
+   choose the starting trust; `SightingClaim::trust` fixes it.
+2. **Freshness.** Sightings are their own semantic class, kind `sighting` with
+   predicate `last_seen_at`, bounded at **5 minutes** — the same bound as the
+   existing `mission` row. The row lands in `kirra-world-service`'s freshness
+   table with the write command, so an older sighting is answered with its age,
+   never as current.
+3. **ADR-0040's confidence/validity condition.** The detector's score is stored
+   with basis `ModelScore` and the detector's calibration reference when it has
+   one. Non-finite, out-of-range or below-floor scores refuse. Validity starts at
+   the capture instant and decays by rule 2's row; nothing is synthesized.
+4. **A label is not an entity.** A detector label is a subject reference. Two
+   sightings of one label become one entity only through the existing `same_as`
+   propose-then-adjudicate path (`KIRRA-WM-PROMOTION-001`).
+5. **Frame.** Sightings are placed in the calibrated place set's map frame and
+   refused when localization is not trusted. Odometry-only poses are admitted
+   only under an explicit drift budget. **Ruled 2026-12-17 by Justin Looney**
+   (see "Drift and Pending-read rulings" below): 5 % drift, a quarter of the
+   snap radius, i.e. 5 m since the last map fix at a 1 m radius.
+
+#### Delivery
+
+1. [x] Pure sighting core — `kirra_world::sighting` (`decide_sighting`,
+       `PlaceSet`, `SightingPolicy`, `SightingRefusal`, `SightingTally`).
+       Baselined in `ci/orphan_cores_baseline.json` until slice 2 consumes it.
+2. [x] `RecordSighting` on `CommandEngine` plus rule 2's freshness row —
+       `WorldStore::append_sighting` (`kirra_world_store::sighting_record`)
+       pins writer class `sensor`, status `confirmed`, kind `sighting`,
+       predicate `last_seen_at`, the claim's map/frame and its `seen_at` as
+       valid-from; a Boundary-clock sighting refuses
+       (`StoreError::SightingClockDomain`), as does one captured after its
+       row's transaction time (`SightingAfterTransaction`). Kind `sighting` is
+       reserved: the raw `append` refuses it (`SightingKindReserved`). Orphan
+       baseline entry healed.
+3. [x] Writer process with a JSONL replay source —
+       `crates/kirra-world-sighting-writer` (`world_sighting_writer`, env
+       `KIRRA_WORLD_DB` + `KIRRA_SIGHTING_CONFIG`, both required, no
+       defaults; the odometry budget is now the ruled one, see the drift ruling).
+       Idempotent per (source, line); every line ends in one tallied outcome;
+       folds after each batch so heads exist. **Precondition met, with a
+       finding:** the oldest-prefix rule stopped at the first projection
+       head, so ONE never-re-sighted label pinned the whole log and retention
+       grew without bound. Fixed under §11.3's pre-agreed escalation:
+       `run_retention_pass` now compacts *around* heads when the blocker is
+       `may_compact_around()` (ProjectionHead only; still stops at the first
+       protected class; at most `MAX_AROUND_HEAD_SPANS_PER_PASS` = 64 spans a
+       pass). Doing so exposed a latent `compact_range` bug: `chain_before`
+       ignored an earlier compaction summary between the last survivor and
+       `lo`, which broke `verify_chain`; it now takes the later of the two.
+       Proof: `kirra-world-service/tests/sighting_retention_bound.rs` — 90
+       days of hourly sightings plus a ghost label seen once, daily fold +
+       pass: peak 721 rows against a bound of 746, never pinned, chain
+       verifies, ghost still answers (Stale). Still open: nothing protects a
+       sighting an incident cites (`sighting_record` § "Retention").
+4. [x] Mick "where is X?" route plus the `Resolve` query.
+       `Resolve { name }` (`kirra_world_service::resolve`): the destination
+       resolver's contract — `normalize_query` (copied as `normalize_name`,
+       pinned by tests) then EXACT match, over the subjects currently
+       holding a sighting. No fuzzy match ("cup" never resolves to "red
+       cup"); two labels with one name → `Ambiguous`; past
+       `RESOLVE_CANDIDATE_CEILING` (4096) the question is refused, never
+       answered against part of the set. New bounded store read
+       `sighting_subjects(limit)`. The producer serves
+       `POST /where-is/current {"name"}` → `WhereIsOutcome` (`Located`
+       with place + a `Recent`/`Stale` CATEGORY from the ruled 5-min row —
+       no number crosses the seam — / `Ambiguous` / `NotSeen` /
+       `Unavailable`), via `dispatch_at` (the clock is an argument; the
+       binary reads it once per request and refuses on an unusable clock).
+       Mick: `ExplainClient::where_is` / `say_where` render one sentence per
+       outcome, "unavailable" never phrased like "not seen". Chat:
+       deterministic `where_route` (`where is` / `where's` / `have you
+       seen`, ≤4-word names, code-question words excluded) answers from
+       Kirra World with zero model calls — where a thing is is robot state
+       the model was never given.
+5. [x] R2 install units for the writer, explain and retention services.
+       `deploy/systemd/kirra-world-{explain,retention,sighting-writer}.service`
+       + `kirra-world-sighting-writer.path`, installed by the OPT-IN
+       `deploy/systemd/install_world.sh` (never by `install.sh`) and removed
+       by `uninstall.sh`. All run as `kirra` under the sidecar hardening, load
+       no secrets file, and share ONE store (`/var/lib/kirra/world/world.sqlite`);
+       retention and the writer have no network; explain binds
+       `127.0.0.1:8120`. The writer drains `inbox/*.jsonl` (producers rename
+       from `.part`) to `done/<stamp>/` or `failed/<stamp>/` under its own
+       name — moved, never retried in place, so a bad file cannot spin the
+       trigger; replay identity includes the inbox path, so moving a fixed
+       file back to `inbox/<name>` skips its committed lines. Archives age
+       out (7 days done, 30 failed); the per-batch oneshot has no start-rate
+       limit. The `.path` watch waits for
+       `/etc/kirra/world/sighting_config.json`, which the installer never
+       writes: the place set is this robot's calibration, with no default. A
+       drop-in sets `KIRRA_WORLD_EXPLAIN_URL` on `kirra-mick` and
+       `kirra-mick-chat` only (Fence B: no safety unit). The fence now scans
+       `.path` units and treats `Unit=` as a dependency. Three processes on one
+       file: `WorldStore::open` sets an explicit bounded lock wait
+       (`BUSY_TIMEOUT`, 5 s) rather than riding the driver default.
+       Tests: `deploy/systemd/world_units_test.py` (static agreement + the
+       drain run against a stub and the real writer),
+       `kirra-world-store/tests/shared_file_writers.rs`,
+       `kirra-world-sighting-writer/tests/deploy_example_config.rs`, fence t43.
+
+**Finding (slice 2): ruling 1 cannot be stored as written.** Schema v2 makes
+`claim_status` derived from a stored adjudication (`confirmed` exactly when
+adjudication is `Confirmed`), and every read admits only `confirmed` rows. A
+row carrying `TrustAxes::observed()` (Pending) is therefore a candidate no read
+returns. Slice 2 writes sightings `confirmed` with the axes unlabelled, as
+every confirmed observation in the store is today; the axes are recoverable
+because kind `sighting` is reserved to this door, which only admits
+`TrustAxes::observed()` (both pinned by tests). Open, for the World Model owner:
+should reads admit Pending observations, so Observed-state rows can carry
+their axes? **Ruled 2026-12-17 by Justin Looney: store unlabelled, readable
+now.** Whether reads should admit Pending observations: **ruled 2026-12-17,
+no** (below).
+
+**Drift and Pending-read rulings (2026-12-17, Justin Looney, on the
+recommendation from how comparable stacks handle each).**
+
+1. **Odometry drift budget.** Navigation stacks (Nav2/AMCL) never treat wheel
+   odometry as an absolute position: the map fix anchors it and odometry
+   bridges the gap, so error grows with distance since the last fix (UMBmark-
+   style benchmarks put uncalibrated wheeled odometry at a few percent of
+   distance). Ruled: an odometry-only sighting is admitted while
+   `travelled_m_since_last_fix × drift_rate ≤ ODOMETRY_SNAP_SHARE ×
+   snap_radius_m`, with `RULED_ODOMETRY_DRIFT_RATE = 0.05` (a conservative
+   placeholder until a rate is MEASURED on the R2) and `ODOMETRY_SNAP_SHARE =
+   0.25` — **5 m at a 1 m snap radius**, the number ruled. (The recommendation
+   was worded "half the snap radius", which is 10 m; the stricter 5 m — the
+   number presented and accepted — was implemented, and the owner told.)
+   Code: `kirra_world::sighting::{odometry_travel_budget_m,
+   SightingPolicy::with_drift_rate}`; the writer applies it, with an optional
+   measured `policy.odometry_drift_rate`; a travel budget in metres is never
+   configured directly.
+2. **Pending observations stay unreadable.** Trackers (SORT/DeepSORT) keep a
+   new track tentative until several confirming hits; memory is not ground
+   truth. Reads stay confirmed-only. A future "I might have seen it" answer,
+   if a consumer needs one, is a SEPARATE, labelled outcome — never mixed into
+   "where is X?".
+
+Open: which detector feeds the R2 (nothing produces labelled detections there
+today), whether map-frame localization exists or only odometry, and which named
+places the robot's calibrated registry holds.
+
+### Three rulings from the issue tracker — 2026-12-18
+
+Ruled by **Justin Looney** on the recommendations in issues #1528, #1529 and
+#1536. Recorded here because rulings stay in this log; the issues are closed
+against this section.
+
+#### `KIRRA-WM-EVENTS-001` — event emission: the answers are fixed, nothing is built (#1528)
+
+This answers the ten questions `KIRRA-WM-TIER5-CQRS-001` required before any
+event code. It does **not** authorize event code: rule 1 still applies, and no
+consumer needs events today ("where is X?" is answered by asking).
+
+1. **Who may subscribe:** World-side processes and Mick's presentation path
+   only. Never a safety-closure crate (Fence B already refuses the dependency).
+2. **What an event is:** a notification that something changed. Not evidence,
+   and not a derived signal anyone may act on without asking the query engine.
+3. **Replayable:** no. The append-only log is the record; replay is a replay
+   of the log.
+4. **Durable:** no. A missed event is recovered by querying, never by redelivery.
+5. **May influence proposal generation:** no. A consumer that wants to plan
+   from a change asks a query through `QueryEngine`, under rule 5, like every
+   other reader.
+6. **May reach checker inputs:** no, under any circumstances.
+7. **Transport:** on the robot only (in-process or loopback). No fleet or network
+   transport without a new ruling.
+8. **Ordering:** by generation, as everything else in World is ordered.
+9. **Under compaction:** nothing to do — events are not stored.
+10. **The gate against a new outbound route gaining authority:** the
+    bidirectional fence and the answer-boundary check extend to every outbound
+    channel; an event channel is added to them in the same PR that creates it.
+
+#### `KIRRA-WM-OPERATOR-ASSERTION-001` — operator teaching gets its own writer class (#1529)
+
+Option (c) of the recommendation. This unblocks 5d; the build is tracked as its
+own issue and still needs a consumer under rule 1.
+
+- **Writer class:** `operator`, distinct from `sensor` and from the LLM's
+  candidate-only class (ADR-0040).
+- **Provenance:** cites the person who said it, never a sensor.
+- **Admission:** confirmed on write. It does not go through the candidate
+  path: the operator is already the only authorized adjudicator
+  (`KIRRA-WM-PROMOTION-001`), so requiring them to approve their own statement
+  would add a step and no check.
+- **Against sensed evidence:** it does not outrank later evidence. Freshness is
+  ruled per claim kind (`KIRRA-WM-FRESHNESS-POLICY-001`; the row is added with
+  the code, no default), and a later confirmed sensor observation of the same
+  subject supersedes it in current answers.
+- **Contradictions:** never resolved silently. `Explain` shows both the
+  assertion and the evidence that superseded it.
+- **Corrections:** a correction is a new assertion that supersedes the old one;
+  the log stays append-only.
+
+#### `KIRRA-WM-FENCE-DEV-EDGE-001` — Fence B names its doers (#1536)
+
+Option 2 of §11, recorded as
+[ADR-0043](../adr/0043-kirra-world-fence-dev-edge-doer-allowlist.md). Fence B now
+follows dev-dependency edges except onto four named doers (`kirra-planner`,
+`kirra-taj`, `kirra-sidecars`, `kirra-mick`). `parko-kirra` is walked, and so is
+any crate added later unless it is argued onto the list. Closure: 21 workspace
+packages from 10 roots, still **INTACT**.

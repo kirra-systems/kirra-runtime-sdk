@@ -56,6 +56,14 @@
       "class": "operational",
       "why": "A write, classified with append and append_adjudication for the same reason: it is not a query and answers no domain question. One row per call, so there is nothing to bound -- the size of the write does not vary with the size of the store."
     },
+    "event_recorded": {
+      "class": "operational",
+      "why": "The sighting writer's idempotence point-read (KIRRA-WM-SIGHTING-001 slice 3). One lookup on the UNIQUE event_id index, returning at most one row; a producer asking 'have I already written this', not a consumer asking what is true."
+    },
+    "append_sighting": {
+      "class": "operational",
+      "why": "A write (KIRRA-WM-SIGHTING-001 slice 2), classified with append and append_same_as_candidate: it answers no domain question and writes exactly one row with no citations, so its cost does not vary with the size of the store."
+    },
     "adjudicate_same_as": {
       "class": "operational",
       "why": "A write, classified with append and the other doors. Its one read is a point lookup (load_same_as_candidate, LIMIT 1) and it appends exactly one row, so nothing about its cost varies with the size of the store. Box 2b's sanctioned adjudication door."
@@ -405,6 +413,10 @@
     "read_composed_subject_at_generation": {
       "class": "bounded",
       "why": "Box 3d. Re-executes a recorded reference with the identity half bounded to the adjudications bearing on the objects that subject's claims name, cut at the pinned GENERATION rather than a transaction time. Still ONE composed read taken from this snapshot's transaction: splitting it into a bounded claims read plus a bounded identity read would bound the work and reintroduce the cross-read incoherence box 3h closed. The reproducibility refusal is delegated to read_at_generation, so one refusal still covers both halves."
+    },
+    "sighting_subjects": {
+      "class": "bounded",
+      "why": "Resolve's candidate list (KIRRA-WM-SIGHTING-001 slice 4), snapshot-scoped so the resolution can be pinned to the state the answer is read from. Bounded by the LIMIT argument; Resolve asks for its ceiling plus one and REFUSES a cut list rather than resolving a name against part of the set."
     }
   },
   "interactive_paths": {

@@ -87,6 +87,13 @@ fn cleanup(path: &std::path::Path) {
 }
 
 fn claim(store: &mut WorldStore, tag: &str, kind: &str, predicate: &str) {
+    // Kind `sighting` is reserved to its typed door (KIRRA-WM-SIGHTING-001):
+    // the raw `append` refuses it, so a sighting row is written the way
+    // production writes one, labelled with this fixture's subject.
+    if kind == kirra_world_store::sighting_record::SIGHTING_KIND {
+        sighting(store, tag);
+        return;
+    }
     store
         .append(&NewEvent {
             event_id: &EventId::new(format!("ev-{tag}")).expect("event id"),
@@ -112,6 +119,63 @@ fn claim(store: &mut WorldStore, tag: &str, kind: &str, predicate: &str) {
             trust: None,
         })
         .expect("append");
+}
+
+fn sighting(store: &mut WorldStore, tag: &str) {
+    use kirra_world::observation::{ClockDomain, DomainInstant};
+    use kirra_world::reference::{FrameId, MapId};
+    use kirra_world::sighting::{
+        decide_sighting, Detection, EgoPose, Localization, PlaceAnchor, PlaceSet, SightingPolicy,
+    };
+    use kirra_world_store::sighting_record::SightingRow;
+
+    let at = DomainInstant {
+        ms: u64::try_from(T0).expect("fits"),
+        domain: ClockDomain::System,
+    };
+    let map = MapId::new("fixture-map").expect("map");
+    let frame = FrameId::new("map").expect("frame");
+    let places = PlaceSet::new(
+        map.clone(),
+        frame.clone(),
+        vec![PlaceAnchor {
+            key: "dock_a".into(),
+            x_m: 1.0,
+            y_m: 0.0,
+        }],
+    )
+    .expect("places");
+    let pose = EgoPose {
+        x_m: 0.0,
+        y_m: 0.0,
+        heading_rad: 0.0,
+        at,
+        map,
+        frame,
+        localization: Localization::MapLocalized,
+    };
+    let detection = Detection {
+        label: SUBJECT.to_owned(),
+        x_m: 1.0,
+        y_m: 0.0,
+        score: 0.9,
+        calibration: None,
+        at,
+    };
+    let policy = SightingPolicy::new(0.5, 1.0, 0.05, 100).expect("policy");
+    let admitted = decide_sighting(&detection, &pose, &places, &policy).expect("admitted");
+    store
+        .append_sighting(
+            &SightingRow {
+                event_id: &EventId::new(format!("ev-{tag}")).expect("event id"),
+                observation_id: &ObservationId::new(format!("obs-{tag}")).expect("obs"),
+                txn_time_ms: T0,
+                source: "warehouse-scanner",
+                source_version: "1.0.0",
+            },
+            &admitted,
+        )
+        .expect("append sighting");
 }
 
 // ---------------------------------------------------------------------------

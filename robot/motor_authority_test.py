@@ -12,10 +12,15 @@ ignore, because none of them holds the motor device.
 """
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import motor_authority as authority
+from doctor.modules import devices
 from motor_authority import (  # noqa: E402
     FAIL, MOTOR_BASE_SIGNATURES, PASS, Holder, classify, is_motor_base,
     parse_active_state, parse_lsof_pids, parse_mainpid, resolve_device,
@@ -202,6 +207,149 @@ def test_verdict_carries_the_evidence_a_operator_needs():
     check(r["resolved"] == "/dev/ttyUSB1", "the resolved device must be carried")
     check(r["consumer_pid"] == CONSUMER, "the consumer pid must be carried")
     check(any("4242" in e for e in r["evidence"]), "evidence must name the holder")
+
+
+def _doctor_snapshot(states, scans, mode=0o600):
+    """Run the Doctor check with real paths and scripted systemd/holder observations."""
+    with tempfile.TemporaryDirectory() as directory:
+        tty = Path(directory) / "ttyUSB2"
+        tty.touch(mode=0o600)
+        tty.chmod(mode)
+        port = tty.with_name("myserial")
+        port.symlink_to(tty)
+        with patch.object(authority, "consumer_state", side_effect=states) as state, \
+                patch.object(authority, "find_holder_pids", side_effect=scans) as scan:
+            row = devices._motor_detail(str(port))
+        assert state.call_count == len(states) and scan.call_count == len(scans)
+        assert all(call.args[0] == str(tty) for call in scan.call_args_list)
+        assert str(tty) in row["info"]
+        return row
+
+
+def test_consumer_restart_discards_first_scan_and_rechecks_new_pid():
+    old, new = (774, "active"), (1074521, "active")
+    row = _doctor_snapshot([old, new, new, new], [([VENDOR], None), ([new[0]], None)])
+    assert row["status"] == PASS and str(new[0]) in row["info"]
+    assert str(VENDOR) not in row["info"]
+
+
+def test_consumer_changes_during_retry_is_unknown():
+    old, new, latest = (774, "active"), (1074521, "active"), (1074522, "active")
+    row = _doctor_snapshot([old, new, new, latest], [([], None), ([new[0], VENDOR], None)])
+    assert row["status"] == authority.UNKNOWN and "retry" in row["info"]
+    assert str(new[0]) in row["info"] and str(latest[0]) in row["info"]
+    assert "fix" not in row
+
+
+def test_stable_consumer_reports_who_holds_the_port():
+    stable = [(CONSUMER, "active")] * 2
+    for holders, verdict in (([CONSUMER], PASS), ([], FAIL), ([CONSUMER, VENDOR], FAIL)):
+        row = _doctor_snapshot(stable, [(holders, None)])
+        assert row["status"] == verdict
+        assert all(str(pid) in row["info"] for pid in holders)
+
+
+def test_unknown_systemd_identity_and_partial_scan():
+    for state in ((None, "unknown"), (None, "active"), (CONSUMER, "activating")):
+        row = _doctor_snapshot([state] * 2, [([], None)])
+        assert row["status"] == authority.UNKNOWN and "identity" in row["info"]
+    stable = [(CONSUMER, "active")] * 2
+    for holders, verdict in (([], authority.UNKNOWN), ([CONSUMER], authority.UNKNOWN),
+                             ([VENDOR], FAIL)):
+        row = _doctor_snapshot(stable, [(holders, "permission denied")])
+        assert row["status"] == verdict
+    row = _doctor_snapshot(stable, [PermissionError("proc unavailable")])
+    assert row["status"] == authority.UNKNOWN and "proc unavailable" in row["info"]
+
+
+def test_two_distinct_holders_fail_even_without_service_identity():
+    state = [(None, "unknown")] * 2
+    for gap in (None, "partial scan"):
+        row = _doctor_snapshot(state, [([CONSUMER, VENDOR], gap)])
+        assert row["status"] == FAIL and "multiple" in row["info"]
+    for holders in ([CONSUMER], [CONSUMER, CONSUMER]):
+        row = _doctor_snapshot(state, [(holders, None)])
+        assert row["status"] == authority.UNKNOWN
+
+
+def test_transitional_service_with_stable_pid_flags_only_confirmed_competition():
+    for phase in ("activating", "deactivating"):
+        state = [(CONSUMER, phase)] * 2
+        row = _doctor_snapshot(state, [([VENDOR], "partial scan")])
+        assert row["status"] == FAIL and str(VENDOR) in row["info"]
+        row = _doctor_snapshot(state, [([CONSUMER], None)])
+        assert row["status"] == authority.UNKNOWN
+
+
+def test_unclear_ownership_still_fails_known_bad_mode():
+    row = _doctor_snapshot([(None, "unknown")] * 2, [([], None)], mode=0o666)
+    assert row["status"] == FAIL and "0666" in row["info"]
+
+
+def test_idle_port_reports_no_owner():
+    row = _doctor_snapshot([(None, "inactive")] * 2, [([], None)])
+    assert row["status"] == PASS and "no process holds" in row["info"]
+
+
+def test_inaccessible_consumer_fds_are_incomplete_even_without_lsof():
+    with patch.object(os, "listdir", side_effect=[[str(CONSUMER)], PermissionError(13, "denied")]), \
+            patch.object(authority.subprocess, "run", side_effect=FileNotFoundError):
+        pids, gap = authority.find_holder_pids("/dev/ttyUSB2", CONSUMER)
+    assert not pids and str(CONSUMER) in gap
+
+
+def test_unreadable_pid_owner_keeps_previously_observed_holder():
+    tty = "/dev/ttyUSB2"
+    with patch.object(os, "listdir", side_effect=[[str(VENDOR), "321"], ["3"],
+                                                 PermissionError(13, "denied")]), \
+            patch.object(os, "readlink", return_value=tty), \
+            patch.object(os, "stat", side_effect=PermissionError(13, "denied")), \
+            patch.object(authority.subprocess, "run", side_effect=FileNotFoundError):
+        pids, gap = authority.find_holder_pids(tty, CONSUMER)
+    assert pids == [VENDOR] and "321" in gap
+    row = _doctor_snapshot([(CONSUMER, "active")] * 2, [(pids, gap)])
+    assert row["status"] == FAIL and str(VENDOR) in row["info"]
+
+
+def test_port_alias_retargeted_during_restart_is_unknown():
+    old, new = (774, "active"), (1074521, "active")
+    with tempfile.TemporaryDirectory() as directory:
+        first = Path(directory) / "ttyUSB2"
+        second = first.with_name("ttyUSB3")
+        first.touch()
+        second.touch()
+        alias = first.with_name("myserial")
+        alias.symlink_to(first)
+
+        def scan(target, pid):
+            if pid == old[0]:
+                alias.unlink()
+                alias.symlink_to(second)
+            return [], None
+
+        with patch.object(authority, "consumer_state", side_effect=[old, new, new, new]), \
+                patch.object(authority, "find_holder_pids", side_effect=scan):
+            result = authority.collect(str(alias))
+        assert result["verdict"] == authority.UNKNOWN
+        assert "target changed" in result["summary"]
+        assert str(first) in result["summary"] and str(second) in result["summary"]
+
+
+def test_real_fd_seen_through_port_alias():
+    # Exercise the Linux /proc reader using a pseudo-terminal; no robot needed.
+    import pty
+    master, slave = pty.openpty()
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            alias = Path(directory) / "myserial"
+            alias.symlink_to(os.ttyname(slave))
+            with patch.object(authority, "consumer_state", return_value=(os.getpid(), "active")):
+                result = authority.collect(str(alias))
+            assert os.getpid() in [h.pid for h in result["holders"]]
+            assert result["resolved"] == os.ttyname(slave)
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 def _run_all() -> int:

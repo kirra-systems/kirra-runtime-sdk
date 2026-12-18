@@ -96,6 +96,7 @@ pub mod retention_sweeper;
 pub mod same_as_adjudication_record;
 pub mod schema;
 pub mod semantics;
+pub mod sighting_record;
 pub mod snapshot;
 pub mod subject_projection;
 
@@ -221,6 +222,31 @@ pub enum StoreError {
     DerivationCannotConfirm,
     /// SD-4, refused early for the same reason.
     SpatialClaimNeedsFrame,
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's valid time could not be written
+    /// on the store's System clock — it was seen on another clock domain, or
+    /// its instant does not fit the column. Refused rather than converted:
+    /// clock domains do not mix (`AOU-TIMESYNC-001`), so the conversion belongs
+    /// at the producing edge. See [`sighting_record`].
+    SightingClockDomain {
+        /// The clock the sighting was seen on.
+        domain: kirra_world::observation::ClockDomain,
+        /// The instant as seen, in that clock's milliseconds.
+        ms: u64,
+    },
+    /// `KIRRA-WM-SIGHTING-001`: a sighting's capture instant is later than the
+    /// transaction time of the row recording it. Refused: the store cannot have
+    /// learned of a sighting before it happened, and a future-dated head would
+    /// hide the label's previous sighting until its capture time arrived.
+    SightingAfterTransaction {
+        /// When the thing was seen (System-clock ms).
+        seen_ms: i64,
+        /// When the row says the store learned of it.
+        txn_time_ms: i64,
+    },
+    /// `KIRRA-WM-SIGHTING-001`: [`WorldStore::append`] was asked to write a
+    /// row of kind `sighting`. Only [`WorldStore::append_sighting`] may, so
+    /// every stored sighting passed `decide_sighting`.
+    SightingKindReserved,
     /// `KIRRA-WM-CLAIM-SHAPES-001` — an object-bearing claim requires a
     /// predicate.
     ///
@@ -384,6 +410,13 @@ pub enum StoreError {
         /// The subject whose current claim it defines.
         subject: String,
     },
+    /// A compaction window overlapped an existing citation. A second citation
+    /// over the same generations would leave the first unreachable and break
+    /// `verify_chain`; the caller must compact either side of it instead.
+    CitationInRange {
+        /// The overlapped citation's first generation.
+        lo_generation: i64,
+    },
     /// Generations are missing with no citation explaining them. This is what
     /// stops a span being deleted quietly.
     UncitedGap {
@@ -461,6 +494,24 @@ impl std::fmt::Display for StoreError {
                 "writer_class=derivation may not write claim_status=confirmed \
                  (KIRRA-WM-PROMOTION-001: clustering proposes, adjudication confirms)"
             ),
+            Self::SightingClockDomain { domain, ms } => write!(
+                f,
+                "sighting seen at {ms} ms on the {domain:?} clock cannot be written on the \
+                 store's System clock (KIRRA-WM-SIGHTING-001; AOU-TIMESYNC-001)"
+            ),
+            Self::SightingAfterTransaction {
+                seen_ms,
+                txn_time_ms,
+            } => write!(
+                f,
+                "sighting seen at {seen_ms} ms is later than its row's transaction time \
+                 {txn_time_ms} ms (KIRRA-WM-SIGHTING-001)"
+            ),
+            Self::SightingKindReserved => write!(
+                f,
+                "kind `sighting` may only be written through append_sighting \
+                 (KIRRA-WM-SIGHTING-001)"
+            ),
             Self::SpatialClaimNeedsFrame => write!(
                 f,
                 "a spatial claim requires frame_id (ADR-0042 Decision 2; \
@@ -525,6 +576,11 @@ impl std::fmt::Display for StoreError {
                 "generation {generation} defines the current claim for `{subject}`; \
                  compacting it would make a projection rebuild diverge from the \
                  incremental fold"
+            ),
+            Self::CitationInRange { lo_generation } => write!(
+                f,
+                "the window overlaps the compaction citation starting at generation \
+                 {lo_generation}; compact either side of it, never across it"
             ),
             Self::UncitedGap { generation } => write!(
                 f,
@@ -1102,6 +1158,12 @@ pub const PROVENANCE_EDGES_FLOOR_KEY: &str = "provenance_edges_floor";
 /// constant are two chances for it to drift. The public path is unchanged.
 pub const GENESIS: &str = kirra_world::evidence::GENESIS_TOKEN;
 
+/// How long a connection waits for another process's write lock before a
+/// write fails `SQLITE_BUSY`. A fold or a compaction is a short transaction;
+/// five seconds is far above one and still bounded (`KIRRA-WM-SIGHTING-001`
+/// slice 5, see [`WorldStore::open`]).
+pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The append-only evidence log.
 pub struct WorldStore {
     conn: Connection,
@@ -1129,8 +1191,23 @@ impl WorldStore {
     /// purpose: it is the configuration tier C's power-cut gate was closed
     /// under, and a per-class knob was ruled out because `fsync` flushes the
     /// shared WAL rather than a transaction.
+    ///
+    /// # Shared by several processes
+    ///
+    /// On a deployment the sighting writer, the retention service and the
+    /// explanation producer each hold their own connection to ONE file. SQLite
+    /// allows one writer at a time, and with no busy handler a second writer
+    /// is refused *immediately* (`SQLITE_BUSY`) — a sighting replay or a
+    /// retention pass failing because the other happened to be mid-commit.
+    /// So a connection waits up to [`BUSY_TIMEOUT`] for the lock, set before
+    /// any other statement (the WAL pragma itself can need it). Past that it
+    /// still fails, so a wedged writer surfaces as an error rather than a
+    /// hang. `rusqlite` happens to default to the same five seconds today; it
+    /// is set here explicitly so the deployment's contract does not ride on a
+    /// library default.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
 
@@ -1510,7 +1587,25 @@ impl WorldStore {
     /// `CHECK` is the guarantee, and these give the caller a message naming the
     /// rule. Removing them would not weaken the store; removing the `CHECK`s
     /// would.
+    ///
+    /// # The `sighting` kind is reserved
+    ///
+    /// A row of kind [`sighting_record::SIGHTING_KIND`] is refused here
+    /// ([`StoreError::SightingKindReserved`]): the only way to write one is
+    /// [`Self::append_sighting`], which takes a claim `decide_sighting`
+    /// admitted. That is what makes a stored sighting's unstored trust axes
+    /// derivable — `sighting_record` § "Trust axes" — rather than a convention
+    /// any caller of this raw door could break.
     pub fn append(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
+        if e.kind == sighting_record::SIGHTING_KIND {
+            return Err(StoreError::SightingKindReserved);
+        }
+        self.append_event(e)
+    }
+
+    /// [`Self::append`] without the reserved-kind refusal. Private: the typed
+    /// doors that pin their own kind call this, and nothing else may.
+    fn append_event(&mut self, e: &NewEvent<'_>) -> Result<i64, StoreError> {
         if e.writer_class == WriterClass::LlmCandidate && e.claim_status == ClaimStatus::Confirmed {
             return Err(StoreError::LlmCannotConfirm);
         }
@@ -2273,6 +2368,107 @@ impl WorldStore {
             retention_class: candidate_record::CANDIDATE_RETENTION_CLASS,
             trust: None,
         })
+    }
+
+    /// Append one **sighting** — the sanctioned write door for
+    /// `KIRRA-WM-SIGHTING-001` slice 2.
+    ///
+    /// Takes an already-decided [`SightingClaim`](kirra_world::sighting::SightingClaim):
+    /// the only way to hold one is through `decide_sighting`, so a refused
+    /// detection cannot reach this method. Every field that carries meaning is
+    /// pinned here or read from the claim — see [`sighting_record`]:
+    ///
+    /// * `writer_class` [`WriterClass::Sensor`], `claim_status`
+    ///   [`ClaimStatus::Confirmed`] (ruling 1), trust axes unlabelled — the
+    ///   row's axes are a function of these pinned columns;
+    /// * `kind` `sighting`, `predicate` `last_seen_at` (ruling 2);
+    /// * `subject` the normalized label with no subject label (ruling 4);
+    /// * `map_id` / `frame_id` the place set's (ruling 5);
+    /// * `valid_from_ms` the claim's own `seen_at`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SightingClockDomain`] when the sighting was not seen on
+    /// the System clock, [`StoreError::SightingAfterTransaction`] when it was
+    /// seen after the row's transaction time; otherwise whatever
+    /// [`Self::append`] raises.
+    pub fn append_sighting(
+        &mut self,
+        row: &sighting_record::SightingRow<'_>,
+        claim: &kirra_world::sighting::SightingClaim,
+    ) -> Result<i64, StoreError> {
+        let valid_from_ms = sighting_record::sighting_valid_from_ms(claim).ok_or(
+            StoreError::SightingClockDomain {
+                domain: claim.seen_at().domain,
+                ms: claim.seen_at().ms,
+            },
+        )?;
+        // A fact cannot be learned before it happened. Admitting one would
+        // let a future-dated sighting become the projection head for its label
+        // while `validity_at` still reads it as not yet in force — hiding the
+        // previous sighting with nothing readable in its place.
+        if valid_from_ms > row.txn_time_ms {
+            return Err(StoreError::SightingAfterTransaction {
+                seen_ms: valid_from_ms,
+                txn_time_ms: row.txn_time_ms,
+            });
+        }
+        let payload = sighting_record::encode_sighting(claim);
+
+        self.append_event(&NewEvent {
+            event_id: row.event_id,
+            observation_id: row.observation_id,
+            txn_time_ms: row.txn_time_ms,
+            valid_from_ms,
+            valid_to_ms: None,
+            source: row.source,
+            source_version: row.source_version,
+            // The pinned fields. See this method's docs.
+            writer_class: WriterClass::Sensor,
+            claim_status: ClaimStatus::Confirmed,
+            // A direct observation rests on no earlier observation.
+            provenance: &[],
+            frame_id: Some(claim.frame()),
+            map_id: Some(claim.map()),
+            kind: sighting_record::SIGHTING_KIND,
+            subject: claim.label(),
+            // Ruling 4: a label is not an entity, and `Unbound` / `Candidate`
+            // are not storable, so the subject stays unlabelled.
+            subject_ref: None,
+            predicate: Some(sighting_record::SIGHTING_PREDICATE_TOKEN),
+            object: Some(claim.place()),
+            payload: payload.as_str(),
+            payload_schema: sighting_record::SIGHTING_PAYLOAD_SCHEMA,
+            retention_class: sighting_record::SIGHTING_RETENTION_CLASS,
+            // Unlabelled, deliberately — see `sighting_record` § "Trust axes".
+            // Storing `claim.trust()` (Pending) would force
+            // `claim_status = candidate` under the v2 CHECK and hide the
+            // sighting from every read.
+            trust: None,
+        })
+    }
+
+    /// Whether an event with this id is already in the log.
+    ///
+    /// The sighting writer's idempotence point-read (`KIRRA-WM-SIGHTING-001`
+    /// slice 3): it derives each row's `event_id` from the input line, so a
+    /// replayed source finds its rows already recorded and skips them instead
+    /// of failing on the `UNIQUE` constraint. A compacted event reads as absent
+    /// — its id is gone with its row, and the citation keeps only a digest.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Sqlite`] if the log cannot be read.
+    pub fn event_recorded(&self, event_id: &EventId) -> Result<bool, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM world_events WHERE event_id = ?1",
+                params![event_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// The event half of [`Self::append_adjudication`], split out so the
@@ -5177,6 +5373,23 @@ impl WorldStore {
             }
         }
 
+        // --- refusal 3: an existing citation ------------------------------
+        if self.has_table("compaction_citations")? {
+            let overlapped: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT lo_generation FROM compaction_citations
+                     WHERE lo_generation <= ?2 AND hi_generation >= ?1
+                     ORDER BY lo_generation ASC LIMIT 1",
+                    params![lo, hi],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(lo_generation) = overlapped {
+                return Err(StoreError::CitationInRange { lo_generation });
+            }
+        }
+
         // --- the span itself ----------------------------------------------
         let (event_count, range_digest, chain_after) = self.summarize_range(lo, hi)?;
         if event_count == 0 {
@@ -5184,33 +5397,52 @@ impl WorldStore {
         }
 
         // `chain_before` is the digest the verifier will have computed when it
-        // arrives at the hole: the last surviving row below `lo`, or GENESIS.
-        // Taking the row below `lo` rather than `lo - 1` is deliberate — an
-        // earlier compaction may already have removed `lo - 1`.
-        let surviving_below: Option<String> = self
+        // arrives at the hole: whatever stands immediately below `lo` — the
+        // last surviving row, or the `chain_after` of a citation, whichever is
+        // LATER in the log. Taking the row below `lo` rather than `lo - 1` is
+        // deliberate (an earlier compaction may already have removed `lo - 1`),
+        // but a surviving row is not enough on its own: when spans are
+        // compacted around a projection head, the head survives with an
+        // earlier citation between it and `lo`, and the chain at `lo` stands
+        // at that citation's `chain_after`, not at the head's digest. Found by
+        // the slice-3 retention-bound test (`KIRRA-WM-SIGHTING-001`).
+        let surviving_below: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT chain_digest FROM world_events
+                "SELECT generation, chain_digest FROM world_events
                  WHERE generation < ?1 ORDER BY generation DESC LIMIT 1",
                 params![lo],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let chain_before: String = match surviving_below {
-            Some(d) => d,
-            None => {
-                // Nothing survives below the hole. If an earlier compaction
-                // already covers that region, its `chain_after` is where the
-                // chain stands; otherwise we are at the head of the log.
-                //
-                // Note the `?`: a failure to read the citations must surface,
-                // not silently fall through to GENESIS and mint a citation
-                // that claims the chain starts here.
-                self.load_citations()?
-                    .values()
-                    .rfind(|c| c.hi_generation < lo)
-                    .map_or_else(|| GENESIS.to_string(), |c| c.chain_after.clone())
+        // Note the `?`: a failure to read the citations must surface, not
+        // silently fall through to GENESIS and mint a citation that claims the
+        // chain starts here.
+        // The nearest one only: an ordered point lookup, not the whole
+        // compaction history.
+        let citation_below: Option<(i64, String)> = if self.has_table("compaction_citations")? {
+            self.conn
+                .query_row(
+                    "SELECT hi_generation, chain_after FROM compaction_citations
+                     WHERE hi_generation < ?1 ORDER BY hi_generation DESC LIMIT 1",
+                    params![lo],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let chain_before: String = match (surviving_below, citation_below) {
+            (Some((row, d)), Some((cited, after))) => {
+                if cited > row {
+                    after
+                } else {
+                    d
+                }
             }
+            (Some((_, d)), None) => d,
+            (None, Some((_, after))) => after,
+            (None, None) => GENESIS.to_string(),
         };
 
         // Built BEFORE the delete, and committed in the same transaction as

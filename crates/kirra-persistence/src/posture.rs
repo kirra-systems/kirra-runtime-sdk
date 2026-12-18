@@ -39,6 +39,19 @@ pub fn is_busy_error(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// One un-stamped chained posture event, borrowed — an element of a #1030
+/// group commit ([`VerifierStore::save_posture_events_chained_batch`]). Field
+/// meanings are exactly the arguments of
+/// [`VerifierStore::save_posture_event_chained`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainedPostureEvent<'a> {
+    pub node_id: &'a str,
+    pub event_type: &'a str,
+    pub posture_json: &'a str,
+    pub reason: Option<&'a str>,
+    pub created_at_ms: u64,
+}
+
 impl VerifierStore {
     /// Plain (non-chained) posture-event insert. **TEST-ONLY** — gated
     /// `#[cfg(test)]` after the audit-chain-bypass fix so production code
@@ -168,6 +181,92 @@ impl VerifierStore {
         rows.collect()
     }
 
+    /// Stages ONE posture row + its chained audit append into a caller-owned
+    /// transaction (no commit). The single source of truth for the row shape,
+    /// shared by the one-row [`Self::write_posture_event_chained_tx`] and the
+    /// #1030 group-commit [`Self::save_posture_events_chained_batch`], so the two
+    /// paths cannot drift. The audit append reads its predecessor INSIDE `tx`, so
+    /// successive stagings in one transaction chain onto each other exactly as
+    /// successive one-row transactions would.
+    #[allow(clippy::too_many_arguments)] // faithful pass-through of the write's columns
+    fn stage_posture_event_chained(
+        tx: &rusqlite::Transaction<'_>,
+        appender: &dyn AuditAppender,
+        node_id: &str,
+        event_type: &str,
+        posture_json: &str,
+        reason: Option<&str>,
+        created_at_ms: u64,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO posture_events
+             (node_id, event_type, posture_json, reason, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                node_id,
+                event_type,
+                posture_json,
+                reason,
+                created_at_ms as i64
+            ],
+        )?;
+        appender.append_within(tx, event_type, posture_json, created_at_ms as i64)
+    }
+
+    /// #1030 — GROUP COMMIT of several un-stamped chained posture events in ONE
+    /// `Immediate` transaction on the NORMAL connection (checkpoint-bounded
+    /// durability, the same tier as [`Self::save_posture_event_chained`]).
+    ///
+    /// Each event is still its OWN posture row + its OWN signed, hash-chained
+    /// audit entry, staged in slice order; the resulting chain bytes are
+    /// identical to calling [`Self::save_posture_event_chained`] once per event in
+    /// the same order — only the number of commits changes (N → 1).
+    ///
+    /// ALL-OR-NOTHING: any error aborts the whole transaction and NOTHING from the
+    /// batch lands (no partial chain). The caller decides the recovery policy
+    /// (the deny-arm audit writer falls back to one-row writes so one bad row
+    /// cannot take its neighbours down). An empty slice is a no-op and opens no
+    /// transaction. Deliberately NO generation stamp: stamped posture-engine
+    /// writes carry a per-row high-water (#771 F2) and stay one-row.
+    pub fn save_posture_events_chained_batch(
+        &mut self,
+        events: &[ChainedPostureEvent<'_>],
+    ) -> Result<()> {
+        Self::write_posture_events_batch_tx(
+            &mut self.conn,
+            &ChainedAuditAppender {
+                signing_key: self.signing_key.as_ref(),
+            },
+            events,
+        )
+    }
+
+    /// Body of [`Self::save_posture_events_chained_batch`] over an injected
+    /// appender (the same seam as the one-row path), so the all-or-nothing
+    /// rollback can be proven with an appender that faults mid-batch.
+    pub(crate) fn write_posture_events_batch_tx(
+        conn: &mut Connection,
+        appender: &dyn AuditAppender,
+        events: &[ChainedPostureEvent<'_>],
+    ) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let tx = Self::audit_tx(conn)?; // #685: Immediate — non-forking audit append
+        for ev in events {
+            Self::stage_posture_event_chained(
+                &tx,
+                appender,
+                ev.node_id,
+                ev.event_type,
+                ev.posture_json,
+                ev.reason,
+                ev.created_at_ms,
+            )?;
+        }
+        tx.commit()
+    }
+
     /// Shared body of every chained posture-event write. Runs the posture-row
     /// INSERT, the injected audit append (via the `AuditAppender` seam), and (when
     /// `generation` is `Some`) the monotonic high-water UPSERT in ONE `Immediate`
@@ -200,19 +299,15 @@ impl VerifierStore {
         stamp: Option<(u64, u64)>,
     ) -> Result<bool> {
         let tx = Self::audit_tx(conn)?; // #685: Immediate — non-forking audit append
-        tx.execute(
-            "INSERT INTO posture_events
-             (node_id, event_type, posture_json, reason, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                node_id,
-                event_type,
-                posture_json,
-                reason,
-                created_at_ms as i64
-            ],
+        Self::stage_posture_event_chained(
+            &tx,
+            appender,
+            node_id,
+            event_type,
+            posture_json,
+            reason,
+            created_at_ms,
         )?;
-        appender.append_within(&tx, event_type, posture_json, created_at_ms as i64)?;
         let advanced = match stamp {
             Some((g, epoch)) => {
                 // Monotonic max-write — identical guard to `save_last_generation`,

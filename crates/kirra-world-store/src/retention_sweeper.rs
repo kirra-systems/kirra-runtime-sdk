@@ -208,7 +208,7 @@ impl RetentionSweeper {
                     thread_counters.passes.fetch_add(1, Ordering::Relaxed);
                     match store.run_retention_pass(&policy, now) {
                         Ok(report) => {
-                            if report.compacted.is_some() {
+                            if report.made_progress() {
                                 thread_counters.compacted.fetch_add(1, Ordering::Relaxed);
                             } else if report.is_pinned() {
                                 thread_counters.pinned.fetch_add(1, Ordering::Relaxed);

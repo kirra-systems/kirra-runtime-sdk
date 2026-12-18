@@ -21,8 +21,10 @@
                                      verifier MINTS a signed release
                                              │  (interceptor RELAYS the bytes)
                                              ▼
-                                 /kirra/release  (272-byte evidence-bound V2
-                                  signed frame: payload 176 + token 96)
+                                 /kirra/release  (280-byte epoch-bound V3
+                                  signed frame: payload 184 + token 96;
+                                  the consumer publishes its boot epoch on
+                                  /kirra/consumer_epoch for the interceptor)
                                              │
                      kirra_motor_consumer ───┤  Rust FFI Ed25519 verify-before-release
                      (R2 closed-loop drive)  ▼
@@ -165,7 +167,8 @@ this over SSH-only** — you need eyes on the robot and a hand on the e-stop.
           KIRRA_R2_SPEED_KP=40 KIRRA_R2_SPEED_EMA_ALPHA=0.3
    ./robot/run_consumer_r2.sh
    # log must show: car-type 5 read back + "CLOSED-LOOP speed matching"
-   #                + "evidence-bound V2 only: 272-byte frames"
+   #                + "epoch-bound V3: 280-byte frames only"
+   #                + "#1230 boot epoch 0x… published on /kirra/consumer_epoch"
    ```
 10. **Run the guided acceptance** — `robot/live_loop_elevated.sh` walks the four
     wheels-up phases: (a) nominal governed motion, (b) obstacle → Taj cap → STOP,
