@@ -12,6 +12,9 @@ ROS2 outputs:
 """
 
 import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
 import threading
 import time
 
@@ -30,6 +33,19 @@ ZERO_TWIST = Twist()
 RECONNECT_DELAY_S = 5.0
 
 
+def posture_access():
+    """R2 uses an integrator credential and a separately authenticated HTTPS ingress."""
+    url = os.environ.get('KIRRA_R2_POSTURE_URL', '')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment):
+        raise ValueError('configure KIRRA_R2_POSTURE_URL for the trusted HTTPS ingress')
+    token = (Path(os.environ['CREDENTIALS_DIRECTORY']) / 'posture-integrator').read_text().strip()
+    if not token:
+        raise ValueError('empty posture credential')
+    return url.rstrip('/'), token
+
+
 class PostureSubscriber(Node):
     def __init__(self):
         super().__init__('posture_subscriber')
@@ -41,6 +57,8 @@ class PostureSubscriber(Node):
 
         self._kirra_url = self.get_parameter('kirra_url').value
         self._kirra_token = self.get_parameter('kirra_token').value
+        if os.environ.get('KIRRA_R2_SENSOR_MODE') == 'socket':
+            self._kirra_url, self._kirra_token = posture_access()
         self._client_id = self.get_parameter('kirra_client_id').value
         cmd_vel_safe = self.get_parameter('cmd_vel_safe_topic').value
 
@@ -79,17 +97,21 @@ class PostureSubscriber(Node):
     def _sse_loop(self):
         """Long-running SSE reader thread. Reconnects automatically on failure."""
         url = f'{self._kirra_url}/system/posture/stream'
+        delay = RECONNECT_DELAY_S
         while self._running:
             try:
                 self.get_logger().info(f'Connecting to Kirra SSE stream: {url}')
-                with requests.get(url, headers=self._headers(), stream=True, timeout=30) as resp:
+                with requests.get(url, headers=self._headers(), stream=True, timeout=30,
+                                  allow_redirects=False) as resp:
                     if resp.status_code != 200:
                         self.get_logger().error(
-                            f'SSE stream returned {resp.status_code}. Retry in {RECONNECT_DELAY_S}s.'
+                            f'SSE stream returned {resp.status_code}. Retry in {delay}s.'
                         )
-                        time.sleep(RECONNECT_DELAY_S)
+                        time.sleep(delay)
+                        delay = min(60, delay * 2)
                         continue
 
+                    delay = RECONNECT_DELAY_S
                     self.get_logger().info('Connected to Kirra SSE stream.')
                     buffer = ''
                     for chunk in resp.iter_content(chunk_size=None, decode_unicode=True):
@@ -110,6 +132,10 @@ class PostureSubscriber(Node):
             except Exception as e:
                 self.get_logger().error(f'SSE error: {e}. Reconnecting in {RECONNECT_DELAY_S}s.')
 
+            finally:
+                # Do not keep publishing stale Nominal heartbeats on disconnect.
+                if self._current_posture != 'LockedOut':
+                    self._current_posture = 'Unknown'
             if self._running:
                 time.sleep(RECONNECT_DELAY_S)
 

@@ -966,3 +966,61 @@ async fn audit_spi_reads_signed_events_and_rejects_unverified_windows() {
     assert_eq!(report["indicators"]["SPI-G06"]["breached"], true);
     assert!(report["indicators"]["SPI-G02"]["value"].is_null());
 }
+
+/// Same JSON as the ROS callback contract test. Exercise the real handler
+/// and dependency traversal in isolation. The assembled app must still deny
+/// the exact same request without admin authorization.
+#[tokio::test]
+async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
+    use super::{handle_sensor_fault_report, NodeTrustState, RegisteredNode};
+    const REPORT: &str = include_str!(
+        "../../../ros2_ws/src/kirra_safety/test/data/r2_fault.json"
+    );
+    let svc = state_with(FleetPosture::Nominal);
+    for id in ["r2-bench", "lidar_front"] {
+        svc.app
+            .persist_and_insert_node(RegisteredNode {
+                node_id: id.into(),
+                status: NodeTrustState::Trusted,
+                registered_at_ms: 1,
+                last_trust_update_ms: 1,
+                ak_public_pem: None,
+                expected_pcr16_digest_hex: None,
+                site: None,
+                firmware_version: None,
+            })
+            .unwrap();
+    }
+    svc.app
+        .persist_and_insert_deps("r2-bench", vec!["lidar_front".into()])
+        .unwrap();
+    let path = "/fleet/diagnostics/report";
+    let request = || {
+        Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from(REPORT))
+            .unwrap()
+    };
+    let denied = build_app(svc.clone(), None, false)
+        .oneshot(request())
+        .await
+        .unwrap();
+    assert!(matches!(
+        denied.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::SERVICE_UNAVAILABLE
+    ));
+    assert_eq!(
+        svc.app.calculate_posture("r2-bench").propagated_status,
+        FleetPosture::Nominal
+    );
+    let accepted = axum::Router::new()
+        .route(path, axum::routing::post(handle_sensor_fault_report))
+        .with_state(svc.clone())
+        .oneshot(request())
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let posture = svc.app.calculate_posture("r2-bench");
+    assert_eq!(posture.propagated_status, FleetPosture::LockedOut);
+    assert!(posture.blocked_by.iter().any(|id| &**id == "lidar_front"));
+}

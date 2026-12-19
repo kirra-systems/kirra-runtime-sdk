@@ -1,0 +1,19 @@
+[Unit]
+Description=Kirra R2 sensor report adapter
+After=kirra-verifier.service
+BindsTo=kirra-verifier.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=report-upstream:/etc/kirra/credentials/r2-report-upstream
+ExecStart=/usr/bin/python3 -I /opt/kirra/lib/r2_sensors.py --serve
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+LimitCORE=0
