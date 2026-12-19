@@ -142,7 +142,12 @@ class SensorMonitor(Node):
         for status in msg.status:
             # Map ROS2 diagnostic level to hardware_fault flag
             # DiagnosticStatus.ERROR = 2, WARN = 1, OK = 0
-            if status.level >= 2:
+            # Humble can expose the ROS byte as a one-byte bytes object.
+            # Treat malformed levels as faults for matching sensors.
+            level = status.level
+            if isinstance(level, (bytes, bytearray)) and len(level) == 1:
+                level = level[0]
+            if type(level) is not int or level not in (0, 1):
                 # Try to find the matching sensor
                 for node_id, state in self._states.items():
                     if node_id in status.name.lower() or state.sensor_type in status.name.lower():
