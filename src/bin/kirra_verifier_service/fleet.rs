@@ -61,11 +61,16 @@ pub(crate) async fn system_posture_stream(
     let live = live.filter_map(|msg| match msg {
         Ok(event) => frame(event),
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
-            tracing::warn!(skipped = n, "posture stream subscriber lagged; frames dropped");
+            tracing::warn!(
+                skipped = n,
+                "posture stream subscriber lagged; frames dropped"
+            );
             None
         }
     });
-    Sse::new(live).keep_alive(KeepAlive::default()).into_response()
+    Sse::new(live)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub(crate) async fn health() -> Json<HealthResponse> {

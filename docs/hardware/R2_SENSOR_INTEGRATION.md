@@ -83,8 +83,9 @@ UnsetEnvironment=KIRRA_ADMIN_TOKEN
 ```
 
 Provision a third, operator-scoped API principal for the command interceptor.
-Supply its token as the interceptor's protected ROS parameter override
-(`kirra_token`) through the service's existing private launch configuration.
+Set the `kirra_token` launch argument to the operator token through the
+service's protected launch configuration. The launch file passes this value
+to the command interceptor. Keep its generated ROS parameter file private.
 Keep the command ingress on HTTPS. Never supply an admin token as a launch
 override. In socket mode the sensor and posture nodes ignore the shared token.
 The stack must not run admin clients. Inventory, credential or group changes require restarting affected

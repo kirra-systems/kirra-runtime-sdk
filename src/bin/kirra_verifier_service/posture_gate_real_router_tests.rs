@@ -1010,13 +1010,19 @@ async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
     svc.app
         .persist_and_insert_deps("r2-bench", vec!["lidar_front".into()])
         .unwrap();
-    svc.app.store.call_shared(|store| {
-        for (id, role) in [("reporter", "admin"), ("observer", "integrator")] {
-            let hash = super::token_sha256_hex(id);
-            store.register_api_principal(id, &hash, role, 1).unwrap();
-        }
-        store.register_av_subsystem_meta("lidar_front", "lidar", "fixture", 0.7, 1).unwrap();
-    }).await.unwrap();
+    svc.app
+        .store
+        .call_shared(|store| {
+            for (id, role) in [("reporter", "admin"), ("observer", "integrator")] {
+                let hash = super::token_sha256_hex(id);
+                store.register_api_principal(id, &hash, role, 1).unwrap();
+            }
+            store
+                .register_av_subsystem_meta("lidar_front", "lidar", "fixture", 0.7, 1)
+                .unwrap();
+        })
+        .await
+        .unwrap();
     let app = build_app(svc.clone(), None, false);
     let report = |token: &str, body: &str, proto: &str| {
         Request::post("/fleet/diagnostics/report")
@@ -1046,22 +1052,40 @@ async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
         ("observer", "https", StatusCode::FORBIDDEN),
         ("reporter", "https", StatusCode::OK),
     ] {
-        let response = app.clone().oneshot(report(token, REPORT, proto)).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(report(token, REPORT, proto))
+            .await
+            .unwrap();
         assert_eq!(response.status(), expected);
     }
     recalc().await.unwrap();
     assert_eq!(super::gate_posture(&svc).0, FleetPosture::LockedOut);
     let posture = svc.app.calculate_posture("r2-bench");
     assert!(posture.blocked_by.iter().any(|id| &**id == "lidar_front"));
-    assert_eq!(app.clone().oneshot(observe("invalid")).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.clone()
+            .oneshot(observe("invalid"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     // Both first connection and reconnection must observe lockout with no intervening transition.
     for _ in 0..2 {
         let response = app.clone().oneshot(observe("observer")).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
         let frame = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-            .await.unwrap().unwrap().unwrap();
-        let data = std::str::from_utf8(&frame).unwrap().trim().strip_prefix("data:").unwrap();
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let data = std::str::from_utf8(&frame)
+            .unwrap()
+            .trim()
+            .strip_prefix("data:")
+            .unwrap();
         let event: serde_json::Value = serde_json::from_str(data).unwrap();
         assert_eq!(event["event_type"], "SYSTEM_POSTURE_SNAPSHOT");
         assert_eq!(event["fleet_posture"], "LockedOut");
@@ -1071,19 +1095,35 @@ async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
     healthy["hardware_fault_detected"] = false.into();
     let body = healthy.to_string();
     for count in 1..=AV_RECOVERY_STREAK_THRESHOLD {
-        let response = app.clone().oneshot(report("reporter", &body, "https")).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(report("reporter", &body, "https"))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let expected = if count < AV_RECOVERY_STREAK_THRESHOLD {
             FleetPosture::LockedOut
         } else {
             FleetPosture::Nominal
         };
-        assert_eq!(svc.app.calculate_posture("r2-bench").propagated_status, expected);
+        assert_eq!(
+            svc.app.calculate_posture("r2-bench").propagated_status,
+            expected
+        );
     }
     recalc().await.unwrap();
     assert_eq!(super::gate_posture(&svc).0, FleetPosture::Nominal);
-    svc.app.ha_fence.mode_active.store(false, std::sync::atomic::Ordering::SeqCst);
-    let fenced = app.oneshot(report("reporter", REPORT, "https")).await.unwrap();
+    svc.app
+        .ha_fence
+        .mode_active
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let fenced = app
+        .oneshot(report("reporter", REPORT, "https"))
+        .await
+        .unwrap();
     assert_eq!(fenced.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(svc.app.calculate_posture("r2-bench").propagated_status, FleetPosture::Nominal);
+    assert_eq!(
+        svc.app.calculate_posture("r2-bench").propagated_status,
+        FleetPosture::Nominal
+    );
 }
