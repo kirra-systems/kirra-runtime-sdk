@@ -851,7 +851,8 @@ fn is_posture_exempt(method: &axum::http::Method, path: &str) -> bool {
     // the `/fabric/*` reads (not in the documented public-read-only set), and every
     // admin/auditor read. Writes/commands/unknown stay fail-closed in all postures.
     if matches!(method, &axum::http::Method::GET | &axum::http::Method::HEAD) {
-        return path == "/fleet/posture"
+        return path == "/system/posture/stream"
+            || path == "/fleet/posture"
             || path.starts_with("/fleet/posture/")
             || path.starts_with("/fleet/history/")
             || path.starts_with("/fleet/flapping/")
@@ -888,17 +889,12 @@ pub async fn enforce_posture_routing(
     req: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    // Borrow path + method as `&str` directly from the request. The `.to_string()`
-    // calls these replaced allocated a `String` per request on the posture-routing
-    // hot path. Borrows end at the last use below, before `next.run(req)` moves
-    // the request, so NLL keeps the function well-formed (S3 / #115).
     let path = req.uri().path();
     if is_posture_exempt(req.method(), path) {
         return Ok(next.run(req).await);
     }
 
-    // #696 (HT1): let a CORS preflight through to the CorsLayer. A preflight
-    // carries no command and no body and authorizes nothing — the ACTUAL method
+    // Let an actual CORS preflight through to the CorsLayer. The actual method
     // (GET/POST/…) still hits this gate on the real request. Without this bypass,
     // `classify_http_command` maps OPTIONS to `Unknown` (denied in every posture),
     // so this OUTERMOST gate 503s every browser preflight to a non-exempt path.
@@ -985,6 +981,10 @@ pub async fn enforce_posture_routing(
                 .cached_db_epoch
                 .load(std::sync::atomic::Ordering::Acquire);
             match mutation_fence_verdict(svc.app.is_active(), held, db) {
+                // Authenticated sensor recovery must reach its handler during lockout.
+                MutationFence::Admit if method == "POST" && path == "/fleet/diagnostics/report" => {
+                    return Ok(next.run(req).await);
+                }
                 MutationFence::Admit => {}
                 MutationFence::DenyNotActive => {
                     svc.app
@@ -1026,7 +1026,6 @@ pub async fn enforce_posture_routing(
         _ => {}
     }
 
-    // Fail-closed snapshot: poisoned lock -> None -> block.
     let snapshot: Option<CachedFleetPosture> = match svc.posture_cache.read() {
         Ok(g) => *g,
         Err(_) => None,
@@ -1350,6 +1349,7 @@ mod actuator_middleware_tests {
         // sibling WRITES on the same prefix stay fail-closed.
         for p in [
             "/fleet/posture",
+            "/system/posture/stream",
             "/fleet/posture/node-1",
             "/fleet/history/node-1",
             "/fleet/flapping/node-1",

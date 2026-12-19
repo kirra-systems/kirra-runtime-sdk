@@ -82,8 +82,12 @@ Environment=KIRRA_R2_POSTURE_URL=https://ingress.example.invalid
 UnsetEnvironment=KIRRA_ADMIN_TOKEN
 ```
 
-Do not supply kirra_token launch overrides. The stack must not run admin
-clients. Inventory, credential or group changes require restarting affected
+Provision a third, operator-scoped API principal for the command interceptor.
+Supply its token as the interceptor's protected ROS parameter override
+(`kirra_token`) through the service's existing private launch configuration.
+Keep the command ingress on HTTPS. Never supply an admin token as a launch
+override. In socket mode the sensor and posture nodes ignore the shared token.
+The stack must not run admin clients. Inventory, credential or group changes require restarting affected
 services. The adapter accepts one bounded packet per connection and only
 returns a status. Socket failure never selects the legacy HTTP path.
 Deployments outside socket mode retain their existing HTTP configuration.
@@ -106,11 +110,11 @@ off, and all included IDs advance last_telemetry_ms. Test with a controlled
 diagnostic publisher on an isolated bench. Confirm fault propagation from
 lidar_front to r2-bench, a matching enforced LockedOut SSE transition,
 and ROS /kirra/fleet_posture. Confirm the normal governed recovery process.
-A new SSE connection can remain Unknown until a transition. Do not infer
+Each new SSE connection requests a current snapshot, including during lockout. Do not infer
 readiness from a heartbeat. Check 30 minutes of stationary operation with
 no unexpected restarts or authorization storms before considering motion.
 
 For rollback, inhibit motion, stop the stack, socket and adapter, revoke
-both dedicated credentials, remove the drop-in, and restore reviewed prior
+the dedicated credentials, remove the drop-in, and restore reviewed prior
 builds, configuration and fleet state by the authorized recovery procedure.
 Keep the audit trail. Never clear faults or relax ingress to force recovery.

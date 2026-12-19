@@ -172,10 +172,25 @@ class SensorIntegration(unittest.TestCase):
             module = runpy.run_path(str(PKG / 'posture_subscriber.py'))
             access = module['posture_access']
             bridge = MagicMock()
-            event = {'event_type': 'SYSTEM_POSTURE_TRANSITION', 'posture': None,
-                     'fleet_posture': 'LockedOut'}
-            module['PostureSubscriber']._process_sse_block(bridge, 'data: ' + json.dumps(event))
-            bridge._on_posture_change.assert_called_once_with('LockedOut', event)
+            bridge._socket_mode = True
+            bridge._last_stamp = None
+            process = module['PostureSubscriber']._process_sse_block
+
+            def deliver(posture, epoch, generation, kind='SYSTEM_POSTURE_TRANSITION'):
+                event = dict(event_type=kind, fleet_posture=posture, posture=None,
+                             epoch=epoch, generation=generation)
+                process(bridge, 'data: ' + json.dumps(event))
+
+            deliver('LockedOut', 5, 12)
+            deliver('Nominal', 5, 11)
+            deliver('Nominal', 4, 100)
+            deliver('Nominal', 5, 12)
+            deliver('Nominal', None, None)
+            self.assertEqual(bridge._on_posture_change.call_count, 1)
+            deliver('Nominal', 6, 1)
+            deliver('LockedOut', 6, 1, 'SYSTEM_POSTURE_SNAPSHOT')
+            self.assertEqual([call.args[0] for call in bridge._on_posture_change.call_args_list],
+                             ['LockedOut', 'Nominal', 'LockedOut'])
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CREDENTIALS_DIRECTORY=tmp):
             (Path(tmp) / 'posture-integrator').write_text('test-integrator')
             os.environ['KIRRA_R2_POSTURE_URL'] = 'http://localhost:8090'

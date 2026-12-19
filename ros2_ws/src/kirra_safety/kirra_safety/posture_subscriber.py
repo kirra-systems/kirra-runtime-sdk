@@ -67,6 +67,8 @@ class PostureSubscriber(Node):
         self._pub_estop = self.create_publisher(Twist, cmd_vel_safe, 10)
 
         self._current_posture = 'Unknown'
+        self._last_stamp = None
+        self._socket_mode = os.environ.get('KIRRA_R2_SENSOR_MODE') == 'socket'
         self._running = True
 
         if not REQUESTS_AVAILABLE:
@@ -96,7 +98,7 @@ class PostureSubscriber(Node):
 
     def _sse_loop(self):
         """Long-running SSE reader thread. Reconnects automatically on failure."""
-        url = f'{self._kirra_url}/system/posture/stream'
+        url = f'{self._kirra_url}/system/posture/stream?snapshot=true'
         delay = RECONNECT_DELAY_S
         while self._running:
             try:
@@ -113,6 +115,7 @@ class PostureSubscriber(Node):
 
                     delay = RECONNECT_DELAY_S
                     self.get_logger().info('Connected to Kirra SSE stream.')
+                    self._last_stamp = None  # The first frame is this connection's current snapshot.
                     buffer = ''
                     for chunk in resp.iter_content(chunk_size=None, decode_unicode=True):
                         if not self._running:
@@ -159,9 +162,25 @@ class PostureSubscriber(Node):
         # Parse posture
         try:
             event = json.loads(raw)
-            posture = event.get('posture') or event.get('fleet_posture', '')
-            if posture in ('Nominal', 'Degraded', 'LockedOut'):
-                self._on_posture_change(posture, event)
+            posture = event.get('fleet_posture')
+            if not self._socket_mode and posture is None:
+                legacy = event.get('posture')
+                if legacy in ('Nominal', 'Degraded', 'LockedOut'):
+                    self._on_posture_change(legacy, event)
+                return
+            if posture not in ('Nominal', 'Degraded', 'LockedOut'):
+                return
+            stamp = (event.get('epoch'), event.get('generation'))
+            if all(type(value) is int and value >= 0 for value in stamp):
+                if self._last_stamp is not None and stamp <= self._last_stamp:
+                    # Expiry may lock the same cached generation before its next refresh.
+                    if not (stamp == self._last_stamp and posture == 'LockedOut'
+                            and event.get('event_type') == 'SYSTEM_POSTURE_SNAPSHOT'):
+                        return
+                self._last_stamp = stamp
+            elif posture != 'LockedOut' or event.get('event_type') != 'SYSTEM_POSTURE_SNAPSHOT':
+                return
+            self._on_posture_change(posture, event)
         except (json.JSONDecodeError, AttributeError):
             pass
 
