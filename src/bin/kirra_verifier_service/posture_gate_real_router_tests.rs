@@ -973,9 +973,7 @@ async fn audit_spi_reads_signed_events_and_rejects_unverified_windows() {
 #[tokio::test]
 async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
     use super::{handle_sensor_fault_report, NodeTrustState, RegisteredNode};
-    const REPORT: &str = include_str!(
-        "../../../ros2_ws/src/kirra_safety/test/data/r2_fault.json"
-    );
+    const REPORT: &str = include_str!("../../../ros2_ws/src/kirra_safety/test/data/r2_fault.json");
     let svc = state_with(FleetPosture::Nominal);
     for id in ["r2-bench", "lidar_front"] {
         svc.app
