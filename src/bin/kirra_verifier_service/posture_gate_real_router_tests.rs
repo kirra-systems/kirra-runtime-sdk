@@ -966,3 +966,164 @@ async fn audit_spi_reads_signed_events_and_rejects_unverified_windows() {
     assert_eq!(report["indicators"]["SPI-G06"]["breached"], true);
     assert!(report["indicators"]["SPI-G02"]["value"].is_null());
 }
+
+/// Isolate process-scoped ingress settings from the parallel Rust test suite.
+#[tokio::test]
+async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
+    use kirra_verifier::recovery_hysteresis::AV_RECOVERY_STREAK_THRESHOLD;
+    use kirra_verifier::verifier::{NodeTrustState, RegisteredNode};
+    use tokio_stream::StreamExt;
+
+    const NAME: &str = "posture_gate_real_router_tests::r2_sensor_report_requires_auth_and_fault_locks_dependent_robot";
+    const REPORT: &str = include_str!("../../../ros2_ws/src/kirra_safety/test/data/r2_fault.json");
+    if std::env::var_os("KIRRA_R2_ROUTER_TEST_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("KIRRA_R2_ROUTER_TEST_CHILD", "1")
+            .env("KIRRA_ADMIN_TOKEN", "isolated-test-root")
+            .env("KIRRA_TRUSTED_INGRESS_MODE", "1")
+            .env("KIRRA_REQUIRE_SECURE_TRANSPORT", "1")
+            .env("KIRRA_CLIENT_ID_HEADER", "x-kirra-client-id")
+            .env("KIRRA_FORWARDED_PROTO_HEADER", "x-forwarded-proto")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+
+    let svc = state_with(FleetPosture::Nominal);
+    for id in ["r2-bench", "lidar_front"] {
+        svc.app
+            .persist_and_insert_node(RegisteredNode {
+                node_id: id.into(),
+                status: NodeTrustState::Trusted,
+                registered_at_ms: 1,
+                last_trust_update_ms: 1,
+                ak_public_pem: None,
+                expected_pcr16_digest_hex: None,
+                site: None,
+                firmware_version: None,
+            })
+            .unwrap();
+    }
+    svc.app
+        .persist_and_insert_deps("r2-bench", vec!["lidar_front".into()])
+        .unwrap();
+    svc.app
+        .store
+        .call_shared(|store| {
+            for (id, role) in [("reporter", "admin"), ("observer", "integrator")] {
+                let hash = super::token_sha256_hex(id);
+                store.register_api_principal(id, &hash, role, 1).unwrap();
+            }
+            store
+                .register_av_subsystem_meta("lidar_front", "lidar", "fixture", 0.7, 1)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+    let app = build_app(svc.clone(), None, false);
+    let report = |token: &str, body: &str, proto: &str| {
+        Request::post("/fleet/diagnostics/report")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", proto)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let observe = |token: &str| {
+        Request::get("/system/posture/stream?snapshot=true")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .header("x-kirra-client-id", "r2")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let recalc = || {
+        let svc = svc.clone();
+        tokio::task::spawn_blocking(move || {
+            kirra_verifier::posture_engine::recalculate_and_broadcast(&svc.app, &svc.posture_cache);
+        })
+    };
+    for (token, proto, expected) in [
+        ("reporter", "http", StatusCode::FORBIDDEN),
+        ("invalid", "https", StatusCode::UNAUTHORIZED),
+        ("observer", "https", StatusCode::FORBIDDEN),
+        ("reporter", "https", StatusCode::OK),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(report(token, REPORT, proto))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    recalc().await.unwrap();
+    assert_eq!(super::gate_posture(&svc).0, FleetPosture::LockedOut);
+    let posture = svc.app.calculate_posture("r2-bench");
+    assert!(posture.blocked_by.iter().any(|id| &**id == "lidar_front"));
+    assert_eq!(
+        app.clone()
+            .oneshot(observe("invalid"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // Both first connection and reconnection must observe lockout with no intervening transition.
+    for _ in 0..2 {
+        let response = app.clone().oneshot(observe("observer")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let data = std::str::from_utf8(&frame)
+            .unwrap()
+            .trim()
+            .strip_prefix("data:")
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(event["event_type"], "SYSTEM_POSTURE_SNAPSHOT");
+        assert_eq!(event["fleet_posture"], "LockedOut");
+        assert!(event["epoch"].is_u64() && event["generation"].is_u64());
+    }
+    let mut healthy: serde_json::Value = serde_json::from_str(REPORT).unwrap();
+    healthy["hardware_fault_detected"] = false.into();
+    let body = healthy.to_string();
+    for count in 1..=AV_RECOVERY_STREAK_THRESHOLD {
+        let response = app
+            .clone()
+            .oneshot(report("reporter", &body, "https"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected = if count < AV_RECOVERY_STREAK_THRESHOLD {
+            FleetPosture::LockedOut
+        } else {
+            FleetPosture::Nominal
+        };
+        assert_eq!(
+            svc.app.calculate_posture("r2-bench").propagated_status,
+            expected
+        );
+    }
+    recalc().await.unwrap();
+    assert_eq!(super::gate_posture(&svc).0, FleetPosture::Nominal);
+    svc.app
+        .ha_fence
+        .mode_active
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let fenced = app
+        .oneshot(report("reporter", REPORT, "https"))
+        .await
+        .unwrap();
+    assert_eq!(fenced.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        svc.app.calculate_posture("r2-bench").propagated_status,
+        FleetPosture::Nominal
+    );
+}

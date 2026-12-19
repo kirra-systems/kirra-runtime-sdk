@@ -489,6 +489,7 @@ pub fn recalculate_and_broadcast(app: &Arc<AppState>, cache: &SharedPostureCache
             node_id: None,
             emitted_at_ms: ts,
             posture: None,
+            fleet_posture: Some(new_posture),
             epoch: Some(epoch),
             generation: Some(generation),
         });
@@ -798,7 +799,12 @@ mod posture_engine_tests {
         app.persist_and_insert_node(registered_trusted_node("node-1"))
             .unwrap();
 
+        let mut events = app.posture_tx.subscribe();
         recalculate_and_broadcast(&app, &cache);
+        let event = events.try_recv().expect("initial enforced transition");
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["fleet_posture"], "Nominal");
+        assert!(json["posture"].is_null());
 
         // Happy path: audit committed → cache + broadcast may proceed.
         let guard = cache.read().unwrap();

@@ -114,6 +114,10 @@ pub struct PostureStreamEvent {
     pub node_id: Option<String>,
     pub emitted_at_ms: u64,
     pub posture: Option<FleetNodePosture>,
+    /// Aggregate transitions have no node posture. Carry the actual enforced
+    /// value from the same recalc, never a later cache read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_posture: Option<FleetPosture>,
     /// #791 I1 — the explicit ordering stamp, additive: the `(epoch,
     /// generation)` tuple the emitting recalc was stamped with, so an SSE
     /// consumer can order events explicitly instead of inferring from arrival.

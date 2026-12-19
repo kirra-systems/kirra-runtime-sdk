@@ -29,6 +29,10 @@ DEFAULT_SIDECAR_DIR = os.environ.get(
 
 
 def generate_launch_description():
+    # R2's sensor credential is socket access. Never expand an admin token
+    # into the ROS parameter files in this deployment.
+    if os.environ.get('KIRRA_R2_SENSOR_MODE') and os.environ.get('KIRRA_ADMIN_TOKEN'):
+        raise RuntimeError('Do not supply KIRRA_ADMIN_TOKEN to the R2 ROS stack')
     kirra_url_arg = DeclareLaunchArgument(
         'kirra_url',
         default_value='http://localhost:8090',
@@ -198,13 +202,14 @@ def generate_launch_description():
         output='screen',
     )
 
+    telemetry_token = '' if os.environ.get('KIRRA_R2_SENSOR_MODE') else kirra_token
     sensor_monitor = Node(
         package='kirra_safety',
         executable='sensor_monitor',
         name='sensor_monitor',
         parameters=[
             params_file,
-            {'kirra_url': kirra_url, 'kirra_token': kirra_token, 'use_sim_time': use_sim_time},
+            {'kirra_url': kirra_url, 'kirra_token': telemetry_token, 'use_sim_time': use_sim_time},
         ],
         output='screen',
     )
@@ -215,7 +220,7 @@ def generate_launch_description():
         name='posture_subscriber',
         parameters=[
             params_file,
-            {'kirra_url': kirra_url, 'kirra_token': kirra_token, 'use_sim_time': use_sim_time},
+            {'kirra_url': kirra_url, 'kirra_token': telemetry_token, 'use_sim_time': use_sim_time},
         ],
         output='screen',
     )

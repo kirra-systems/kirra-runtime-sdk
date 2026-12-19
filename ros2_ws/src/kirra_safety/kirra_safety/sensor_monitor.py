@@ -10,7 +10,7 @@ Reports to: POST /fleet/diagnostics/report
 
 import time
 import threading
-import json
+import os
 
 import rclpy
 from rclpy.node import Node
@@ -95,17 +95,29 @@ class SensorMonitor(Node):
             'wheel_encoders': SensorState('wheel_encoders', 'odometry'),
         }
 
+        self._relay = None
+        self._report_ids = list(self._states)
+        if os.environ.get('KIRRA_R2_SENSOR_MODE') == 'socket':
+            from kirra_safety.r2_sensors import PROFILE, inventory, send_report
+            self._report_ids = sorted(inventory(PROFILE))
+            self._relay = send_report
+        elif os.environ.get('KIRRA_R2_SENSOR_MODE'):
+            raise ValueError('unknown KIRRA_R2_SENSOR_MODE')
+        self._auth_retry = 0.0
+        self._delay = 1
+        self._retry = {}
+
         # Subscriptions
         self.create_subscription(LaserScan, '/scan', self._on_scan, SCAN_QOS)
-        self.create_subscription(Image, '/camera/depth/image_raw', self._on_depth, 10)
-        self.create_subscription(Imu, '/imu/data', self._on_imu, 10)
+        self.create_subscription(Image, '/camera/depth/image_raw', self._on_depth, SCAN_QOS)
+        self.create_subscription(Imu, '/imu/data', self._on_imu, SCAN_QOS)
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
         self.create_subscription(DiagnosticArray, '/diagnostics', self._on_diagnostics, 10)
 
         # Reporting timer
         self.create_timer(self._report_interval_s, self._report_all)
 
-        if not REQUESTS_AVAILABLE:
+        if not self._relay and not REQUESTS_AVAILABLE:
             self.get_logger().error('python3-requests not installed. Health reporting disabled.')
 
         self.get_logger().info(
@@ -205,39 +217,52 @@ class SensorMonitor(Node):
     # --- Reporting ----------------------------------------------------------
 
     def _report_all(self):
-        if not REQUESTS_AVAILABLE:
+        if time.monotonic() < self._auth_retry:
             return
-        now_ms = int(time.time() * 1000)
-        for node_id, state in self._states.items():
+        for node_id in self._report_ids:
+            if time.monotonic() < self._retry.get(node_id, 0):
+                continue
+            state = self._states[node_id]
             confidence = self._compute_confidence(state)
             with state.lock:
                 hw_fault = state.hardware_fault
-            self._post_report(node_id, confidence, hw_fault, now_ms)
+            status = self._post_report(node_id, confidence, hw_fault)
+            if status in (401, 403, 429):
+                # One credential for this batch. Never replay an old healthy sample.
+                self._auth_retry = time.monotonic() + self._delay
+                self.get_logger().error(
+                    f'Diagnostics denied ({status}), retry in {self._delay}s')
+                self._delay = min(60, self._delay * 2)
+                return
+            if status != 200:
+                self._retry[node_id] = time.monotonic() + 1
+                self.get_logger().error(f'Diagnostics failed for {node_id} ({status})')
+        self._delay = 1
 
-    def _post_report(self, node_id: str, confidence: float, hardware_fault: bool, timestamp_ms: int):
+    def _post_report(self, node_id, confidence, hardware_fault):
         payload = {
-            'node_id': node_id,
+            'source_node_id': node_id,
             'confidence_score': round(confidence, 4),
-            'hardware_fault': hardware_fault,
-            'timestamp_ms': timestamp_ms,
+            'hardware_fault_detected': hardware_fault,
         }
+        if self._relay:
+            try:
+                return self._relay(payload)
+            except (OSError, ValueError):
+                return 503
+        if not self._kirra_token:
+            return 401
+        if not REQUESTS_AVAILABLE:
+            return 503
         try:
             resp = requests.post(
                 f'{self._kirra_url}/fleet/diagnostics/report',
-                headers=self._headers(),
-                json=payload,
-                timeout=0.5,
+                headers=self._headers(), json=payload, timeout=0.5,
+                allow_redirects=False,
             )
-            if resp.status_code not in (200, 201):
-                self.get_logger().debug(
-                    f'Kirra diagnostics report for {node_id} returned {resp.status_code}'
-                )
-        except requests.Timeout:
-            self.get_logger().debug(f'Kirra diagnostics timeout for {node_id}')
-        except requests.ConnectionError:
-            pass  # Kirra unreachable -- silently skip, will retry next interval
-        except Exception as e:
-            self.get_logger().error(f'Unexpected error posting diagnostics: {e}')
+            return resp.status_code
+        except requests.RequestException:
+            return 503
 
 
 def main(args=None):
