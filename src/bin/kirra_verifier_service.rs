@@ -113,6 +113,8 @@ mod startup;
 // attribution) — the CRITICAL auth path, extracted to keep the entry point lean.
 #[path = "kirra_verifier_service/auth.rs"]
 mod auth;
+#[path = "kirra_verifier_service/reported_health.rs"]
+mod reported_health;
 // Opt-in in-process TLS termination (WS-1 Track 1.2). Default OFF → plaintext
 // serve path unchanged; fail-closed on partial config; ring provider only.
 #[path = "kirra_verifier_service/tls.rs"]
@@ -1709,6 +1711,12 @@ fn build_app(
     // rights) can reach them. SCOPE_AUDIT_READ; the admin token still qualifies
     // (Admin holds every scope). The full-state `/system/backup/export` and the
     // `rotate-signing-key` mutation stay admin-only above.
+
+    let sensor_report_routes = Router::new()
+        .route("/fleet/sensors/{sensor_id}/reported-health", post(reported_health::submit))
+        .route_layer(middleware::from_fn_with_state(svc_state.clone(), require_sensor_report_scope))
+        .route_layer(middleware::from_fn_with_state(svc_state.clone(), require_secure_transport));
+
     let auditor_routes = Router::new()
         .route("/system/audit/verify", get(verify_audit_chain))
         .route("/system/audit/causal/verify", get(verify_causal_chain))
@@ -1939,6 +1947,7 @@ fn build_app(
             .merge(identity_gated_routes)
             .merge(admin_routes)
             .merge(auditor_routes)
+            .merge(sensor_report_routes)
             .merge(actuator_routes)
             .merge(attestation_routes)
             .merge(read_routes),

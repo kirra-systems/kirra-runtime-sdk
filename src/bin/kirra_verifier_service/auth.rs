@@ -546,3 +546,9 @@ mod g7_transport_security_router_tests {
         );
     }
 }
+
+pub(crate) async fn require_sensor_report_scope(
+    State(svc): State<Arc<ServiceState>>, request: Request, next: Next,
+) -> Result<Response, StatusCode> {
+    authorize_scope(&svc, kirra_verifier::authz::SCOPE_SENSOR_REPORT, request, next).await
+}

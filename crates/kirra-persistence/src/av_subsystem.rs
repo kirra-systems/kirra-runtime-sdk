@@ -669,3 +669,115 @@ mod av_subsystem_store_contract_tests {
         );
     }
 }
+
+impl VerifierStore {
+    /// Resolve the hardware assigned to this reporter for this sensor.
+    pub fn assigned_sensor_hardware_id(
+        &self,
+        reporter_id: &str,
+        sensor_id: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+
+        self.conn.query_row(
+            "SELECT hardware_id FROM sensor_report_assignments
+             WHERE reporter_id = ?1 AND sensor_id = ?2",
+            params![reporter_id, sensor_id],
+            |row| row.get(0),
+        ).optional()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hardware_lookup_requires_the_assigned_reporter_and_sensor() {
+    let mut store = VerifierStore::new(":memory:").unwrap();
+    for (id, hash) in [("lab-jetson", "fixture-a"), ("other-jetson", "fixture-b")] {
+        store.register_api_principal(id, hash, "sensor_reporter", 1).unwrap();
+    }
+    store.conn.execute(
+        "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
+         VALUES (?1, ?2, ?3)",
+        params!["lidar_front", "2026031800100047", "lab-jetson"],
+    ).unwrap();
+
+    let lookup = |reporter, sensor| store.assigned_sensor_hardware_id(reporter, sensor).unwrap();
+    assert_eq!(lookup("lab-jetson", "lidar_front").as_deref(), Some("2026031800100047"));
+    assert_eq!(lookup("lab-jetson", "wheel_encoders"), None);
+    assert_eq!(lookup("other-jetson", "lidar_front"), None);
+}
+
+impl VerifierStore {
+    /// Create a first assignment for an active sensor reporter.
+    pub fn insert_sensor_report_assignment(
+        &self,
+        reporter_id: &str,
+        sensor_id: &str,
+        hardware_id: &str,
+    ) -> rusqlite::Result<bool> {
+        let inserted = self.conn.execute(
+            "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
+             SELECT ?2, ?3, principal_id FROM api_principals
+             WHERE principal_id = ?1 AND role = 'sensor_reporter' AND revoked_at_ms IS NULL",
+            params![reporter_id, sensor_id, hardware_id],
+        )?;
+        Ok(inserted == 1)
+    }
+}
+
+impl VerifierStore {
+    /// Store the latest host observation only while the reporter is active and assigned.
+    pub fn record_assigned_sensor_health(
+        &self, reporter: &str, sensor: &str, confidence: f64, fault: bool, received_ms: i64,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT INTO sensor_reported_health
+                (sensor_id, hardware_id, reporter_id, confidence_score,
+                 hardware_fault_detected, received_at_ms)
+             SELECT a.sensor_id, a.hardware_id, a.reporter_id, ?3, ?4, ?5
+             FROM sensor_report_assignments a
+             JOIN api_principals p ON p.principal_id = a.reporter_id
+             WHERE a.reporter_id = ?1 AND a.sensor_id = ?2
+               AND p.role = 'sensor_reporter' AND p.revoked_at_ms IS NULL
+             ON CONFLICT(sensor_id) DO UPDATE SET
+                hardware_id = excluded.hardware_id,
+                reporter_id = excluded.reporter_id,
+                confidence_score = excluded.confidence_score,
+                hardware_fault_detected = excluded.hardware_fault_detected,
+                received_at_ms = excluded.received_at_ms",
+            params![reporter, sensor, confidence, fault, received_ms],
+        )?;
+        Ok(changed == 1)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ReportedSensorHealth {
+    pub reporter_id: String,
+    pub hardware_id: String,
+    pub confidence: f64,
+    pub fault: bool,
+    pub received_at_ms: i64,
+}
+
+impl VerifierStore {
+    pub fn load_reported_sensor_health(
+        &self, sensor_id: &str,
+    ) -> rusqlite::Result<Option<ReportedSensorHealth>> {
+        use rusqlite::OptionalExtension;
+
+        self.conn.query_row(
+            "SELECT reporter_id, hardware_id, confidence_score,
+                    hardware_fault_detected, received_at_ms
+             FROM sensor_reported_health WHERE sensor_id = ?1",
+            [sensor_id],
+            |row| Ok(ReportedSensorHealth {
+                reporter_id: row.get(0)?,
+                hardware_id: row.get(1)?,
+                confidence: row.get(2)?,
+                fault: row.get(3)?,
+                received_at_ms: row.get(4)?,
+            }),
+        ).optional()
+    }
+}
