@@ -78,3 +78,39 @@ async fn submit(
         Err(StatusCode::FORBIDDEN)
     }
 }
+
+/// Mounted on the admin router. Only local SQLite owns both the R2 assignment
+/// rows and the authoritative principal registry on this deployment profile.
+pub(super) async fn assign(
+    State(svc): State<Arc<ServiceState>>,
+    Extension(actor): Extension<AuthenticatedPrincipal>,
+    Json(pair): Json<kirra_persistence::sensor_assignments::R2SensorAssignments>,
+) -> StatusCode {
+    use kirra_persistence::sensor_assignments::AssignmentOutcome;
+    use kirra_persistence::DurableWriteError;
+    use std::sync::atomic::Ordering;
+
+    if svc.app.store.shared().backend_label() != "local-sqlite" {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    let fence = &svc.app.ha_fence;
+    let epoch = fence.held_epoch.load(Ordering::SeqCst);
+    let result = svc
+        .app
+        .store
+        .call(move |store| {
+            store.assign_r2_sensors(&pair, &actor.label, epoch, super::now_ms() as i64)
+        })
+        .await;
+    match result {
+        Ok(Ok(AssignmentOutcome::Created)) => StatusCode::CREATED,
+        Ok(Ok(AssignmentOutcome::AlreadyAssigned)) => StatusCode::NO_CONTENT,
+        Ok(Ok(AssignmentOutcome::Conflict)) => StatusCode::CONFLICT,
+        Ok(Ok(AssignmentOutcome::Invalid)) => StatusCode::UNPROCESSABLE_ENTITY,
+        Ok(Err(DurableWriteError::Fenced(_))) => {
+            fence.mode_active.store(false, Ordering::SeqCst);
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}

@@ -1389,3 +1389,6 @@ async fn assigned_encoder_records_fault_and_recovery() {
         );
     }
 }
+
+#[path = "r2_assignment_tests.rs"]
+mod r2_assignment_tests;

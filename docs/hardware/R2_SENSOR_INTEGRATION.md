@@ -48,9 +48,9 @@ The Rust diagnostics route retains its admin check. The ROS capability is
 membership in the local kirra-sensors socket group. It grants authority to
 report faults **and recovery** for listed sensors only. Restrict that group to
 the intended service, including its children. Protect ROS publishers as well.
-The adapter is privileged. It holds a dedicated revocable admin API principal
-upstream, not a new native verifier role. Never put this token in ROS, argv,
-robot.env, source control or logs.
+The scoped adapter submits observations with a dedicated, revocable
+`sensor_reporter` principal. Never put its token in ROS, argv, robot.env, source
+control or logs.
 
 1. Place the verifier behind authenticated ingress with a private backend.
    Block direct client access before enabling trusted ingress. Require the
@@ -61,10 +61,10 @@ robot.env, source control or logs.
    path only. Require a certificate with that IP SAN, signed by the dedicated
    CA at /etc/kirra/r2-report-ca.pem. Forward the bearer to the verified
    backend without logging it. The adapter never follows redirects.
-3. Mint a unique admin API principal for the adapter and a separate integrator
+3. Mint a unique `sensor_reporter` API principal for the adapter and a separate integrator
    for the posture subscriber using /system/principals. Reusing a principal
    ID rotates its key. Save just the returned tokens in root-only files under
-   /etc/kirra/credentials named r2-report-upstream and r2-posture-integrator.
+   /etc/kirra/credentials named r2-sensor-reporter and r2-posture-integrator.
 4. Install r2_sensors.py as a root-owned copy at /opt/kirra/lib/r2_sensors.py.
    Create system group kirra-sensors and install both kirra-r2-sensors units
    from deploy/systemd. Enable the socket only. The adapter needs read access
@@ -119,3 +119,24 @@ For rollback, inhibit motion, stop the stack, socket and adapter, revoke
 the dedicated credentials, remove the drop-in, and restore reviewed prior
 builds, configuration and fleet state by the authorized recovery procedure.
 Keep the audit trail. Never clear faults or relax ingress to force recovery.
+
+## Assigning the Jetson health reporter
+
+For scoped reported health on a dedicated SQLite verifier, send one authenticated
+admin `POST /fleet/sensors/assignments` through the administrative ingress while
+the verifier is active and Nominal. Enroll the `sensor_reporter` principal first.
+The two named fields carry hardware IDs from the verified inventory:
+
+```json
+{
+  "reporter_id": "r2-sensor-reporter",
+  "lidar_front": "2026031800100047",
+  "wheel_encoders": "R2-BENCH-ENC-001"
+}
+```
+
+HTTP 201 means the pair and its attributed `R2SensorPairAssigned` audit event
+committed together. HTTP 204 means the exact pair already exists. HTTP 409 means
+the reporter is ineligible or a binding conflicts. A failed request leaves the
+existing assignments intact. This grants permission to submit host observations.
+Start the soak only after live receipts advance for both sensor IDs.
