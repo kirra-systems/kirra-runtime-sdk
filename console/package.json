@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "clsx": "^2.1.1",
+    "csv-parse": "6.1.0",
     "lucide-react": "^0.460.0",
     "next": "15.5.19",
     "react": "18.3.1",
