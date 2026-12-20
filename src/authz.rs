@@ -50,6 +50,8 @@ pub const SCOPE_INTEGRATION_EVALUATE: &str = "integration:evaluate";
 pub const SCOPE_ACTUATOR_COMMAND: &str = "actuator:command";
 /// Read-only audit-chain verification / export (`auditor_routes`).
 pub const SCOPE_AUDIT_READ: &str = "audit:read";
+/// Read assigned R2 observations on the operator console.
+pub const SCOPE_SENSOR_READ: &str = "sensor:read";
 /// Submit host-observed sensor health.
 pub const SCOPE_SENSOR_REPORT: &str = "sensor:report";
 
@@ -90,9 +92,10 @@ impl ApiRole {
                 SCOPE_ACTUATOR_COMMAND,
                 SCOPE_AUDIT_READ,
                 SCOPE_SENSOR_REPORT,
+                SCOPE_SENSOR_READ,
             ],
             ApiRole::Integrator => &[SCOPE_INTEGRATION_EVALUATE],
-            ApiRole::Auditor => &[SCOPE_AUDIT_READ],
+            ApiRole::Auditor => &[SCOPE_AUDIT_READ, SCOPE_SENSOR_READ],
             ApiRole::Operator => &[SCOPE_ACTUATOR_COMMAND],
             ApiRole::SensorReporter => &[SCOPE_SENSOR_REPORT],
         }

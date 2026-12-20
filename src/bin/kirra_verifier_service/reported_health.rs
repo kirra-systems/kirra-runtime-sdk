@@ -22,6 +22,55 @@ pub(super) fn routes(svc: Arc<ServiceState>) -> Router<Arc<ServiceState>> {
         .route_layer(transport)
 }
 
+pub(super) fn console_routes(svc: Arc<ServiceState>) -> Router<Arc<ServiceState>> {
+    Router::new()
+        .route("/console/sensor-health", axum::routing::get(snapshot))
+        .route_layer(middleware::from_fn_with_state(
+            svc.clone(),
+            require_sensor_read,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            svc,
+            require_secure_transport,
+        ))
+}
+
+async fn require_sensor_read(
+    State(svc): State<Arc<ServiceState>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    authorize_scope(
+        &svc,
+        kirra_verifier::authz::SCOPE_SENSOR_READ,
+        request,
+        next,
+    )
+    .await
+}
+
+async fn snapshot(
+    State(svc): State<Arc<ServiceState>>,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    if svc.app.store.shared().backend_label() != "local-sqlite" {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let rows = svc
+        .app
+        .store
+        .call_read(|store| store.r2_sensor_health())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({
+            "observed_at_ms": super::now_ms(),
+            "sensors": rows,
+        })),
+    ))
+}
+
 async fn require_sensor_report_scope(
     State(svc): State<Arc<ServiceState>>,
     request: Request,

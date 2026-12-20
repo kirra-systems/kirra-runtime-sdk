@@ -58,3 +58,49 @@ async fn only_admin_assigns_the_complete_pair() {
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test]
+async fn sensor_snapshot_is_read_only_and_scope_gated_during_lockout() {
+    if run_router_test_in_child(
+        "r2_assignment_tests::sensor_snapshot_is_read_only_and_scope_gated_during_lockout",
+    ) {
+        return;
+    }
+    let svc = state_with(FleetPosture::LockedOut);
+    svc.app.store.with(|store| {
+        for role in ["auditor", "sensor_reporter"] {
+            let hash = super::super::token_sha256_hex(role);
+            store.register_api_principal(role, &hash, role, 1).unwrap();
+        }
+    });
+    let app = build_app(svc, None, false);
+    for (method, token, status) in [
+        ("GET", "invalid", StatusCode::UNAUTHORIZED),
+        ("GET", "sensor_reporter", StatusCode::FORBIDDEN),
+        ("GET", "auditor", StatusCode::OK),
+        ("POST", "auditor", StatusCode::METHOD_NOT_ALLOWED),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri("/console/sensor-health")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            let bytes = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(snapshot["observed_at_ms"].as_u64().unwrap() > 0);
+            let rows = snapshot["sensors"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["sensor_id"], "lidar_front");
+            assert_eq!(rows[1]["sensor_id"], "wheel_encoders");
+            assert!(rows.iter().all(|row| row["received_at_ms"].is_null()));
+        }
+    }
+}

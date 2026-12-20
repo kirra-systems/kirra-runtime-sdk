@@ -1,3 +1,4 @@
+import type { SensorHealthSnapshot } from './sensor-health'
 import { PROXY_BASE } from './config'
 import type { AuditPage, AuditVerify, ConsoleAnalytics, ConsoleRuntime, ConsoleSites, ConsoleVersions, FabricState, FabricTelemetry, FederationReports, FleetNodePosture, HealthResponse, NodeHistory } from './types'
 
@@ -40,6 +41,7 @@ export const kirra = {
   federationReports: (assetId: string, signal?: AbortSignal) =>
     getJSON<FederationReports>(`/federation/reports/${encodeURIComponent(assetId)}`, signal),
   fabricState: (signal?: AbortSignal) => getJSON<FabricState>('/fabric/state', signal),
+  sensorHealth: (signal?: AbortSignal) => getJSON<SensorHealthSnapshot>('/console/sensor-health', signal),
   runtime: (signal?: AbortSignal) => getJSON<ConsoleRuntime>('/console/runtime', signal),
   analytics: (windowMs: number, signal?: AbortSignal) =>
     getJSON<ConsoleAnalytics>(`/console/analytics?window_ms=${windowMs}`, signal),
