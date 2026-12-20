@@ -625,6 +625,7 @@ mod av_subsystem;
 pub use av_subsystem::{
     assert_av_subsystem_store_contract, AvSubsystemStore, InMemAvError, InMemoryAvSubsystemStore,
 };
+pub mod sensor_assignments;
 mod cert_principals;
 // ADR-0035 Stage 2 (trait-seam inversion) — the cert-principal storage trait + its
 // in-memory reference backend (a richer seam: models the UNIQUE-fingerprint conflict

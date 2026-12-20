@@ -119,3 +119,24 @@ For rollback, inhibit motion, stop the stack, socket and adapter, revoke
 the dedicated credentials, remove the drop-in, and restore reviewed prior
 builds, configuration and fleet state by the authorized recovery procedure.
 Keep the audit trail. Never clear faults or relax ingress to force recovery.
+
+## Assigning the Jetson health reporter
+
+For scoped reported health on a dedicated SQLite verifier, send one authenticated
+admin `POST /fleet/sensors/assignments` through the administrative ingress while
+the verifier is active and Nominal. Enroll the `sensor_reporter` principal first.
+The two named fields carry hardware IDs from the verified inventory:
+
+```json
+{
+  "reporter_id": "r2-sensor-reporter",
+  "lidar_front": "2026031800100047",
+  "wheel_encoders": "R2-BENCH-ENC-001"
+}
+```
+
+HTTP 201 means the pair and its attributed `R2SensorPairAssigned` audit event
+committed together. HTTP 204 means the exact pair already exists. HTTP 409 means
+the reporter is ineligible or a binding conflicts. A failed request leaves the
+existing assignments intact. This grants permission to submit host observations.
+Start the soak only after live receipts advance for both sensor IDs.

@@ -1604,6 +1604,7 @@ fn build_app(
             post(handle_sensor_fault_report),
         )
         .route("/fleet/assets/register", post(handle_register_av_asset))
+        .route("/fleet/sensors/assignments", post(reported_health::assign))
         .route("/fleet/av-subsystems", get(list_av_subsystems))
         .route("/system/backup/export", post(export_backup))
         .route(

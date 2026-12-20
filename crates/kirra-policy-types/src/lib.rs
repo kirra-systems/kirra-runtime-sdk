@@ -60,6 +60,7 @@ pub fn classify_http_command(method: &str, path: &str) -> OperationalCommand {
 
     match method {
         "GET" | "HEAD" => OperationalCommand::ReadTelemetry,
+        "POST" if path == "/fleet/sensors/assignments" => OperationalCommand::WriteState,
 
         "DELETE" => OperationalCommand::SystemMutation,
 
