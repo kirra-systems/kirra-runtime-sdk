@@ -1,4 +1,6 @@
-use super::{auth::authorize_scope, require_secure_transport, AuthenticatedPrincipal, ServiceState};
+use super::{
+    auth::authorize_scope, require_secure_transport, AuthenticatedPrincipal, ServiceState,
+};
 use axum::{
     extract::{Path, Request, State},
     http::StatusCode,

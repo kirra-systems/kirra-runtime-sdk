@@ -110,7 +110,7 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 5,
         apply: |conn| {
             conn.execute_batch(
-                "CREATE TABLE sensor_reported_health (
+                "CREATE TABLE IF NOT EXISTS sensor_reported_health (
                 sensor_id TEXT PRIMARY KEY NOT NULL,
                 hardware_id TEXT NOT NULL,
                 reporter_id TEXT NOT NULL,
