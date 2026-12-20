@@ -15,6 +15,7 @@
 
 import { spawn } from 'node:child_process'
 import { chromium } from 'playwright'
+import { checkStopTimeline } from './stop-timeline-smoke.mjs'
 
 const PORT = 8899
 const ROUTES = [
@@ -80,6 +81,12 @@ for (const route of ROUTES) {
   await page.close()
 }
 
+try {
+  await checkStopTimeline(browser, `http://localhost:${PORT}`)
+  console.log('✓ parked lidar-loss timeline and CSV import')
+} catch (error) {
+  failures.push({ route: 'live/stop-timeline', errs: [error.message] })
+}
 await browser.close()
 kill()
 

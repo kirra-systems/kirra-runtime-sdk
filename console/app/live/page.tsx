@@ -1,6 +1,7 @@
 'use client'
 
 import { Panel, Pill, StatusDot } from '@/components/ui/primitives'
+import { StopTimeline } from '@/components/ui/stop-timeline'
 import { DemoBadge } from '@/components/ui/demo-badge'
 import { useLiveFleet, useAuditChain } from '@/lib/api/hooks'
 import { postureTone, trustLabel, trustReason, trustTone, type FleetPostureState } from '@/lib/api/types'
@@ -45,6 +46,8 @@ export default function LivePage() {
           </p>
         )}
       </div>
+
+      <StopTimeline />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Metric label="Nodes" value={`${fleet.length}`} tone="ice" />
