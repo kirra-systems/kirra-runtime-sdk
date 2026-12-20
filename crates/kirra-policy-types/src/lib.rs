@@ -63,6 +63,15 @@ pub fn classify_http_command(method: &str, path: &str) -> OperationalCommand {
 
         "DELETE" => OperationalCommand::SystemMutation,
 
+        "POST"
+            if path.strip_prefix("/fleet/sensors/").is_some_and(|tail| {
+                tail.split_once('/').is_some_and(|(sensor, action)| {
+                    !sensor.is_empty() && action == "reported-health"
+                })
+            }) =>
+        {
+            OperationalCommand::WriteState
+        }
         "POST" | "PUT" => {
             if path == "/actuator/motion/command" {
                 // The ONLY actuator route mounted with the inner
@@ -422,5 +431,24 @@ mod tests {
             OperationalCommand::WriteState,
             "query string must be stripped before allowlist matching"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reported_health_post_matches_one_sensor_segment() {
+    use OperationalCommand::{Unknown, WriteState};
+    for sensor in ["lidar_front", "wheel_encoders"] {
+        let path = format!("/fleet/sensors/{sensor}/reported-health");
+        assert_eq!(classify_http_command("POST", &path), WriteState);
+        assert_eq!(classify_http_command("PUT", &path), Unknown);
+    }
+    for path in [
+        "/fleet/sensors//reported-health",
+        "/fleet/sensors/lidar_front/other",
+        "/fleet/sensors/lidar_front/extra/reported-health",
+        "/fleet/sensors/lidar_front/reported-health/extra",
+    ] {
+        assert_eq!(classify_http_command("POST", path), Unknown, "{path}");
     }
 }

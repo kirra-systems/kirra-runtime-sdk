@@ -96,7 +96,7 @@ pub(crate) async fn require_audit_scope(
 /// to the tamper-evident audit chain here — an unauthenticated caller must not be
 /// able to append unboundedly (denial-flood DoS); privileged MUTATIONS are chained
 /// by `record_admin_action_audit` after they succeed.
-async fn authorize_scope(
+pub(super) async fn authorize_scope(
     svc: &Arc<ServiceState>,
     required_scope: &'static str,
     mut request: Request,

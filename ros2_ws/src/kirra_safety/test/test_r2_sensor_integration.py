@@ -114,9 +114,8 @@ class SensorIntegration(unittest.TestCase):
             def do_POST(self):
                 received.append((self.path, self.headers.get('Authorization'),
                                  json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
-                self.send_response(200)
+                self.send_response(204)
                 self.end_headers()
-                self.wfile.write(b'{"accepted":true,"source_node_id":"lidar_front"}')
 
         with tempfile.TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), Handler) as server:
             server.timeout = 3
@@ -138,7 +137,8 @@ class SensorIntegration(unittest.TestCase):
                 self.assertEqual(code, 200)
                 connect.assert_called_once_with('127.0.0.1', 8443, timeout=0.35, context=client)
             thread.join(3)
-            self.assertEqual(received, [('/fleet/diagnostics/report', 'Bearer test-only', FAULT)])
+            self.assertEqual(received, [('/fleet/sensors/lidar_front/reported-health', 'Bearer test-only',
+                                         {k: FAULT[k] for k in ('confidence_score', 'hardware_fault_detected')})])
 
     def test_unix_report_carries_no_credential(self):
         try:

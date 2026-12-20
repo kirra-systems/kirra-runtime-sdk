@@ -14,7 +14,7 @@ import time
 
 SOCKET = '/run/kirra-r2-sensors.sock'
 PROFILE = '/etc/kirra/r2-sensors.json'
-REPORT = '/fleet/diagnostics/report'
+REPORT = '/fleet/sensors/{node}/reported-health'
 REQUIRED = {'lidar_front', 'wheel_encoders'}
 TYPES = {'lidar_front': 'lidar', 'wheel_encoders': 'odometry',
          'depth_camera': 'camera', 'imu_primary': 'imu'}
@@ -83,16 +83,14 @@ def forward(packet, items, token, context, last_sent):
     last_sent[node] = now
     conn = http.client.HTTPSConnection('127.0.0.1', 8443, timeout=0.35, context=context)
     try:
-        conn.request('POST', REPORT, json.dumps(data, allow_nan=False), {
+        body = {k: data[k] for k in ('confidence_score', 'hardware_fault_detected')}
+        conn.request('POST', REPORT.format(node=node), json.dumps(body, allow_nan=False), {
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token,
         })
         response = conn.getresponse()
-        if response.status != 200:
-            return response.status
-        body = json.loads(response.read(4096))
-        if isinstance(body, dict) and body.get('accepted') is True and body.get('source_node_id') == node:
+        if response.status == 204:
             return 200
-        return 502
+        return response.status if response.status >= 400 else 502
     except (ValueError, OSError, http.client.HTTPException):
         return 502
     finally:
@@ -102,7 +100,7 @@ def forward(packet, items, token, context, last_sent):
 def serve(items):
     if os.getenv('LISTEN_PID') != str(os.getpid()) or os.getenv('LISTEN_FDS') != '1':
         raise RuntimeError('requires systemd socket activation')
-    token = (Path(os.environ['CREDENTIALS_DIRECTORY']) / 'report-upstream').read_text().strip()
+    token = (Path(os.environ['CREDENTIALS_DIRECTORY']) / 'sensor-reporter').read_text().strip()
     if len(token) != 64 or any(c not in '0123456789abcdef' for c in token):
         raise ValueError('expected a dedicated minted API token')
     context = ssl.create_default_context(cafile='/etc/kirra/r2-report-ca.pem')
