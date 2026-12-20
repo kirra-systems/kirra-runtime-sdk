@@ -96,7 +96,7 @@ pub(crate) async fn require_audit_scope(
 /// to the tamper-evident audit chain here — an unauthenticated caller must not be
 /// able to append unboundedly (denial-flood DoS); privileged MUTATIONS are chained
 /// by `record_admin_action_audit` after they succeed.
-async fn authorize_scope(
+pub(super) async fn authorize_scope(
     svc: &Arc<ServiceState>,
     required_scope: &'static str,
     mut request: Request,
@@ -545,10 +545,4 @@ mod g7_transport_security_router_tests {
             "auditor routes must require secure transport"
         );
     }
-}
-
-pub(crate) async fn require_sensor_report_scope(
-    State(svc): State<Arc<ServiceState>>, request: Request, next: Next,
-) -> Result<Response, StatusCode> {
-    authorize_scope(&svc, kirra_verifier::authz::SCOPE_SENSOR_REPORT, request, next).await
 }

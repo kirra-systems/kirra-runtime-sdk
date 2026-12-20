@@ -502,8 +502,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn sensor_reporter_has_only_the_health_report_scope() {
-    let role = ApiRole::parse_role("sensor_reporter")
-        .expect("sensor_reporter role must exist");
+    let role = ApiRole::parse_role("sensor_reporter").expect("sensor_reporter role must exist");
 
     assert_eq!(role.as_str(), "sensor_reporter");
     assert_eq!(role.scopes(), &["sensor:report"]);

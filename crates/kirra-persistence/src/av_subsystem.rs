@@ -679,12 +679,14 @@ impl VerifierStore {
     ) -> rusqlite::Result<Option<String>> {
         use rusqlite::OptionalExtension;
 
-        self.conn.query_row(
-            "SELECT hardware_id FROM sensor_report_assignments
+        self.conn
+            .query_row(
+                "SELECT hardware_id FROM sensor_report_assignments
              WHERE reporter_id = ?1 AND sensor_id = ?2",
-            params![reporter_id, sensor_id],
-            |row| row.get(0),
-        ).optional()
+                params![reporter_id, sensor_id],
+                |row| row.get(0),
+            )
+            .optional()
     }
 }
 
@@ -693,16 +695,24 @@ impl VerifierStore {
 fn hardware_lookup_requires_the_assigned_reporter_and_sensor() {
     let mut store = VerifierStore::new(":memory:").unwrap();
     for (id, hash) in [("lab-jetson", "fixture-a"), ("other-jetson", "fixture-b")] {
-        store.register_api_principal(id, hash, "sensor_reporter", 1).unwrap();
+        store
+            .register_api_principal(id, hash, "sensor_reporter", 1)
+            .unwrap();
     }
-    store.conn.execute(
-        "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
+    store
+        .conn
+        .execute(
+            "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
          VALUES (?1, ?2, ?3)",
-        params!["lidar_front", "2026031800100047", "lab-jetson"],
-    ).unwrap();
+            params!["lidar_front", "2026031800100047", "lab-jetson"],
+        )
+        .unwrap();
 
     let lookup = |reporter, sensor| store.assigned_sensor_hardware_id(reporter, sensor).unwrap();
-    assert_eq!(lookup("lab-jetson", "lidar_front").as_deref(), Some("2026031800100047"));
+    assert_eq!(
+        lookup("lab-jetson", "lidar_front").as_deref(),
+        Some("2026031800100047")
+    );
     assert_eq!(lookup("lab-jetson", "wheel_encoders"), None);
     assert_eq!(lookup("other-jetson", "lidar_front"), None);
 }
@@ -728,7 +738,12 @@ impl VerifierStore {
 impl VerifierStore {
     /// Store the latest host observation only while the reporter is active and assigned.
     pub fn record_assigned_sensor_health(
-        &self, reporter: &str, sensor: &str, confidence: f64, fault: bool, received_ms: i64,
+        &self,
+        reporter: &str,
+        sensor: &str,
+        confidence: f64,
+        fault: bool,
+        received_ms: i64,
     ) -> rusqlite::Result<bool> {
         let changed = self.conn.execute(
             "INSERT INTO sensor_reported_health
@@ -762,22 +777,27 @@ pub struct ReportedSensorHealth {
 
 impl VerifierStore {
     pub fn load_reported_sensor_health(
-        &self, sensor_id: &str,
+        &self,
+        sensor_id: &str,
     ) -> rusqlite::Result<Option<ReportedSensorHealth>> {
         use rusqlite::OptionalExtension;
 
-        self.conn.query_row(
-            "SELECT reporter_id, hardware_id, confidence_score,
+        self.conn
+            .query_row(
+                "SELECT reporter_id, hardware_id, confidence_score,
                     hardware_fault_detected, received_at_ms
              FROM sensor_reported_health WHERE sensor_id = ?1",
-            [sensor_id],
-            |row| Ok(ReportedSensorHealth {
-                reporter_id: row.get(0)?,
-                hardware_id: row.get(1)?,
-                confidence: row.get(2)?,
-                fault: row.get(3)?,
-                received_at_ms: row.get(4)?,
-            }),
-        ).optional()
+                [sensor_id],
+                |row| {
+                    Ok(ReportedSensorHealth {
+                        reporter_id: row.get(0)?,
+                        hardware_id: row.get(1)?,
+                        confidence: row.get(2)?,
+                        fault: row.get(3)?,
+                        received_at_ms: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
     }
 }

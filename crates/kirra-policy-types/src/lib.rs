@@ -63,11 +63,15 @@ pub fn classify_http_command(method: &str, path: &str) -> OperationalCommand {
 
         "DELETE" => OperationalCommand::SystemMutation,
 
-        "POST" if path.strip_prefix("/fleet/sensors/").is_some_and(|tail| {
-            tail.split_once('/').is_some_and(|(sensor, action)| {
-                !sensor.is_empty() && action == "reported-health"
-            })
-        }) => OperationalCommand::WriteState,
+        "POST"
+            if path.strip_prefix("/fleet/sensors/").is_some_and(|tail| {
+                tail.split_once('/').is_some_and(|(sensor, action)| {
+                    !sensor.is_empty() && action == "reported-health"
+                })
+            }) =>
+        {
+            OperationalCommand::WriteState
+        }
         "POST" | "PUT" => {
             if path == "/actuator/motion/command" {
                 // The ONLY actuator route mounted with the inner

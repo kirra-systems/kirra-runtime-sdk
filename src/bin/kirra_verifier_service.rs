@@ -1712,11 +1712,6 @@ fn build_app(
     // (Admin holds every scope). The full-state `/system/backup/export` and the
     // `rotate-signing-key` mutation stay admin-only above.
 
-    let sensor_report_routes = Router::new()
-        .route("/fleet/sensors/{sensor_id}/reported-health", post(reported_health::submit))
-        .route_layer(middleware::from_fn_with_state(svc_state.clone(), require_sensor_report_scope))
-        .route_layer(middleware::from_fn_with_state(svc_state.clone(), require_secure_transport));
-
     let auditor_routes = Router::new()
         .route("/system/audit/verify", get(verify_audit_chain))
         .route("/system/audit/causal/verify", get(verify_causal_chain))
@@ -1947,7 +1942,7 @@ fn build_app(
             .merge(identity_gated_routes)
             .merge(admin_routes)
             .merge(auditor_routes)
-            .merge(sensor_report_routes)
+            .merge(reported_health::routes(svc_state.clone()))
             .merge(actuator_routes)
             .merge(attestation_routes)
             .merge(read_routes),

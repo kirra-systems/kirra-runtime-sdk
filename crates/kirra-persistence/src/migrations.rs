@@ -96,26 +96,30 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 4,
-        apply: |conn| conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sensor_report_assignments (
+        apply: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sensor_report_assignments (
                 sensor_id TEXT PRIMARY KEY NOT NULL,
                 hardware_id TEXT NOT NULL,
                 reporter_id TEXT NOT NULL REFERENCES api_principals(principal_id)
-            )"
-        ),
+            )",
+            )
+        },
     },
     Migration {
         version: 5,
-        apply: |conn| conn.execute_batch(
-            "CREATE TABLE sensor_reported_health (
+        apply: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE sensor_reported_health (
                 sensor_id TEXT PRIMARY KEY NOT NULL,
                 hardware_id TEXT NOT NULL,
                 reporter_id TEXT NOT NULL,
                 confidence_score REAL NOT NULL CHECK (confidence_score BETWEEN 0 AND 1),
                 hardware_fault_detected INTEGER NOT NULL CHECK (hardware_fault_detected IN (0,1)),
                 received_at_ms INTEGER NOT NULL
-            )"
-        ),
+            )",
+            )
+        },
     },
 ];
 
@@ -621,7 +625,8 @@ fn reported_health_assignment_is_sensor_specific() {
     use rusqlite::OptionalExtension;
 
     let mut store = crate::VerifierStore::new(":memory:").unwrap();
-    store.register_api_principal("lab-jetson", "fixture-hash", "sensor_reporter", 1)
+    store
+        .register_api_principal("lab-jetson", "fixture-hash", "sensor_reporter", 1)
         .unwrap();
 
     let lookup = |sensor: &str| -> Option<(String, String)> {
@@ -634,11 +639,17 @@ fn reported_health_assignment_is_sensor_specific() {
 
     assert_eq!(lookup("lidar_front"), None);
     assert_eq!(lookup("wheel_encoders"), None);
-    store.conn.execute(
-        "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
+    store
+        .conn
+        .execute(
+            "INSERT INTO sensor_report_assignments (sensor_id, hardware_id, reporter_id)
          VALUES (?1, ?2, ?3)",
-        ["lidar_front", "2026031800100047", "lab-jetson"],
-    ).unwrap();
-    assert_eq!(lookup("lidar_front"), Some(("lab-jetson".into(), "2026031800100047".into())));
+            ["lidar_front", "2026031800100047", "lab-jetson"],
+        )
+        .unwrap();
+    assert_eq!(
+        lookup("lidar_front"),
+        Some(("lab-jetson".into(), "2026031800100047".into()))
+    );
     assert_eq!(lookup("wheel_encoders"), None);
 }
