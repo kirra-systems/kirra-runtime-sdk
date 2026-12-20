@@ -19,7 +19,46 @@ pub enum AssignmentOutcome {
     Invalid,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SensorHealthRow {
+    pub sensor_id: String,
+    pub hardware_id: Option<String>,
+    pub reporter_id: Option<String>,
+    pub reporter_active: bool,
+    pub confidence_score: Option<f64>,
+    pub hardware_fault_detected: Option<bool>,
+    pub received_at_ms: Option<i64>,
+}
+
 impl VerifierStore {
+    /// One SQLite snapshot, including expected sensors without a binding or report.
+    pub fn r2_sensor_health(&self) -> rusqlite::Result<Vec<SensorHealthRow>> {
+        let mut stmt = self.conn.prepare(
+            "WITH expected(sensor_id) AS (VALUES ('lidar_front'), ('wheel_encoders'))
+             SELECT e.sensor_id, a.hardware_id, a.reporter_id, p.principal_id IS NOT NULL,
+                    h.confidence_score, h.hardware_fault_detected, h.received_at_ms
+             FROM expected e
+             LEFT JOIN sensor_report_assignments a ON a.sensor_id = e.sensor_id
+             LEFT JOIN api_principals p ON p.principal_id = a.reporter_id
+                  AND p.role = 'sensor_reporter' AND p.revoked_at_ms IS NULL
+             LEFT JOIN sensor_reported_health h ON h.sensor_id = e.sensor_id
+                  AND h.reporter_id = p.principal_id AND h.hardware_id = a.hardware_id
+             ORDER BY e.sensor_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SensorHealthRow {
+                sensor_id: row.get(0)?,
+                hardware_id: row.get(1)?,
+                reporter_id: row.get(2)?,
+                reporter_active: row.get(3)?,
+                confidence_score: row.get(4)?,
+                hardware_fault_detected: row.get(5)?,
+                received_at_ms: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     pub fn assign_r2_sensors(
         &mut self,
         pair: &R2SensorAssignments,
@@ -197,6 +236,40 @@ mod tests {
             count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"),
             0
         );
+    }
+
+    #[test]
+    fn snapshot_only_reports_current_authorized_observations() {
+        let (mut store, pair, epoch) = fixture();
+        let rows = store.r2_sensor_health().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.reporter_id.is_none()));
+        store.assign_r2_sensors(&pair, "admin", epoch, 2).unwrap();
+        assert!(store
+            .record_assigned_sensor_health("reporter", "lidar_front", 0.5, true, 10)
+            .unwrap());
+        let rows = store.r2_sensor_health().unwrap();
+        assert_eq!(rows[0].received_at_ms, Some(10));
+        assert_eq!(rows[0].confidence_score, Some(0.5));
+        assert_eq!(rows[0].hardware_fault_detected, Some(true));
+        assert!(rows[1].reporter_active);
+        assert_eq!(rows[1].received_at_ms, None);
+
+        store.conn.execute(
+            "UPDATE sensor_report_assignments SET hardware_id='replacement' WHERE sensor_id='lidar_front'",
+            [],
+        ).unwrap();
+        let lidar = &store.r2_sensor_health().unwrap()[0];
+        assert_eq!(lidar.hardware_id.as_deref(), Some("replacement"));
+        assert_eq!(lidar.received_at_ms, None);
+        assert!(store
+            .record_assigned_sensor_health("reporter", "wheel_encoders", 1.0, false, 11)
+            .unwrap());
+        store.revoke_api_principal("reporter", 12).unwrap();
+        let rows = store.r2_sensor_health().unwrap();
+        assert!(rows
+            .iter()
+            .all(|r| !r.reporter_active && r.received_at_ms.is_none()));
     }
 
     #[test]

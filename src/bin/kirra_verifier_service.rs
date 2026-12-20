@@ -1925,7 +1925,8 @@ fn build_app(
         // under its own authority — the console never touches the actuator.
         .route("/console/estop-requests", post(console_estop_request))
         // SEC1 (#1098): the audit-scope-gated `/console/audit` route (defined above).
-        .merge(console_audit_route);
+        .merge(console_audit_route)
+        .merge(reported_health::console_routes(svc_state.clone()));
 
     // WP-03 (MGA G-10) — control-plane backpressure. TWO isolated pools so a
     // flood of API traffic cannot starve the operator console (the LockedOut
