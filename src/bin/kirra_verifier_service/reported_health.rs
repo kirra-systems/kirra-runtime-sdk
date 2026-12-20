@@ -98,7 +98,9 @@ pub(super) async fn assign(
     let result = svc
         .app
         .store
-        .call(move |store| store.assign_r2_sensors(&pair, &actor.label, epoch, super::now_ms() as i64))
+        .call(move |store| {
+            store.assign_r2_sensors(&pair, &actor.label, epoch, super::now_ms() as i64)
+        })
         .await;
     match result {
         Ok(Ok(AssignmentOutcome::Created)) => StatusCode::CREATED,

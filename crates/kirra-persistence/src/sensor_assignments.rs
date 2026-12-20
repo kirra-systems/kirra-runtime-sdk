@@ -29,7 +29,10 @@ impl VerifierStore {
     ) -> Result<AssignmentOutcome, DurableWriteError> {
         let ids = [&pair.reporter_id, &pair.lidar_front, &pair.wheel_encoders];
         if ids.iter().any(|id| {
-            id.is_empty() || id.trim() != id.as_str() || id.contains('|') || id.chars().any(char::is_control)
+            id.is_empty()
+                || id.trim() != id.as_str()
+                || id.contains('|')
+                || id.chars().any(char::is_control)
         }) || pair.lidar_front == pair.wheel_encoders
         {
             return Ok(AssignmentOutcome::Invalid);
@@ -48,7 +51,10 @@ impl VerifierStore {
             return Ok(AssignmentOutcome::Conflict);
         }
         let mut inserted = 0;
-        for (sensor, hardware) in [("lidar_front", &pair.lidar_front), ("wheel_encoders", &pair.wheel_encoders)] {
+        for (sensor, hardware) in [
+            ("lidar_front", &pair.lidar_front),
+            ("wheel_encoders", &pair.wheel_encoders),
+        ] {
             let conflict: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sensor_report_assignments
                  WHERE (sensor_id=?1 AND (hardware_id<>?2 OR reporter_id<>?3))
@@ -106,27 +112,91 @@ mod tests {
     #[test]
     fn exact_retry_has_one_domain_audit_and_two_bindings() {
         let (mut store, pair, epoch) = fixture();
-        for expected in [AssignmentOutcome::Created, AssignmentOutcome::AlreadyAssigned] {
-            assert_eq!(store.assign_r2_sensors(&pair, "operator-a", epoch, 2).unwrap(), expected);
+        for expected in [
+            AssignmentOutcome::Created,
+            AssignmentOutcome::AlreadyAssigned,
+        ] {
+            assert_eq!(
+                store
+                    .assign_r2_sensors(&pair, "enrolling-admin", epoch, 2)
+                    .unwrap(),
+                expected
+            );
         }
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"), 2);
-        let mut stmt = store.conn.prepare(
-            "SELECT event_json FROM audit_log_chain WHERE event_type='R2SensorPairAssigned'",
-        ).unwrap();
-        let records: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"),
+            2
+        );
+        let mut stmt = store
+            .conn
+            .prepare(
+                "SELECT event_json FROM audit_log_chain WHERE event_type='R2SensorPairAssigned'",
+            )
+            .unwrap();
+        let records: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert_eq!(records.len(), 1);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&records[0]).unwrap(),
-            serde_json::json!({"actor":"operator-a","assignments":pair}));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&records[0]).unwrap(),
+            serde_json::json!({"actor":"enrolling-admin","assignments":pair})
+        );
     }
 
     #[test]
     fn second_sensor_conflict_preserves_existing_row_and_rolls_back_first() {
         let (mut store, pair, epoch) = fixture();
-        store.insert_sensor_report_assignment("reporter", "wheel_encoders", "different").unwrap();
-        assert_eq!(store.assign_r2_sensors(&pair, "admin", epoch, 2).unwrap(), AssignmentOutcome::Conflict);
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"), 1);
-        assert_eq!(store.assigned_sensor_hardware_id("reporter","wheel_encoders").unwrap().as_deref(), Some("different"));
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM audit_log_chain WHERE event_type='R2SensorPairAssigned'"), 0);
+        store
+            .insert_sensor_report_assignment("reporter", "wheel_encoders", "different")
+            .unwrap();
+        assert_eq!(
+            store.assign_r2_sensors(&pair, "admin", epoch, 2).unwrap(),
+            AssignmentOutcome::Conflict
+        );
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"),
+            1
+        );
+        assert_eq!(
+            store
+                .assigned_sensor_hardware_id("reporter", "wheel_encoders")
+                .unwrap()
+                .as_deref(),
+            Some("different")
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM audit_log_chain WHERE event_type='R2SensorPairAssigned'"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn stale_epoch_and_ineligible_reporters_cannot_create_assignments() {
+        let (mut store, mut pair, epoch) = fixture();
+        assert!(matches!(
+            store.assign_r2_sensors(&pair, "admin", 0, 2),
+            Err(DurableWriteError::Fenced(_))
+        ));
+        store.revoke_api_principal("reporter", 2).unwrap();
+        store
+            .register_api_principal("reader", "other-hash", "auditor", 2)
+            .unwrap();
+        for id in ["reporter", "reader", "missing"] {
+            pair.reporter_id = id.into();
+            assert_eq!(
+                store.assign_r2_sensors(&pair, "admin", epoch, 3).unwrap(),
+                AssignmentOutcome::Conflict
+            );
+        }
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"),
+            0
+        );
     }
 
     #[test]
@@ -137,6 +207,9 @@ mod tests {
              WHEN NEW.event_type='R2SensorPairAssigned' BEGIN SELECT RAISE(ABORT,'test fault'); END;"
         ).unwrap();
         assert!(store.assign_r2_sensors(&pair, "admin", epoch, 2).is_err());
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"), 0);
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM sensor_report_assignments"),
+            0
+        );
     }
 }
