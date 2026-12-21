@@ -43,6 +43,21 @@ DEV_SEED=2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "${HERE}/../.." && pwd)"
+# Standalone read-only mode, before installation or privilege checks.
+if [[ ${1:-} == --storage-preflight ]]; then
+    shift
+    helper="${REPO}/robot/doctor/storage_plan.py"
+    exec python3 -IB "$helper" --default-db-name kirra_verifier.sqlite "$@"
+fi
+
+# A misplaced planning flag must never fall through to a mutating install.
+for arg in "$@"; do
+    if [[ "$arg" == --storage-preflight ]]; then
+        echo "Pass --storage-preflight as the first argument." >&2
+        exit 2
+    fi
+done
+
 OPT=/opt/kirra
 ENVDIR=/etc/kirra
 ENVFILE="${ENVDIR}/robot.env"
@@ -179,6 +194,7 @@ sudo install -m 0755 "${REPO}/robot/install/verify_deployment.py" \
                      "${OPT}/robot/verify_deployment.py"
 sudo install -m 0644 "${REPO}/robot/consumer_config_contract.py" \
                      "${OPT}/robot/consumer_config_contract.py"
+sudo install -m 0644 "${REPO}/robot/doctor/storage_plan.py" "${OPT}/robot/storage_plan.py"
 sudo install -m 0644 "${REPO}/robot/install/preflight_consumer_env.py" \
                      "${OPT}/robot/preflight_consumer_env.py"
 for f in first_run_elevated.sh live_loop_elevated.sh steering_bench_elevated.sh; do

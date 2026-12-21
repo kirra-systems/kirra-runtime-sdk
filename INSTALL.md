@@ -493,3 +493,45 @@ clamped/denied by Kirra with the vehicle on stands).
 - **Documentation**: https://github.com/kirra-systems/kirra-runtime-sdk
 - **Issues**: https://github.com/kirra-systems/kirra-runtime-sdk/issues
 - **Logs**: `sudo journalctl -u kirra-verifier -f`
+
+### Read-only robot storage preflight
+
+From a checkout, run `bash install.sh --storage-preflight`. The robot and systemd
+installers accept the same first argument. This standalone mode prints JSON and
+exits before install steps. It needs Linux, Python 3 and util-linux findmnt.
+A streamed gateway installer needs the helper installed by the robot installer,
+or use a checkout. Doctor includes the same rows in its storage module:
+`python3 robot/kirra_doctor.py --module storage --verbose`.
+
+The optional shared profile is `/etc/kirra/storage.json`. Without it the plan
+uses a root-backed deployment by default and resolves actual mounts at runtime.
+For a Jetson with a bulk volume, use this profile:
+
+```json
+{"bulk_mount":"/mnt/ai","bulk_path":"/mnt/ai/kirra","reserve_percent":15}
+```
+
+Add `bulk_uuid` to pin the filesystem identity as well as the mountpoint.
+A dedicated verifier volume can also set `state_mount` and `state_uuid`.
+Test a 7.3 GiB bulk job against today's available space with:
+
+```sh
+bash robot/install/install_kirra.sh --storage-preflight --request-bytes 7838315316
+```
+
+Use `--profile PATH` to inspect a proposed profile. Exit 0 means pass, 1 means
+warning or unknown, and 2 means invalid input or a failed check. The estimate
+uses unprivileged available blocks minus a configurable percentage of capacity.
+The root, state and bulk rows may describe the same device; their budgets cannot
+be added. This snapshot does not reserve bytes, account for per-writer quotas,
+or authorize a write. A missing expected mount or mismatched configured UUID
+fails the corresponding row. Sources and read-only flags reflect the caller's
+mount namespace. Parent disk is available for directly identifiable partitions.
+
+Database discovery considers the caller's KIRRA_DB_PATH, then the matching key in
+/etc/kirra/kirra.env, then the two historical names under /var/lib/kirra. A sole
+existing file is labeled a candidate; both files together require explicit
+selection. Provide an absolute KIRRA_DB_PATH for custom units or overrides.
+An unreadable config yields UNKNOWN. With no existing state, the gateway suggests
+kirra.db and the robot/systemd entry points suggest kirra_verifier.sqlite.
+Planning does not open SQLite, migrate data, change units or create directories.
