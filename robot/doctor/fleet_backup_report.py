@@ -11,11 +11,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from threading import Timer
 
 from storage_plan import inspect
 
 BUNDLE = r"export-([0-9]{8}T[0-9]{6}Z)-[a-z0-9_]{8}"
 ROBOT_ID = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
+SUMMARY = re.compile(r"Failed with result|Failed to start")
+EXPORT_HISTORY_LIMIT = 8
 
 
 class JournalEvent(NamedTuple):
@@ -32,38 +35,64 @@ def same_run(earlier, later):
     return 0 <= later.at - earlier.at <= 10000
 
 
-def recent(unit, pattern, user, limit):
-    cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", str(limit), "--grep", pattern]
-    if user:
-        cmd.append("--user")
-    row = subprocess.run([*cmd, "-u", unit], capture_output=True, text=True, timeout=15)
+def journal_event(record):
+    # Manager summaries refer to the target unit; service output carries
+    # the invocation of the process that wrote the detail.
+    invocation = record.get("USER_INVOCATION_ID") or record.get("INVOCATION_ID")
+    if not invocation and record.get("_COMM") != "systemd":
+        invocation = record.get("_SYSTEMD_INVOCATION_ID")
+    return JournalEvent(int(record["__REALTIME_TIMESTAMP"]) // 1000, record["MESSAGE"], invocation)
+
+
+def recent_user_events(unit, pattern, limit):
+    cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", str(limit),
+           "--grep", pattern, "--user", "-u", unit]
+    row = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     # With --grep journalctl also exits 1 when a readable journal has no match.
     if row.returncode == 1 and not row.stdout and not row.stderr:
         return []
     row.check_returncode()
-    events = []
-    for line in row.stdout.splitlines():
-        if line.strip():
-            e = json.loads(line)
-            # Manager summaries refer to the target unit; service output carries
-            # the invocation of the process that wrote the detail.
-            invocation = e.get("USER_INVOCATION_ID") or e.get("INVOCATION_ID")
-            if not invocation and e.get("_COMM") != "systemd":
-                invocation = e.get("_SYSTEMD_INVOCATION_ID")
-            events.append(JournalEvent(int(e["__REALTIME_TIMESTAMP"]) // 1000, e["MESSAGE"], invocation))
+    events = [journal_event(json.loads(line)) for line in row.stdout.splitlines() if line.strip()]
     return sorted(events, key=lambda event: event.at, reverse=True)
 
 
-def latest(unit, pattern, user):
-    events = recent(unit, pattern, user, 1)
-    return events[0] if events else None
+def exporter_journal(unit, queue):
+    # On the Jetson, --grep with -n can silently omit matches. Match in one
+    # newest-first pass over this unit, including when its queue is empty.
+    fields = "MESSAGE,_COMM,_SYSTEMD_INVOCATION_ID,INVOCATION_ID,USER_INVOCATION_ID"
+    cmd = ["journalctl", "--no-pager", "--quiet", "--reverse", "-o", "json",
+           "--output-fields=" + fields, "-u", unit]
+    publication = re.compile(re.escape(str(queue) + "/") + BUNDLE)
+    published, details, summaries = None, [], []
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as journal:
+        timeout = Timer(15, journal.kill)
+        timeout.start()
+        try:
+            for line in journal.stdout:
+                record = json.loads(line)
+                msg = record.get("MESSAGE")
+                if not isinstance(msg, str):
+                    continue
+                if published is None and publication.fullmatch(msg):
+                    published = journal_event(record)
+                if len(details) < EXPORT_HISTORY_LIMIT and msg.startswith("backup: "):
+                    details.append(journal_event(record))
+                if len(summaries) < 2 * EXPORT_HISTORY_LIMIT and SUMMARY.search(msg):
+                    summaries.append(journal_event(record))
+                if published and len(details) == EXPORT_HISTORY_LIMIT and len(summaries) == 2 * EXPORT_HISTORY_LIMIT:
+                    break
+            else:
+                if journal.wait():
+                    raise subprocess.CalledProcessError(journal.returncode, cmd)
+        finally:
+            timeout.cancel()
+            journal.kill()
+            timeout.join()
+    return published, failures(details, summaries, EXPORT_HISTORY_LIMIT)
 
 
-def failures(unit, user, limit):
+def failures(details, summaries, limit):
     # Expose a short reason; exception text can contain paths, SSH arguments or secrets.
-    prefix = r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)" if user else "^backup: "
-    details = recent(unit, prefix, user, limit)
-    summaries = recent(unit, r"Failed with result|Failed to start", user, 2 * limit)
     results = [event for event in summaries if "Failed with result" in event.message]
     history = []
     for event in summaries:
@@ -110,10 +139,9 @@ def export_report(profile, limit, unit):
         except OSError:
             pass  # Preserve journal evidence even if the queue cannot be observed.
     # A successful service invocation prints the published path. It survives collection.
-    published = latest(unit, "^" + re.escape(str(queue) + "/") + BUNDLE + "$", False)
+    published, history = exporter_journal(unit, queue)
     if published:
         captures.append(capture_ms(Path(published.message).name))
-    history = failures(unit, False, 8)
     return dict(last_export_ms=max(captures, default=None), queued=queued, capacity=limit,
                 last_published_ms=published.at if published else None,
                 last_error=history[0] if history else None, error_history=history)
@@ -123,9 +151,10 @@ def collector_report(robot, archive, unit):
     # The collector logs this exact line after verify() and fsync, before acknowledgement.
     # Merely finding a copied database or manifest on disk is insufficient evidence.
     prefix = "Verified HP copy: " + str(archive.resolve()) + "/"
-    event = latest(unit, "^" + re.escape(prefix) + BUNDLE + "$", True)
+    verified = recent_user_events(unit, "^" + re.escape(prefix) + BUNDLE + "$", 1)
     receipt = None
-    if event:
+    if verified:
+        event = verified[0]
         name = event.message.removeprefix(prefix)
         if not re.fullmatch(BUNDLE, name):
             raise ValueError("invalid collector journal entry")
@@ -147,7 +176,9 @@ def collector_report(robot, archive, unit):
         except FileNotFoundError:
             # A removed recovery point cannot substantiate a current recovery claim.
             pass
-    history = failures(unit, True, 1)
+    details = recent_user_events(unit, r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)", 1)
+    summaries = recent_user_events(unit, SUMMARY.pattern, 2)
+    history = failures(details, summaries, 1)
     return dict(receipt=receipt, last_error=history[0] if history else None)
 
 
