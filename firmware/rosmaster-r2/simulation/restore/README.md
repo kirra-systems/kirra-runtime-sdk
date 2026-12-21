@@ -18,7 +18,7 @@ R2_RESTORE_PROBE="$probe" python3 -m unittest discover -s "$(dirname "$drill")" 
 
 To exercise an actual off-robot SQLite copy, add `--archive /path/to/export-directory`
 to **init**. The export must contain the existing R2 `manifest.json` and `verifier.sqlite`.
-Allow space for three database copies. The simulator verifies size, digest, SQLite
+Allow space for four database copies in a fresh simulator workspace, plus one per subsequent calibration change. The simulator verifies size, digest, SQLite
 integrity and audit head against the export manifest. It wraps the database in a
 simulator assignment and release signed by separate ephemeral Ed25519 keys.
 Without an archive it generates a synthetic database. Firmware and governor versions
@@ -47,6 +47,18 @@ persistent state; it does not implement a hardware monotonic counter.
 | RTS-03 | Simulated lidar and encoder receipt times fall inside the five-second freshness window. |
 | RTS-04 | Nonzero track commands reach the firmware control loop in standby. For 100 contiguous 10 ms ticks the simulated bridge stays disabled, duty stays zero and neither wheel advances an encoder tick. |
 
+When an incoming signed release changes the confirmed calibration, the simulator
+saves the release, assignment, export manifest and verified database together under
+`snapshots/<assignment-digest>/` before advancing the counter or writing the trial slot.
+The test changes a confirmed 229 mm calibration to 231 mm, cuts power to the simulated
+process after the slot switch, and boots the prior 229 mm slot through RTS with the
+counter at 43. It then restores the saved bundle on a second simulator provisioned
+with the same keys and baseline. Run just this case from the repository root:
+
+```bash
+R2_RESTORE_PROBE="$probe" python3 -m unittest discover -s "$(dirname "$drill")" -k snapshots_before_trial -v
+```
+
 The positive control runs the same simulated wheel plant with drive enabled. Missing
 samples, gaps or missing sensor receipts are inconclusive. These are simulated
 measurements and process-interruption tests. They do not measure physical stopping
@@ -56,6 +68,8 @@ Fleet Backups reads `restore/r2-bench.json` under `KIRRA_BACKUP_REPORT_DIR`.
 For a console on this host, pass its existing report root to `--report-root`.
 For a separate console, provision the same report in its optional `restore/`
 directory through an operator-controlled channel. The report identifies the simulator,
-serial, snapshot origin, manifest digest and version. Failed and inconclusive attempts
+serial, snapshot origin, manifest digest and version. Fleet Backups shows the
+rehearsed database SHA-256, its original UTC capture time and, for a standard
+export directory, its basename. Older receipts still identify the database by digest. Failed and inconclusive attempts
 retain the last successful receipt. The backup collector's verified-copy receipt
 is independent.

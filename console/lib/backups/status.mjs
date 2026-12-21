@@ -38,8 +38,18 @@ function parseReport(raw, source, robot, now) {
         !['archive', 'synthetic'].includes(r.snapshot_origin) ||
         typeof r.snapshot_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(r.snapshot_sha256) ||
         typeof r.manifest_digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.manifest_digest)) return null
+    const captured = r.snapshot_captured_at_ms
+    if (captured !== undefined && (!time(captured) || captured > r.completed_at_ms || captured > 8.64e15)) return null
+    if (r.export_id !== undefined) {
+      if (r.snapshot_origin !== 'archive' || captured === undefined || typeof r.export_id !== 'string' ||
+          !/^export-[0-9]{8}T[0-9]{6}Z-[a-z0-9_]{8}$/.test(r.export_id)) return null
+      const stamp = new Date(captured).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z'
+      if (!r.export_id.startsWith(`export-${stamp}-`)) return null
+    }
     return { ...common, receipt: { completed_at_ms: r.completed_at_ms, manifest_version: r.manifest_version,
       manifest_digest: r.manifest_digest, snapshot_origin: r.snapshot_origin, snapshot_sha256: r.snapshot_sha256,
+      ...(captured !== undefined && { snapshot_captured_at_ms: captured }),
+      ...(r.export_id !== undefined && { export_id: r.export_id }),
       serial: r.serial, target: r.target } }
   }
   if (r !== null && (!time(r?.captured_at_ms) || !time(r?.verified_at_ms) ||
