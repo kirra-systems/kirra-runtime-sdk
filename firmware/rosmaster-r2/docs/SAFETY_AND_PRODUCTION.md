@@ -219,9 +219,9 @@ The bootloader verifies:
 5. trial/confirmed state and reset budget.
 
 Update is receive-to-inactive-slot, hash-as-written, readback, signature verify,
-mark trial, reset, POST, then confirm. Unconfirmed images roll back after a
-bounded attempt count. Power loss at every write boundary leaves the previous
-confirmed slot bootable. Development keys are compile-time distinct and cannot
+mark trial, reset and run POST. Confirm after the R2 release-to-service checks
+below pass. Unconfirmed images roll back after a bounded attempt count. Power
+loss at every write boundary leaves the previous confirmed slot bootable. Development keys are compile-time distinct and cannot
 verify in production builds.
 
 STM32F103 does **not** provide an immutable secure-boot root, tamper-resistant
@@ -235,6 +235,37 @@ secure element.
 `bootloader/include/r2/boot/image_verifier.hpp` defines the crypto seam; a
 reviewed library/backend must implement it. No custom signature algorithm is
 permitted.
+
+## R2 release to service
+
+The release signer approves artifacts. A separate assignment signer authorizes
+one combination of firmware, governor, fleet policy and calibration for a robot
+serial. The activation manifest binds that combination by digest and carries a
+monotonically increasing assignment version. A governor on a slower release
+track can retain its approved version across firmware updates.
+
+Updates and restores use the same gate. An accepted calibration change triggers
+a snapshot bound to the serial, approved firmware and assignment. Stage the
+migrated calibration with the trial slot and preserve the confirmed slot's
+copy. On interrupted activation, keep motion inhibited while identifying the
+booted combination. Select the prior slot and its calibration only if the
+current assignment authorizes their digest as a fallback. Retain the advanced
+assignment counter through rollback and reject older assignments.
+
+R2 uses RTS-01 through RTS-04. SG-00 through SG-06 belong to the QNX test
+harness. Before releasing the inhibit, verify the installed combination, the
+calibration's serial and schema, and fresh lidar and encoder receipts. At the
+motor boundary, observe command receipt, disabled drive output and stationary
+wheels across the test window. Missing evidence keeps the target grounded.
+
+Fleet Backups identifies the export that passed RTS from the successful restore
+receipt. Show its capture time alongside the restore completion time and
+manifest version. A newer collector receipt advances the last verified copy
+independently. An interrupted trial preserves the previous successful restore
+receipt.
+
+The [host rehearsal](../simulation/restore/README.md) exercises these rules
+with a simulated motor boundary. Physical release requires target evidence.
 
 ## Fault-injection resistance
 
