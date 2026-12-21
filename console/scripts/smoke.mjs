@@ -125,7 +125,8 @@ for (const route of ROUTES) {
           last_error: { at_ms: now - 2 * hour, reason: 'Earlier error' } },
         restore: { observed_at_ms: now,
           receipt: { completed_at_ms: now - hour / 4, manifest_version: 42, target: 'r2-simulator',
-            serial: 'R2-SIM-001', snapshot_origin: 'synthetic', manifest_digest: 'a'.repeat(64),
+            serial: 'R2-SIM-001', snapshot_origin: 'archive', manifest_digest: 'a'.repeat(64),
+            snapshot_captured_at_ms: now - 72 * hour, export_id: 'export-20251230T120000Z-abcdefgh',
             snapshot_sha256: 'b'.repeat(64) },
           last_error: { at_ms: now, reason: 'FAIL: older manifest' } } },
       { robot_id: 'failed-again', exporter: { observed_at_ms: now, last_export_ms: now - hour, queued: 0, capacity: 1,
@@ -148,9 +149,14 @@ for (const route of ROUTES) {
     await cell(robot, 'Backup age').filter({ hasText: '2d 0h' }).waitFor()
     const restore = cell(robot, 'Last successful restore')
     await restore.filter({ hasText: '2026-01-02 11:45:00 UTC' }).waitFor()
-    await restore.getByText('Simulator · R2-SIM-001 · synthetic snapshot').waitFor()
+    await restore.getByText('Simulator · R2-SIM-001 · supplied export').waitFor()
     await restore.getByText(/FAIL: older manifest/).waitFor()
     await cell(robot, 'Restored manifest version').filter({ hasText: '42' }).waitFor()
+    const rehearsed = cell(robot, 'Rehearsed export')
+    await rehearsed.getByText('export-20251230T120000Z-abcdefgh').waitFor()
+    await rehearsed.getByText('Captured 2025-12-30 12:00:00 UTC').waitFor()
+    await rehearsed.getByText('Database SHA-256').click()
+    await rehearsed.getByText('b'.repeat(64)).waitFor()
     await cell(robot, 'Queue status').filter({ hasText: 'Full · 1/1' }).waitFor()
     await cell(robot, 'Exporter status').getByText('Recovered', { exact: true }).waitFor()
     await cell(robot, 'Error history').locator('li').filter({ hasText: 'Exporter · Storage reserve reached' })

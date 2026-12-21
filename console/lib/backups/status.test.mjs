@@ -198,6 +198,14 @@ test('restore is optional; only complete simulator receipts provide a paired tim
     return (await backupStatus(root, 1001)).robots[0].restore
   }
   assert.deepEqual(await readRestore(receipt), { observed_at_ms: 1000, last_error: issue, receipt })
+  const archive = { ...receipt, snapshot_origin: 'archive', snapshot_captured_at_ms: 500,
+    export_id: 'export-19700101T000000Z-abcdefgh' }
+  assert.deepEqual((await readRestore(archive)).receipt, archive)
+  for (const change of [{ snapshot_captured_at_ms: 801 }, { snapshot_captured_at_ms: null },
+    { snapshot_captured_at_ms: undefined }, { export_id: '/tmp/bad' }, { snapshot_origin: 'synthetic' },
+    { export_id: 'export-19700101T000001Z-abcdefgh' }]) {
+    assert.equal(await readRestore({ ...archive, ...change }), null)
+  }
   assert.equal((await readRestore(null)).receipt, null)
   for (const change of [{ completed_at_ms: 1002 }, { manifest_version: null },
     { manifest_version: 1.5 }, { target: 'physical' }, { serial: '' }, { snapshot_origin: null }]) {

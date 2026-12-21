@@ -1,5 +1,9 @@
 import json
 import os
+import shutil
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -128,6 +132,76 @@ class RestoreTest(unittest.TestCase):
         self.change(version=41)
         self.assertTrue(self.run_cli(expected="FAIL")["grounded"])
 
+    def test_calibration_change_snapshots_before_trial_and_survives_rollback(self):
+        first = self.run_cli()["success"]
+        confirmed = self.root / "slots/B.json"
+        previous = confirmed.read_bytes()
+        old_release = r.read(confirmed)["payload"]
+        self.assertEqual(old_release["calibration"]["wheelbase_mm"], 229)
+        replica = self.root.parent / "second-simulator"
+        shutil.copytree(self.root, replica)  # independent target at confirmed B/42
+
+        # Supply a distinct export and change only the calibration measurement.
+        database = self.bundle.parent / "verifier.sqlite"
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TABLE rehearsal_sample(id INTEGER)")
+            db.commit()
+        captured = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        (self.bundle.parent / "manifest.json").unlink()
+        r.write_manifest(database, r.ROBOT, captured, None)
+        manifest = r.read(self.bundle.parent / "manifest.json")
+        export_id = "export-20260101T000000Z-r2sample"
+
+        def recalibrate(release):
+            release["calibration"]["wheelbase_mm"] = 231
+            release.update(snapshot=manifest, snapshot_origin="archive", export_id=export_id)
+
+        self.change(version=43, edit_release=recalibrate,
+                    edit_manifest=lambda m: m.update(fallback=r.digest(old_release)))
+
+        trial = self.cut("trial")
+        self.assertEqual((trial["booted"], trial["confirmed"], trial["grounded"]), ("A", "B", True))
+        saved = self.root / "snapshots" / r.digest(trial["assignment"]["payload"])
+        self.assertEqual(r.read(saved / "bundle.json"), r.read(self.bundle))
+        self.assertEqual(r.read(saved / "manifest.json"), manifest)
+        self.assertEqual(r.read(self.root / "slots/A.json")["payload"]["calibration"]["wheelbase_mm"], 231)
+        shutil.rmtree(self.bundle.parent)  # recovery and replay must stand alone
+        recovered = self.run_cli("recover", "ROLLED_BACK")
+        self.assertEqual((recovered["booted"], recovered["confirmed"], recovered["grounded"]), ("B", "B", False))
+        self.assertEqual(confirmed.read_bytes(), previous)
+        self.assertEqual(recovered["assignment"]["payload"]["version"], 43)
+        r.check_evidence(recovered["evidence"])
+        self.assertEqual(r.read(self.reports / "restore/r2-bench.json")["data"]["receipt"], first)
+        older = replica / "backup/bundle.json"
+        self.assertIn("older manifest", self.run_cli(expected="FAIL", bundle=older)["last_error"]["reason"])
+
+        self.root = replica
+        replay = self.run_cli(bundle=saved / "bundle.json")["success"]
+        self.assertEqual(replay["manifest_version"], 43)
+        self.assertEqual(replay["export_id"], export_id)
+        self.assertEqual(replay["snapshot_captured_at_ms"], int(captured.timestamp() * 1000))
+        self.assertEqual(replay["snapshot_sha256"], manifest["sha256"])
+        self.assertNotEqual(replay["snapshot_sha256"], first["snapshot_sha256"])
+
+    def test_snapshot_trigger_ignores_unchanged_and_rejected_calibration(self):
+        original = self.bundle.read_bytes()
+        self.change(edit_release=lambda p: p["calibration"].update(serial="different-robot"))
+        self.run_cli(expected="FAIL")
+        self.assertFalse((self.root / "snapshots").exists())
+        self.bundle.write_bytes(original)
+        old = r.read(self.root / "slots/A.json")["payload"]["calibration"]
+        self.change(edit_release=lambda p: p.update(calibration=old))
+        self.run_cli()
+        self.assertFalse((self.root / "snapshots").exists())
+
+    def test_incomplete_snapshot_does_not_accept_change(self):
+        (self.bundle.parent / "verifier.sqlite").write_bytes(b"incomplete")
+        state = self.run_cli(expected="FAIL")
+        self.assertEqual(state["assignment"]["payload"]["version"], 41)
+        self.assertTrue(state["grounded"])
+        self.assertFalse((self.root / "slots/B.json").exists())
+        self.assertEqual(list((self.root / "snapshots").iterdir()), [])
+
     def test_cut_after_staging(self):
         self.check_cut("staged", "A")
 
@@ -160,10 +234,15 @@ class RestoreTest(unittest.TestCase):
 
     def test_archive_import_and_corrupt_sqlite(self):
         other = self.root.parent / "imported"
-        r.fixture(other, self.director, self.image, self.probe, self.bundle.parent)
+        manifest = r.read(self.bundle.parent / "manifest.json")
+        captured = datetime.fromisoformat(manifest["captured_at_utc"].replace("Z", "+00:00"))
+        archive = self.root.parent / f"export-{captured:%Y%m%dT%H%M%SZ}-test1234"
+        shutil.copytree(self.bundle.parent, archive)
+        r.fixture(other, self.director, self.image, self.probe, archive)
         imported = r.Simulator(other, self.probe)
         self.assertEqual(imported.restore(other / "backup/bundle.json"), "PASS")
         self.assertEqual(imported.state["success"]["snapshot_origin"], "archive")
+        self.assertEqual(imported.state["success"]["export_id"], archive.name)
         self.assertEqual((other / "slots/B.sqlite").read_bytes(),
                          (self.root / "slots/A.sqlite").read_bytes())
         (self.root / "backup/verifier.sqlite").write_bytes(b"truncated")

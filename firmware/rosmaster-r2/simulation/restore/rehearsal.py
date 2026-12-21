@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 # Use the same snapshot head and export manifest format as the off-robot collector.
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "robot/doctor"))
 from backup_before_migration import snapshot_head, write_manifest
+from fleet_backup_report import BUNDLE
 
 ROBOT = "r2-bench"
 SERIAL = "R2-SIM-001"
@@ -71,7 +73,11 @@ def write(path, value):
             os.replace(tmp.name, path)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -133,6 +139,28 @@ def prepare_backup(directory, archive):
     return manifest
 
 
+def rehearsed_export(release):
+    snapshot = release["snapshot"]
+    raw = snapshot["captured_at_utc"]
+    if not isinstance(raw, str):
+        raise Rejected("missing UTC snapshot capture time")
+    captured = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if captured.tzinfo is None or captured.utcoffset().total_seconds() != 0:
+        raise Rejected("missing UTC snapshot capture time")
+    ms = int(captured.timestamp() * 1000)
+    if not 0 < ms <= timestamp():
+        raise Rejected("invalid snapshot capture time")
+    fields = {"snapshot_origin": release["snapshot_origin"], "snapshot_sha256": snapshot["sha256"],
+              "snapshot_captured_at_ms": ms}
+    if "export_id" in release:
+        name = release["export_id"]
+        if (release["snapshot_origin"] != "archive" or not isinstance(name, str)
+                or not re.fullmatch(BUNDLE, name) or not name.startswith(f"export-{captured:%Y%m%dT%H%M%SZ}-")):
+            raise Rejected("invalid source export identity")
+        fields["export_id"] = name
+    return fields
+
+
 def fixture(root, director, image, probe, archive=None):
     # Provision once. A supplied bundle can never reinitialize the trusted counter.
     root.mkdir(mode=0o700)
@@ -147,6 +175,8 @@ def fixture(root, director, image, probe, archive=None):
     binary_digest = hashlib.sha256(probe.read_bytes()).hexdigest()
     old = {"snapshot_origin": "archive" if archive else "synthetic", "snapshot": snapshot, "simulator_sha256": binary_digest, "firmware": "sim-fw-1", "governor": "sim-gov-1", "policy": {"max_mps": 0.4},
            "calibration": {"serial": SERIAL, "schema": 1, "wheelbase_m": 0.229}}
+    if archive and re.fullmatch(BUNDLE, archive.name):
+        old["export_id"] = archive.name
     new = {**old, "firmware": "sim-fw-2", "calibration": {
         "serial": SERIAL, "schema": 2, "wheelbase_mm": 229}}
     baseline = {"version": 41, "serial": SERIAL, "hardware": TARGET,
@@ -253,6 +283,39 @@ class Simulator:
         check_evidence(evidence)
         return evidence
 
+    def calibration_changed(self, slot, expected, proposed):
+        try:
+            installed = verified(self.image, read(self.slot(slot)))
+            check_release(installed, expected)
+        except (OSError, KeyError, TypeError, ValueError):
+            # A repair can still proceed. Treat an unknown prior calibration as changed.
+            return True
+        return digest(installed["calibration"]) != digest(proposed)
+
+    def snapshot_calibration_change(self, bundle, database):
+        # The assignment binds the exact unit, firmware, calibration and export.
+        # Publish a complete, independently restorable directory before accepting it.
+        snapshots = self.root / "snapshots"
+        snapshots.mkdir(exist_ok=True)
+        sync_directory(self.root)
+        destination = snapshots / digest(bundle["assignment"]["payload"])
+        manifest = bundle["release"]["payload"]["snapshot"]
+        if destination.exists():
+            # A previous process may have published just before losing power.
+            if read(destination / "bundle.json") != bundle or read(destination / "manifest.json") != manifest:
+                raise Rejected("existing calibration snapshot differs from assignment")
+            check_database(destination / "verifier.sqlite", manifest)
+        else:
+            with tempfile.TemporaryDirectory(dir=snapshots, prefix=".partial-") as tmp:
+                staged = Path(tmp)
+                copy_database(database, staged / "verifier.sqlite")
+                check_database(staged / "verifier.sqlite", manifest)
+                write(staged / "manifest.json", manifest)
+                write(staged / "bundle.json", bundle)
+                staged.rename(destination)
+        sync_directory(snapshots)
+        return destination / "verifier.sqlite"
+
     def restore(self, bundle_path):
         bundle = read(bundle_path)
         manifest = self.assignment(bundle["assignment"])
@@ -271,9 +334,14 @@ class Simulator:
 
         previous = self.state["confirmed"]
         trial = "B" if previous == "A" else "A"
+        source = rehearsed_export(release)
+        expected = current["fallback"] if self.state["phase"] == "rolled_back" else current["release"]
+        database = bundle_path.parent / "verifier.sqlite"
+        if self.calibration_changed(previous, expected, release["calibration"]):
+            database = self.snapshot_calibration_change(bundle, database)
         # Authorize the recovery plan and advance the counter before touching either slot.
         self.save(assignment=bundle["assignment"], phase="staged", grounded=True)
-        copy_database(bundle_path.parent / "verifier.sqlite", self.slot(trial).with_suffix(".sqlite"))
+        copy_database(database, self.slot(trial).with_suffix(".sqlite"))
         write(self.slot(trial), bundle["release"])
         self.checkpoint("staged")
         check_database(self.slot(trial).with_suffix(".sqlite"), release["snapshot"])
@@ -282,7 +350,7 @@ class Simulator:
         evidence = self.inspect_boot(manifest["release"])
         receipt = {"completed_at_ms": timestamp(), "manifest_version": version,
                    "manifest_digest": digest(manifest), "serial": SERIAL, "target": TARGET,
-                   "snapshot_origin": release["snapshot_origin"], "snapshot_sha256": release["snapshot"]["sha256"]}
+                   **source}
         self.save(phase="confirmed", confirmed=trial, grounded=False,
                   success=receipt, last_error=None, evidence=evidence)
         return "PASS"

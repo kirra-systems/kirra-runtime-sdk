@@ -10,11 +10,12 @@ type Row = {
   exporter: (Observation & { queued: number | null; capacity: number; last_export_ms: number | null;
     last_published_ms?: number | null; error_history?: Issue[] }) | null
   restore?: (Observation & { receipt: { completed_at_ms: number; manifest_version: number;
+    snapshot_sha256: string; snapshot_captured_at_ms?: number; export_id?: string;
     target: 'r2-simulator'; serial: string; snapshot_origin: 'archive' | 'synthetic' } | null }) | null
   collector: (Observation & { receipt: { captured_at_ms: number; verified_at_ms: number } | null }) | null
 }
 type Snapshot = { configured: boolean; now_ms: number; robots: Row[]; unavailable_sources?: string[] }
-const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Last successful restore', 'Restored manifest version', 'Queue status', 'Exporter status', 'Error history']
+const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Last successful restore', 'Restored manifest version', 'Rehearsed export', 'Queue status', 'Exporter status', 'Error history']
 const demo = process.env.NEXT_PUBLIC_KIRRA_STATIC_DEMO === '1'
 const freshnessMs = 15 * 60_000
 
@@ -73,6 +74,17 @@ function BackupRow({ row, now, offline }: { row: Row; now: number; offline: bool
         </div>}
       </BackupCell>
       <BackupCell label="Restored manifest version">{restored?.manifest_version ?? '—'}</BackupCell>
+      <BackupCell label="Rehearsed export">
+        {restored ? <>
+          <span className="break-all">{restored.export_id ?? (restored.snapshot_origin === 'archive' ? 'Supplied export' : 'Synthetic snapshot')}</span>
+          {restored.snapshot_captured_at_ms !== undefined && <div className="text-xs text-muted">
+            Captured {stamp(restored.snapshot_captured_at_ms)}
+          </div>}
+          <details className="text-xs text-muted"><summary>Database SHA-256</summary>
+            <code className="break-all">{restored.snapshot_sha256}</code>
+          </details>
+        </> : '—'}
+      </BackupCell>
       <BackupCell label="Queue status">
         <span className={staleExport || (exporter?.queued != null && exporter.queued >= exporter.capacity) ? 'text-warn' : undefined}>
           {staleExport ? 'Last seen: ' : ''}{queue}{exporter?.queued != null && ` · ${exporter.queued}/${exporter.capacity}`}
