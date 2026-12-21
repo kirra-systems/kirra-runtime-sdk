@@ -129,6 +129,10 @@ for (const route of ROUTES) {
             snapshot_captured_at_ms: now - 72 * hour, export_id: 'export-20251230T120000Z-abcdefgh',
             snapshot_sha256: 'b'.repeat(64) },
           last_error: { at_ms: now, reason: 'FAIL: older manifest' } } },
+      { robot_id: 'rotated-r2', exporter: { observed_at_ms: now, last_export_ms: null, queued: 0, capacity: 1,
+        last_published_ms: now - hour / 2,
+        last_error: { at_ms: now - hour + 928, reason: 'Storage reserve reached' },
+        error_history: [{ at_ms: now - hour + 928, reason: 'Storage reserve reached' }] }, collector: null },
       { robot_id: 'failed-again', exporter: { observed_at_ms: now, last_export_ms: now - hour, queued: 0, capacity: 1,
         last_error: { at_ms: now - hour, reason: 'Export queue full' },
         error_history: [{ at_ms: now - hour, reason: 'Export queue full' },
@@ -161,6 +165,11 @@ for (const route of ROUTES) {
     await cell(robot, 'Exporter status').getByText('Recovered', { exact: true }).waitFor()
     await cell(robot, 'Error history').locator('li').filter({ hasText: 'Exporter · Storage reserve reached' })
       .filter({ hasText: '2026-01-02 11:00:00 UTC' }).waitFor()
+    const rotated = table.getByRole('row').filter({ hasText: 'rotated-r2' })
+    await cell(rotated, 'Exporter status').getByText('Recovered', { exact: true }).waitFor()
+    const retained = cell(rotated, 'Error history').locator('li')
+    await retained.filter({ hasText: 'Storage reserve reached' }).filter({ hasText: '2026-01-02 11:00:00 UTC' }).waitFor()
+    if (await retained.count() !== 1) throw Error('Duplicate retained exporter failure')
     const failedAgain = table.getByRole('row').filter({ hasText: 'failed-again' })
     await cell(failedAgain, 'Exporter status').getByText('Failed', { exact: true }).waitFor()
     await cell(failedAgain, 'Error history').getByText(/Storage reserve reached/).waitFor()

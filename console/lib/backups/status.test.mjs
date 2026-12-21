@@ -124,6 +124,13 @@ sys.exit(int(os.environ['EXPORT_JOURNAL_EXIT']))
   const collector = () => run('collector', '--archive', archive)
   const ok = result => assert.equal(result.status, 0, result.stderr)
   const row = async () => (await backupStatus(root)).robots[0]
+  const allRows = journal[exportUnit]
+  journal[exportUnit] = allRows.slice(0, 2)
+  ok(exporter())
+  assert.equal((await row()).exporter.last_published_ms, null)
+  const reserve = { at_ms: captured - 1000, reason: 'Storage reserve reached' }
+  assert.deepEqual((await row()).exporter.last_error, reserve)
+  journal[exportUnit] = allRows
   ok(exporter())
   ok(collector())
   assert.equal((await row()).exporter.queued, 1)
@@ -139,9 +146,24 @@ sys.exit(int(os.environ['EXPORT_JOURNAL_EXIT']))
   assert.equal(status.exporter.queued, 0)
   assert.equal(status.exporter.last_export_ms, captured)
   assert.equal(status.exporter.last_published_ms, captured + 15000)
-  const reserve = { at_ms: captured - 1000, reason: 'Storage reserve reached' }
   assert.deepEqual(status.exporter.last_error, reserve)
   assert.deepEqual(status.exporter.error_history, [reserve])
+  // Rotation can remove just the detailed failure first, leaving a systemd
+  // summary. Then even the publication is gone. Each refresh is a new process.
+  journal[exportUnit] = allRows.slice(1)
+  ok(exporter())
+  assert.deepEqual((await row()).exporter.error_history, [reserve])
+  journal[exportUnit] = []
+  for (let refresh = 0; refresh < 2; refresh++) {
+    ok(exporter())
+    const rotated = (await row()).exporter
+    assert.deepEqual(rotated.last_error, reserve)
+    assert.deepEqual(rotated.error_history, [reserve])
+    assert.equal(rotated.last_published_ms, captured + 15000)
+    assert.equal(rotated.last_export_ms, captured)
+    assert.equal(rotated.queued, 0)
+  }
+  journal[exportUnit] = allRows
   journal[exportUnit].push(
     { ...event('Failed with result exit-code', verified), INVOCATION_ID: 'one' },
     { ...event('Failed to start export', verified + 10), INVOCATION_ID: 'one' },
@@ -170,8 +192,8 @@ sys.exit(int(os.environ['EXPORT_JOURNAL_EXIT']))
   journal[exportUnit] = []
   ok(exporter())
   const empty = (await row()).exporter
-  assert.equal(empty.last_published_ms, null)
-  assert.deepEqual(empty.error_history, [])
+  assert.equal(empty.last_published_ms, captured + 15000)
+  assert.deepEqual(empty.error_history, failedAgain.error_history)
   journal[exportUnit] = originalRows
   for (let i = 0; i < 10; i++) journal[exportUnit].push(event('backup: export queue full', verified + 1000 + i))
   ok(exporter())
@@ -182,6 +204,20 @@ sys.exit(int(os.environ['EXPORT_JOURNAL_EXIT']))
   status = await row()
   assert.equal(status.exporter.queued, null) // an unreadable queue is never reported empty
   assert.equal(status.exporter.last_export_ms, captured)
+  // Upgrade from a pre-history v1 report with only last_error. The saved
+  // queue occupancy is obsolete; a fresh read still sees the missing queue.
+  const file = path.join(root, 'exporter', id + '.json')
+  const legacy = { version: 1, robot_id: id, source: 'exporter', observed_at_ms: verified,
+    data: { last_error: reserve, last_export_ms: captured, queued: 1, capacity: 1 } }
+  await writeFile(file, JSON.stringify(legacy))
+  journal[exportUnit] = []
+  assert.equal(exporter().status, 1)
+  assert.deepEqual((await row()).exporter.error_history, [reserve])
+  assert.equal((await row()).exporter.queued, null)
+  await writeFile(file, JSON.stringify({ ...legacy, robot_id: 'another-robot' }))
+  assert.equal(exporter().status, 1)
+  assert.deepEqual((await row()).exporter.error_history, [])
+  assert.equal((await row()).exporter.last_export_ms, null)
 })
 
 test('restore is optional; only complete simulator receipts provide a paired timestamp and version', async t => {

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Publish read-only backup observations for one robot to a console reporting directory."""
 import argparse
+from contextlib import contextmanager, nullcontext
+import fcntl
 from typing import NamedTuple, Optional
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,7 +59,7 @@ def recent_user_events(unit, pattern, limit):
     return sorted(events, key=lambda event: event.at, reverse=True)
 
 
-def exporter_journal(unit, queue):
+def exporter_journal(unit, queue, grouped_summaries):
     # On the Jetson, --grep with -n can silently omit matches. Match in one
     # newest-first pass over this unit, including when its queue is empty.
     fields = "MESSAGE,_COMM,_SYSTEMD_INVOCATION_ID,INVOCATION_ID,USER_INVOCATION_ID"
@@ -88,17 +91,20 @@ def exporter_journal(unit, queue):
             timeout.cancel()
             journal.kill()
             timeout.join()
-    return published, failures(details, summaries, EXPORT_HISTORY_LIMIT)
+    return published, failures(details, summaries, EXPORT_HISTORY_LIMIT, grouped_summaries)
 
 
-def failures(details, summaries, limit):
+def failures(details, summaries, limit, grouped_summaries=None):
     # Expose a short reason; exception text can contain paths, SSH arguments or secrets.
     results = [event for event in summaries if "Failed with result" in event.message]
     history = []
     for event in summaries:
-        if any(same_run(detail, event) for detail in details):
+        if (any(same_run(detail, event) for detail in details)
+                or ("Failed to start" in event.message and any(same_run(result, event) for result in results))):
+            if grouped_summaries is not None:
+                grouped_summaries.add((event.at, event.invocation or ""))
             continue
-        if "Failed to start" in event.message and any(same_run(result, event) for result in results):
+        if grouped_summaries is not None and (event.at, event.invocation or "") in grouped_summaries:
             continue
         history.append({"at_ms": event.at, "reason": "Service failed"})
     reasons = (
@@ -121,7 +127,62 @@ def capture_ms(name):
     return int(stamp.timestamp() * 1000)
 
 
-def export_report(profile, limit, unit):
+@contextmanager
+def exporter_lock(directory):
+    # Lock the stable directory inode: the JSON file itself is replaced on each run.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def retained_exporter(path, robot):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("unexpected exporter report file type")
+        raw = stream.read(8193)
+    if len(raw) > 8192:
+        raise ValueError("oversize exporter report")
+    try:
+        report = json.loads(raw)
+    except ValueError:
+        return {}
+    if (not isinstance(report, dict) or report.get("version") != 1
+            or report.get("source") != "exporter" or report.get("robot_id") != robot):
+        return {}
+    # A failed scan publishes data=null. Only historical evidence survives it.
+    data = report.get("data") or report.get("retained")
+    if not isinstance(data, dict):
+        return {}
+    observed = report.get("observed_at_ms")
+
+    def valid_time(value):
+        return type(value) is int and type(observed) is int and 0 < value <= observed
+
+    history = data.get("error_history", [data.get("last_error")])
+    retained = {key: data[key] for key in ("last_export_ms", "last_published_ms")
+                if valid_time(data.get(key))}
+    if isinstance(history, list):
+        retained["error_history"] = [
+            {"at_ms": e["at_ms"], "reason": e["reason"]} for e in history[:EXPORT_HISTORY_LIMIT]
+            if isinstance(e, dict) and valid_time(e.get("at_ms")) and isinstance(e.get("reason"), str)
+            and e["reason"].strip() and len(e["reason"]) <= 160]
+    grouped = data.get("grouped_summaries")
+    if isinstance(grouped, list):
+        retained["grouped_summaries"] = [tuple(pair) for pair in grouped[:2 * EXPORT_HISTORY_LIMIT]
+                                        if isinstance(pair, list) and len(pair) == 2 and valid_time(pair[0])
+                                        and isinstance(pair[1], str) and len(pair[1]) <= 64]
+    return retained
+
+
+def export_report(profile, limit, unit, retained):
     if limit < 1:
         raise ValueError("queue capacity must be positive")
     bulk = next(r for r in inspect(profile, 0) if r["role"] == "bulk")
@@ -139,11 +200,20 @@ def export_report(profile, limit, unit):
         except OSError:
             pass  # Preserve journal evidence even if the queue cannot be observed.
     # A successful service invocation prints the published path. It survives collection.
-    published, history = exporter_journal(unit, queue)
+    grouped = set(retained.get("grouped_summaries", []))
+    published, history = exporter_journal(unit, queue, grouped)
+    # A generic systemd summary can remain in the journal after its corresponding
+    # detail rotates away. Keep the original operator-facing failure only.
+    events = {(e["at_ms"], e["reason"]) for e in history + retained.get("error_history", [])}
+    history = [{"at_ms": at, "reason": reason} for at, reason in sorted(events, reverse=True)[:EXPORT_HISTORY_LIMIT]]
+    captures.append(retained.get("last_export_ms", 0))
+    last_publication = retained.get("last_published_ms")
     if published:
         captures.append(capture_ms(Path(published.message).name))
-    return dict(last_export_ms=max(captures, default=None), queued=queued, capacity=limit,
-                last_published_ms=published.at if published else None,
+        last_publication = max(last_publication or 0, published.at)
+    return dict(last_export_ms=max(captures) or None, queued=queued, capacity=limit,
+                last_published_ms=last_publication,
+                grouped_summaries=sorted(grouped, reverse=True)[:2 * EXPORT_HISTORY_LIMIT],
                 last_error=history[0] if history else None, error_history=history)
 
 
@@ -197,9 +267,16 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(ROBOT_ID, args.robot_id):
         parser.error("invalid robot ID for report filename")
+    path = args.output_dir / (args.robot_id + ".json")
+    with exporter_lock(args.output_dir) if args.source == "exporter" else nullcontext():
+        return publish(args, path)
+
+
+def publish(args, path):
+    retained = retained_exporter(path, args.robot_id) if args.source == "exporter" else {}
     failed = False
     try:
-        data = (export_report(args.profile, args.max_ready, args.unit) if args.source == "exporter"
+        data = (export_report(args.profile, args.max_ready, args.unit, retained) if args.source == "exporter"
                 else collector_report(args.robot_id, args.archive, args.unit))
         if args.source == "exporter" and data["queued"] is None:
             print("Cannot observe the configured export queue", file=sys.stderr)
@@ -209,13 +286,16 @@ def main():
         data, failed = None, True
     report = dict(version=1, robot_id=args.robot_id, source=args.source,
                   observed_at_ms=time.time_ns() // 1000000, data=data)
+    if data is None and retained:
+        report["retained"] = retained
     with tempfile.NamedTemporaryFile(mode="w", dir=args.output_dir, delete=False) as out:
         tmp = Path(out.name)
         try:
             json.dump(report, out)
             out.flush()
             os.fchmod(out.fileno(), 0o640)
-            os.replace(tmp, args.output_dir / (args.robot_id + ".json"))
+            os.fsync(out.fileno())
+            os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
     return int(failed)
