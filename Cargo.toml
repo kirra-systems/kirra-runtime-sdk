@@ -141,6 +141,11 @@ parko-core = { path = "parko/crates/parko-core" }
 # Governor-free wire schema for capture records, shared verbatim with the offline
 # collector (docs/COLLECTOR_DESIGN.md [C1]). Re-exported by `crate::capture`.
 kirra-capture-schema = { path = "crates/kirra-capture-schema" }
+# The #1215 joined cycle record (serde-only observability leaf, no governor
+# types). Read by the AUDITOR-scoped `GET /console/replays*` forensic view so the
+# console replays the SAME join + chain-consistency check `kirra-replay --joined`
+# runs. Holds no authority: nothing it computes reaches a verdict.
+kirra-cycle-record = { path = "crates/kirra-cycle-record" }
 # `rc`: enables serde's Serialize impls for `Arc`/`Rc`. Needed because
 # `FleetNodePosture` interns its node ids as `Arc<str>` (review P5) and is
 # serialized into HTTP/SSE responses. We never DESERIALIZE an `Arc`/`Rc`

@@ -150,6 +150,21 @@ async fn console_fleet_returns_seeded_node() {
 }
 
 #[tokio::test]
+async fn console_replay_routes_require_audit_scope() {
+    // The forensic cycle replay exposes the raw commands a release authorized,
+    // so it carries the `/console/audit` gate: an unauthenticated GET must fail
+    // closed (no admin token is configured in the test env — INV-13), never
+    // reach the handler. Handler behavior is unit-tested in `replays::tests`.
+    for path in ["/console/replays", "/console/replays/run.jsonl"] {
+        let (status, _body) = get(build_state(), path).await;
+        assert!(
+            status == StatusCode::SERVICE_UNAVAILABLE || status == StatusCode::UNAUTHORIZED,
+            "unauthenticated {path} must fail closed (got {status})"
+        );
+    }
+}
+
+#[tokio::test]
 async fn console_audit_route_requires_audit_scope() {
     // SEC1 (#1098): `/console/audit` streams the RAW hash-chained audit ledger and
     // is now gated behind SCOPE_AUDIT_READ. With no admin token configured in the

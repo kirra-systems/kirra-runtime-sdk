@@ -75,6 +75,16 @@ Currently wired (Live Fleet `/live` + top-nav indicator):
 | per-node posture + transition feed | `GET /fleet/posture` | public |
 | audit-chain integrity | `GET /system/audit/verify` | admin (via proxy) |
 | audit event ledger | `GET /console/audit` | public |
+| recorded cycle replay (Incident Review) | `GET /console/replays`, `GET /console/replays/{id}` | auditor (via proxy) |
+
+The Incident Review page replays REAL recordings when the verifier serves
+them: set `KIRRA_REPLAY_DIR` on the verifier to the directory where the R2
+witnesses write their `cycle_record_path` stage-event JSONL (or joined /
+incident-capture `.json` artifacts), and give the proxy an admin or auditor
+token. Each cycle shows perception, proposal + checker verdict, the signed
+release and what the motor consumer actually did, with the chain findings the
+verifier re-derives (the same checks as `kirra-replay --joined`). The wire
+contract is pinned by `contracts/console_replay_v1.json` on both sides.
 
 Because the proxy holds the token, the richer admin/identity-gated reads
 (`/fabric/*`, `/system/audit/export`, `/system/posture/stream` SSE) are now

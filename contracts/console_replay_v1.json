@@ -1,0 +1,437 @@
+[
+  {
+    "id": "r2-session.jsonl",
+    "source": "stage_events",
+    "trigger": null,
+    "events_evicted_before_capture": null,
+    "parse_errors": [
+      {
+        "line": 12,
+        "error": "EOF while parsing a string at line 1 column 32"
+      }
+    ],
+    "summary": {
+      "records": 4,
+      "complete": 2,
+      "partial": 2,
+      "with_findings": 1,
+      "with_anomalies": 2
+    },
+    "consistent": false,
+    "cycles": [
+      {
+        "record": {
+          "scan_sequence": 21,
+          "completeness": {
+            "kind": "complete"
+          },
+          "anomalies": [],
+          "perception": {
+            "scan_sequence": 21,
+            "camera_sequence": 9,
+            "tracker_generation": 2,
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "raw_speed_cap_mps": 0.5,
+            "stabilized_speed_cap_mps": 0.35,
+            "object_count": 1,
+            "camera_healthy": true,
+            "t_wall_ms": 1766073600000,
+            "stage_duration_ms": 14
+          },
+          "proposal": {
+            "scan_sequence": 21,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "Accept",
+            "admitted": true,
+            "reason_code": null,
+            "t_wall_ms": 1766073600018,
+            "stage_duration_ms": 11
+          },
+          "release": {
+            "scan_sequence": 21,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "release_sequence": 40,
+            "release_nonce": 4001,
+            "linear_mps": 0.3,
+            "angular_rad_s": 0.1,
+            "expires_at_ms": 1766073600330,
+            "t_wall_ms": 1766073600026,
+            "stage_duration_ms": 5,
+            "gateway_capture_ref": {
+              "decision_seq": 812,
+              "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+              "source": "capture/session.jsonl"
+            },
+            "consumer_epoch": 3
+          },
+          "actuation": {
+            "release_sequence": 40,
+            "release_nonce": 4001,
+            "outcome": "ACTUATED",
+            "issued_linear_mps": 0.3,
+            "issued_angular_rad_s": 0.1,
+            "t_wall_ms": 1766073600031
+          }
+        },
+        "findings": [],
+        "triggers": []
+      },
+      {
+        "record": {
+          "scan_sequence": 22,
+          "completeness": {
+            "kind": "partial",
+            "missing": [
+              "release",
+              "actuation"
+            ]
+          },
+          "anomalies": [],
+          "perception": {
+            "scan_sequence": 22,
+            "camera_sequence": 10,
+            "tracker_generation": 2,
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "raw_speed_cap_mps": 0.0,
+            "stabilized_speed_cap_mps": 0.0,
+            "object_count": 4,
+            "camera_healthy": false,
+            "t_wall_ms": 1766073600100,
+            "stage_duration_ms": 15
+          },
+          "proposal": {
+            "scan_sequence": 22,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "MRCFallback",
+            "admitted": false,
+            "reason_code": "TRAJECTORY_OBSTACLE_IN_PATH",
+            "t_wall_ms": 1766073600112,
+            "stage_duration_ms": 10
+          }
+        },
+        "findings": [],
+        "triggers": [
+          "DENY_VERDICT",
+          "MRC_ENTRY"
+        ]
+      },
+      {
+        "record": {
+          "scan_sequence": 23,
+          "completeness": {
+            "kind": "complete"
+          },
+          "anomalies": [
+            {
+              "field": "evidence_digest",
+              "detail": "perception carries ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff but the proposal was bound to eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            }
+          ],
+          "perception": {
+            "scan_sequence": 23,
+            "camera_sequence": null,
+            "tracker_generation": 3,
+            "evidence_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "raw_speed_cap_mps": 0.4,
+            "stabilized_speed_cap_mps": 0.2,
+            "object_count": 0,
+            "camera_healthy": null,
+            "t_wall_ms": 1766073600200,
+            "stage_duration_ms": 13
+          },
+          "proposal": {
+            "scan_sequence": 23,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "Accept",
+            "admitted": true,
+            "reason_code": null,
+            "t_wall_ms": 1766073600215,
+            "stage_duration_ms": 9
+          },
+          "release": {
+            "scan_sequence": 23,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "release_sequence": 41,
+            "release_nonce": 4101,
+            "linear_mps": 0.5,
+            "angular_rad_s": 0.0,
+            "expires_at_ms": 1766073600520,
+            "t_wall_ms": 1766073600222,
+            "stage_duration_ms": 4
+          },
+          "actuation": {
+            "release_sequence": 41,
+            "release_nonce": 4101,
+            "outcome": {
+              "REFUSED": {
+                "reason": "TOKEN_EXPIRED"
+              }
+            },
+            "t_wall_ms": 1766073600240
+          }
+        },
+        "findings": [
+          {
+            "finding": "released_command_exceeds_stabilized_cap",
+            "released_linear_mps": 0.5,
+            "stabilized_cap_mps": 0.2
+          }
+        ],
+        "triggers": [
+          "TOKEN_REJECTION"
+        ]
+      },
+      {
+        "record": {
+          "scan_sequence": 0,
+          "completeness": {
+            "kind": "partial",
+            "missing": [
+              "perception",
+              "proposal",
+              "release"
+            ]
+          },
+          "anomalies": [
+            {
+              "field": "release",
+              "detail": "actuation for release (42, 0) has no witnessed release event"
+            }
+          ],
+          "actuation": {
+            "release_sequence": 42,
+            "release_nonce": 0,
+            "outcome": "LIVENESS_RAMP",
+            "issued_linear_mps": 0.1,
+            "issued_angular_rad_s": 0.0,
+            "t_wall_ms": 1766073600600
+          }
+        },
+        "findings": [],
+        "triggers": [
+          "LIVENESS_RAMP"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "incident-token-rejection.json",
+    "source": "incident_capture",
+    "trigger": "TOKEN_REJECTION",
+    "events_evicted_before_capture": 0,
+    "parse_errors": [],
+    "summary": {
+      "records": 4,
+      "complete": 2,
+      "partial": 2,
+      "with_findings": 1,
+      "with_anomalies": 2
+    },
+    "consistent": false,
+    "cycles": [
+      {
+        "record": {
+          "scan_sequence": 21,
+          "completeness": {
+            "kind": "complete"
+          },
+          "anomalies": [],
+          "perception": {
+            "scan_sequence": 21,
+            "camera_sequence": 9,
+            "tracker_generation": 2,
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "raw_speed_cap_mps": 0.5,
+            "stabilized_speed_cap_mps": 0.35,
+            "object_count": 1,
+            "camera_healthy": true,
+            "t_wall_ms": 1766073600000,
+            "stage_duration_ms": 14
+          },
+          "proposal": {
+            "scan_sequence": 21,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "Accept",
+            "admitted": true,
+            "reason_code": null,
+            "t_wall_ms": 1766073600018,
+            "stage_duration_ms": 11
+          },
+          "release": {
+            "scan_sequence": 21,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "release_sequence": 40,
+            "release_nonce": 4001,
+            "linear_mps": 0.3,
+            "angular_rad_s": 0.1,
+            "expires_at_ms": 1766073600330,
+            "t_wall_ms": 1766073600026,
+            "stage_duration_ms": 5,
+            "gateway_capture_ref": {
+              "decision_seq": 812,
+              "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+              "source": "capture/session.jsonl"
+            },
+            "consumer_epoch": 3
+          },
+          "actuation": {
+            "release_sequence": 40,
+            "release_nonce": 4001,
+            "outcome": "ACTUATED",
+            "issued_linear_mps": 0.3,
+            "issued_angular_rad_s": 0.1,
+            "t_wall_ms": 1766073600031
+          }
+        },
+        "findings": [],
+        "triggers": []
+      },
+      {
+        "record": {
+          "scan_sequence": 22,
+          "completeness": {
+            "kind": "partial",
+            "missing": [
+              "release",
+              "actuation"
+            ]
+          },
+          "anomalies": [],
+          "perception": {
+            "scan_sequence": 22,
+            "camera_sequence": 10,
+            "tracker_generation": 2,
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "raw_speed_cap_mps": 0.0,
+            "stabilized_speed_cap_mps": 0.0,
+            "object_count": 4,
+            "camera_healthy": false,
+            "t_wall_ms": 1766073600100,
+            "stage_duration_ms": 15
+          },
+          "proposal": {
+            "scan_sequence": 22,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "MRCFallback",
+            "admitted": false,
+            "reason_code": "TRAJECTORY_OBSTACLE_IN_PATH",
+            "t_wall_ms": 1766073600112,
+            "stage_duration_ms": 10
+          }
+        },
+        "findings": [],
+        "triggers": [
+          "DENY_VERDICT",
+          "MRC_ENTRY"
+        ]
+      },
+      {
+        "record": {
+          "scan_sequence": 23,
+          "completeness": {
+            "kind": "complete"
+          },
+          "anomalies": [
+            {
+              "field": "evidence_digest",
+              "detail": "perception carries ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff but the proposal was bound to eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            }
+          ],
+          "perception": {
+            "scan_sequence": 23,
+            "camera_sequence": null,
+            "tracker_generation": 3,
+            "evidence_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "raw_speed_cap_mps": 0.4,
+            "stabilized_speed_cap_mps": 0.2,
+            "object_count": 0,
+            "camera_healthy": null,
+            "t_wall_ms": 1766073600200,
+            "stage_duration_ms": 13
+          },
+          "proposal": {
+            "scan_sequence": 23,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "verdict": "Accept",
+            "admitted": true,
+            "reason_code": null,
+            "t_wall_ms": 1766073600215,
+            "stage_duration_ms": 9
+          },
+          "release": {
+            "scan_sequence": 23,
+            "proposal_digest": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "release_sequence": 41,
+            "release_nonce": 4101,
+            "linear_mps": 0.5,
+            "angular_rad_s": 0.0,
+            "expires_at_ms": 1766073600520,
+            "t_wall_ms": 1766073600222,
+            "stage_duration_ms": 4
+          },
+          "actuation": {
+            "release_sequence": 41,
+            "release_nonce": 4101,
+            "outcome": {
+              "REFUSED": {
+                "reason": "TOKEN_EXPIRED"
+              }
+            },
+            "t_wall_ms": 1766073600240
+          }
+        },
+        "findings": [
+          {
+            "finding": "released_command_exceeds_stabilized_cap",
+            "released_linear_mps": 0.5,
+            "stabilized_cap_mps": 0.2
+          }
+        ],
+        "triggers": [
+          "TOKEN_REJECTION"
+        ]
+      },
+      {
+        "record": {
+          "scan_sequence": 0,
+          "completeness": {
+            "kind": "partial",
+            "missing": [
+              "perception",
+              "proposal",
+              "release"
+            ]
+          },
+          "anomalies": [
+            {
+              "field": "release",
+              "detail": "actuation for release (42, 0) has no witnessed release event"
+            }
+          ],
+          "actuation": {
+            "release_sequence": 42,
+            "release_nonce": 0,
+            "outcome": "LIVENESS_RAMP",
+            "issued_linear_mps": 0.1,
+            "issued_angular_rad_s": 0.0,
+            "t_wall_ms": 1766073600600
+          }
+        },
+        "findings": [],
+        "triggers": [
+          "LIVENESS_RAMP"
+        ]
+      }
+    ]
+  }
+]
