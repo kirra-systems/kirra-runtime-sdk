@@ -1331,6 +1331,17 @@ jobs:
         run: |
           python3 ci/check_reexport_shims.py --self-test
           python3 ci/check_reexport_shims.py
+      - name: ABI mirror drift gate (C header / ctypes / console types vs Rust)
+        # include/kirra.h, robot/kirra_ffi.py and console/lib/api/types.ts are
+        # HAND-WRITTEN copies of Rust definitions (codes, #[repr(C)] structs,
+        # extern "C" signatures, serde enums). This parses both sides and fails
+        # on any mismatch, so a renumbered refusal code or a reordered ctypes
+        # field is a red PR, not a misread verdict on the robot. Mutation tests
+        # first: a drift gate only ever run on an in-sync tree proves nothing.
+        # Pure Python, no toolchain. See ci/check_abi_mirrors.py.
+        run: |
+          python3 ci/test_abi_mirrors.py
+          python3 ci/check_abi_mirrors.py
       - name: PR-coverage ratchet (no workflow may be unable to run on a PR)
         # `pull_request.branches:` filters by the PR's BASE, so `branches: [main]`
         # meant a stacked PR got NO CI — silently, with zero checks rather than a
