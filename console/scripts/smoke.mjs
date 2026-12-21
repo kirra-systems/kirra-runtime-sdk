@@ -109,6 +109,46 @@ for (const route of ROUTES) {
   }
 }
 
+// Verify the backup table through its normal page entry point, including a narrow viewport.
+{
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const now = Date.UTC(2026, 0, 2, 12)
+  const hour = 3600000
+  await page.route('**/api/kirra/fleet/posture', route => route.fulfill({ json: { fleet: [
+    { node_id: 'missing-report', local_status: 'Trusted', propagated_status: 'Nominal', blocked_by: [] },
+  ] } }))
+  await page.route('**/api/fleet-backups', route => route.fulfill({ json: {
+    configured: true, now_ms: now, robots: [
+      { robot_id: 'r2-bench', exporter: { last_export_ms: now - hour / 2, observed_at_ms: now, queued: 1, capacity: 1,
+        last_error: { at_ms: now - hour, reason: 'Export queue full' } },
+        collector: { observed_at_ms: now, receipt: { captured_at_ms: now - 48 * hour, verified_at_ms: now - hour },
+          last_error: { at_ms: now - 2 * hour, reason: 'Earlier error' } } },
+      { robot_id: 'storage-only', exporter: { observed_at_ms: now - hour, queued: 0, capacity: 2,
+        last_export_ms: null, last_error: null }, collector: null },
+    ],
+  } }))
+  try {
+    await page.goto(`http://127.0.0.1:${PORT}/live`)
+    const table = page.getByRole('table', { name: 'Fleet backup status' })
+    const robot = table.getByRole('row').filter({ hasText: 'r2-bench' })
+    const cells = robot.getByRole('cell')
+    await cells.nth(0).filter({ hasText: '2026-01-02 11:30:00 UTC' }).waitFor()
+    await cells.nth(1).filter({ hasText: '2026-01-02 11:00:00 UTC' }).waitFor()
+    await cells.nth(2).filter({ hasText: '2d 0h' }).waitFor()
+    await cells.nth(3).filter({ hasText: 'Full · 1/1' }).waitFor()
+    await cells.nth(4).filter({ hasText: 'Exporter · Export queue full' }).waitFor()
+    await table.getByText('Exporter report stale').waitFor()
+    await table.getByRole('row').filter({ hasText: 'missing-report' }).getByRole('cell').nth(2)
+      .filter({ hasText: 'Unknown' }).waitFor()
+    if (await table.getByRole('button').count()) throw Error('Unexpected backup action')
+    console.log('✓ fleet backups: receipt age, stale queue, last error and missing robot report')
+  } catch (error) {
+    failures.push({ route: 'live/fleet-backups', errs: [error.message] })
+  } finally {
+    await page.close()
+  }
+}
+
 // Quick-nav keyboard flow: type, Enter, land on the target route.
 {
   const page = await browser.newPage({ viewport: { width: 1600, height: 950 } })

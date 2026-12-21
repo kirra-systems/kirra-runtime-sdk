@@ -1,5 +1,6 @@
 'use client'
 
+import { FleetBackupsPanel } from '@/components/ui/fleet-backups-panel'
 import { SensorHealthPanel } from '@/components/ui/sensor-health-panel'
 import { Panel, Pill, StatusDot } from '@/components/ui/primitives'
 import { StopTimeline } from '@/components/ui/stop-timeline'
@@ -115,6 +116,7 @@ export default function LivePage() {
       </div>
 
       <SensorHealthPanel />
+      <FleetBackupsPanel robotIds={source === 'live' ? fleet.map(n => n.node_id) : []} />
 
       {/* ── Live audit chain ── */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">

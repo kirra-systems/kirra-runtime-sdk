@@ -113,3 +113,67 @@ building the console and installing the Playwright browser:
 ```sh
 KIRRA_PARKED_TRACE_CSV=/path/to/trace-through-recovery.csv npm run smoke
 ```
+
+### Fleet Backups on Live Fleet
+
+Set the **server-side** `KIRRA_BACKUP_REPORT_DIR` to an absolute directory with
+two subdirectories, `exporter/` and `collector/`. Restart the console process
+after changing its environment. The console only needs read access to these
+small JSON reports. Keep the directory outside `public/`, expose the GET route
+`/api/fleet-backups` behind the same access controls as Live Fleet, and restrict
+publication per source and robot. No database, backup files, SSH keys or
+system journal access are required by the web process.
+
+The observer in `robot/doctor/fleet_backup_report.py` supports the stock
+systemd exporter and the Linux HP collector. Run it **on the source host**.
+For example, provision private reporting directories with a readable group
+for your monitoring agent, then run these commands every five minutes:
+
+```sh
+# Jetson, with access to the configured mount, queue directory and system journal.
+python3 -B /opt/kirra/robot/fleet_backup_report.py \
+  --robot-id r2-bench --output-dir /var/lib/kirra-backup-reports/exporter \
+  exporter --profile /etc/kirra/storage.json --max-ready 1
+
+# HP, as the user that runs kirra-hp-collector.service. Run from a checkout
+# or install the reporter alongside storage_plan.py.
+python3 -B robot/doctor/fleet_backup_report.py \
+  --robot-id r2-bench --output-dir "$HOME/kirra-backup-reports/collector" \
+  collector --archive "$HOME/kirra-recovery/r2-bench"
+```
+
+Use the actual export service's queue limit for `--max-ready`. Set `--unit` on
+either subcommand for a per-robot unit name. Each invocation replaces only
+`<robot-id>.json` atomically. When the console runs on a different machine,
+use your existing authenticated monitoring or file-sync job to deliver these
+files to the matching directory on the console host using temporary files
+and rename. For example, on a console host with an existing read-only SSH
+monitoring identity for the HP:
+
+```sh
+rsync -t -e ssh justin@hp:kirra-backup-reports/collector/r2-bench.json \
+  /var/lib/kirra-backup-reports/collector/
+```
+
+The robot reports the latest published export and its queue occupancy. The
+collector reports the UTC time of its most recent verified-copy journal event
+and the capture time from that archived bundle. A copied manifest by itself,
+a successful SSH transfer, and an empty queue do not establish verification.
+**Backup age** is time since capture of the off-robot verified snapshot.
+Last error is the most recent observed exporter or collector failure,
+with its source and event time. Reports older than 15 minutes are labeled
+stale. Missing, unreadable or malformed observations show unknown values.
+Journal retention limits the available history; a removed archived copy
+cannot be shown as a verified recovery point. The panel includes live fleet
+nodes without reports and reported robots that are currently offline.
+
+Other enterprise collectors can produce the same telemetry after their
+durable destination verification. Each JSON file has `version: 1`,
+`robot_id`, `source` (`exporter` or `collector`), `observed_at_ms` and
+`data`. Exporter data has `last_export_ms` (nullable), `queued` (null if unobservable), `capacity`
+and `last_error`. Collector data has `receipt` (null or an object with
+`verified_at_ms` and `captured_at_ms`) and `last_error`. All times are Unix
+milliseconds. Use null for an unavailable observation's data. Use null or
+`{"at_ms": ..., "reason": "short operator-facing reason"}` for the last error.
+Only ship sanitized reasons. Use separate trusted output paths for robot
+observations and destination receipts.
