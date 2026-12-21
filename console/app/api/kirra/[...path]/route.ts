@@ -35,6 +35,9 @@ const ALLOW: RegExp[] = [
   /^console\/(fleet|audit|escalations)$/,
   /^console\/(runtime|analytics|sites|versions|sensor-health)$/,
   /^system\/posture\/stream$/,
+  // Recorded cycle replay (auditor-scoped upstream; the token stays here).
+  // The id grammar mirrors the verifier's: one file name, no separators.
+  /^console\/replays$/, /^console\/replays\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/,
 ]
 
 const STREAM_PATH = /^system\/posture\/stream$/

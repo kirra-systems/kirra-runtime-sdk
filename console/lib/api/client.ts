@@ -47,4 +47,8 @@ export const kirra = {
     getJSON<ConsoleAnalytics>(`/console/analytics?window_ms=${windowMs}`, signal),
   sites: (signal?: AbortSignal) => getJSON<ConsoleSites>('/console/sites', signal),
   versions: (signal?: AbortSignal) => getJSON<ConsoleVersions>('/console/versions', signal),
+  // Recorded cycle replay — raw JSON; decoded fail-closed by lib/replay/replay.ts.
+  replays: (signal?: AbortSignal) => getJSON<unknown>('/console/replays', signal),
+  replay: (id: string, signal?: AbortSignal) =>
+    getJSON<unknown>(`/console/replays/${encodeURIComponent(id)}`, signal),
 }

@@ -11,6 +11,7 @@ import { twins as demoTwins } from '@/lib/fleet'
 import { recent as demoDecisions, tally as demoTally, type DecisionRow, type DecisionTally, type Verdict } from '@/lib/oversight'
 import type { Tone, SeriesPoint } from '@/lib/types'
 import { DEMO_EPOCH, utcDateTime, utcTime } from '@/lib/format'
+import { decodeReplayList, decodeReplayView, type ReplayList, type ReplayView } from '@/lib/replay/replay'
 
 // Shared severity classifier for verifier event/audit types.
 export function eventTone(eventType: string): Tone {
@@ -763,4 +764,63 @@ export function useVersions(pollMs = 20000): { data: ConsoleVersions; source: So
   }, [pollMs])
 
   return { data, source }
+}
+
+// ── Recorded cycle replay ───────────────────────────────────────────────────
+// GET /console/replays (+ /{id}) through the proxy — auditor-scoped upstream,
+// token server-side. `demo` = no verifier configured (the page shows the bundled
+// demo incident); `unavailable` = a verifier answered but the replay view did
+// not (not configured / not authorized / unreachable / contract mismatch) —
+// shown as such, never silently replaced by demo data.
+export type ReplayListState =
+  | { source: 'loading' }
+  | { source: 'demo' }
+  | { source: 'unavailable'; reason: string }
+  | { source: 'live'; list: ReplayList }
+
+export function useReplays(pollMs = 30000): ReplayListState {
+  const [state, setState] = useState<ReplayListState>({ source: 'loading' })
+  useEffect(() => {
+    const ctrl = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const load = async () => {
+      try {
+        const list = decodeReplayList(await kirra.replays(ctrl.signal))
+        setState({ source: 'live', list })
+        timer = setTimeout(load, pollMs)
+      } catch (e) {
+        if (isAbort(e)) return
+        if (isDemo(e)) { setState({ source: 'demo' }); return }
+        setState({ source: 'unavailable', reason: String((e as Error)?.message ?? e) })
+        timer = setTimeout(load, pollMs)
+      }
+    }
+    load()
+    return () => { ctrl.abort(); clearTimeout(timer) }
+  }, [pollMs])
+  return state
+}
+
+export type ReplayViewState =
+  | { status: 'idle' }
+  | { status: 'loading'; id: string }
+  | { status: 'error'; id: string; reason: string }
+  | { status: 'ready'; id: string; view: ReplayView }
+
+// One recording, fetched once per id (recordings are immutable evidence).
+export function useReplay(id: string | null): ReplayViewState {
+  const [state, setState] = useState<ReplayViewState>({ status: 'idle' })
+  useEffect(() => {
+    if (!id) { setState({ status: 'idle' }); return }
+    const ctrl = new AbortController()
+    setState({ status: 'loading', id })
+    kirra.replay(id, ctrl.signal)
+      .then((raw) => setState({ status: 'ready', id, view: decodeReplayView(raw) }))
+      .catch((e) => {
+        if (isAbort(e)) return
+        setState({ status: 'error', id, reason: String((e as Error)?.message ?? e) })
+      })
+    return () => ctrl.abort()
+  }, [id])
+  return state
 }

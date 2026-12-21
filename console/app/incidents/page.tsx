@@ -6,7 +6,8 @@ import { Panel, Pill, StatusDot, Meter } from '@/components/ui/primitives'
 import { DemoBadge } from '@/components/ui/demo-badge'
 import { ReplayMap } from '@/components/ui/replay-map'
 import { useRawModal } from '@/components/ui/raw-modal'
-import { useIncidentHistory } from '@/lib/api/hooks'
+import { useIncidentHistory, useReplays } from '@/lib/api/hooks'
+import { CycleReplay } from '@/components/ui/cycle-replay'
 import { replay, featured, rootCause, replaySpatial, replayActors, replayHazard } from '@/lib/incidents'
 import { postureTone } from '@/lib/mock'
 import type { Tone } from '@/lib/types'
@@ -20,6 +21,11 @@ export default function IncidentsPage() {
   const spatial = replaySpatial[i]
   const history = useIncidentHistory(80)
   const raw = useRawModal()
+  // Recorded cycle replay: when the verifier serves real recordings, the page
+  // replays THOSE; the bundled demo incident below is shown only when there is
+  // no verifier (demo mode) or no recording, and is labelled as demo either way.
+  const replays = useReplays()
+  const recorded = replays.source === 'live' && replays.list.recordings.length > 0
 
   useEffect(() => {
     if (!playing) return
@@ -35,14 +41,27 @@ export default function IncidentsPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-ink">Incident Review & Replay</h1>
-          <p className="font-mono text-[11px] text-faint">{featured.id} · {featured.asset} · {featured.title}</p>
+          <p className="font-mono text-[11px] text-faint">
+            {recorded ? 'recorded sessions · perception → proposal → release → actuation, cycle by cycle' : `${featured.id} · ${featured.asset} · ${featured.title}`}
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          <DemoBadge live={history.source === 'live'} />
-          <Pill tone="crit">{featured.reason}</Pill>
-          <Pill tone="ice">{featured.status}</Pill>
+          <DemoBadge live={recorded || history.source === 'live'} />
+          {!recorded && <Pill tone="crit">{featured.reason}</Pill>}
+          {!recorded && <Pill tone="ice">{featured.status}</Pill>}
         </div>
       </div>
+
+      {recorded && <CycleReplay recordings={replays.list.recordings} />}
+      {!recorded && replays.source !== 'loading' && replays.source !== 'demo' && (
+        <div className="rounded-lg border border-warn/30 bg-warn/5 px-4 py-3 font-mono text-[11px] text-warn">
+          {replays.source === 'live'
+            ? 'The verifier has no recordings in its replay directory yet. Showing the demo incident below.'
+            : `Recorded replay unavailable (${replays.reason}). Set KIRRA_REPLAY_DIR on the verifier and give the console proxy an auditor or admin token. Showing the demo incident below.`}
+        </div>
+      )}
+
+      {!recorded && (<>
 
       {/* Replay deck */}
       <Panel
@@ -185,6 +204,8 @@ export default function IncidentsPage() {
           </ol>
         </Panel>
       </div>
+
+      </>)}
 
       <Panel
         title="Incident History"
