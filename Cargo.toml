@@ -197,6 +197,10 @@ kirra-persistence = { path = "crates/kirra-persistence", features = ["test-suppo
 # EP-01: the WCET CI gate is extended to the IN-LINE loop (read → validate →
 # bound → sign → verify → release-decision) via the assembled crate's own API.
 kirra-inline-governor = { path = "crates/kirra-inline-governor" }
+# FTTI fault campaign (tests/ftti_campaign.rs): the SS-002 motor consumer is the
+# stage that turns a fail-closed verdict into a zero twist, so the campaign
+# drives the real consumer. Already a workspace member (no new locked package).
+kirra-actuation-consumer = { path = "crates/kirra-actuation-consumer" }
 # The node-side OTA installer — the two-node rollout harness (Gate C #1,
 # tests/two_node_rollout.rs) drives BOTH the verifier campaign engine and the real
 # installer state machine end-to-end, so the drill needs the installer crate.

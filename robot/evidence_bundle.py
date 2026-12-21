@@ -21,6 +21,11 @@ WHAT GOES IN
                         GET /system/audit/verify. Token: KIRRA_AUDIT_TOKEN or
                         KIRRA_ADMIN_TOKEN. --audit-since-ms trims to a window.
   --audit-export FILE   ...or an already-exported JSONL file (offline).
+  --ftti DIR            A host FTTI fault-campaign output dir (tests/ftti_campaign.rs
+                        run with KIRRA_FTTI_OUT=DIR): ftti_summary.json,
+                        ftti_trials.csv and FTTI_REPORT.md (table + histograms),
+                        copied verbatim; the per-class result is summarised in
+                        README.md and a failing class fails the bundle.
 
 WHAT IT CHECKS (and says so in MANIFEST.json, never silently)
 -------------------------------------------------------------
@@ -193,6 +198,23 @@ def export_chain(base: str, token: str | None, since_ms: int | None):
         offset += PAGE
 
 
+FTTI_FILES = ("ftti_summary.json", "ftti_trials.csv", "FTTI_REPORT.md")
+
+
+def ftti_problems(summary: dict) -> list:
+    """Why an FTTI campaign summary is not passing evidence ([] = passing).
+    Fail-closed: a summary with no classes, or a class without an explicit
+    `pass: true`, is a problem — never a silent pass."""
+    classes = summary.get("classes")
+    if not isinstance(classes, list) or not classes:
+        return ["FTTI summary lists no fault classes"]
+    problems = [f"FTTI class {c.get('class')} did not meet its budget"
+                for c in classes if c.get("pass") is not True]
+    if summary.get("all_pass") is not True and not problems:
+        problems.append("FTTI summary is not all_pass")
+    return problems
+
+
 def git(*args) -> str:
     try:
         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True,
@@ -246,6 +268,17 @@ def write_readme(out: Path, manifest: dict) -> None:
             s = t.get("summary") or {}
             lines.append(f"| `{t['file']}` | {t.get('evidence_class')} | {t.get('load')} | {s.get('n')} "
                          f"| {s.get('p50')} | {s.get('p99')} | {s.get('p99_9')} | {s.get('max')} |")
+    if r.get("ftti"):
+        lines += ["", "## Fault-to-safe-stop timing (tests/ftti_campaign.rs)", "",
+                  f"{r['ftti'].get('evidence_class')}. Full table, definitions and histograms: "
+                  "`ftti/FTTI_REPORT.md`.", "",
+                  "| Fault class | n | Fault → detect max ms | Budget | Fault → zero max ms | Bound | Result |",
+                  "|---|---|---|---|---|---|---|"]
+        for c in r["ftti"].get("classes", []):
+            d, z = c.get("fault_to_detect_ms") or {}, c.get("fault_to_zero_ms") or {}
+            lines.append(f"| {c.get('class')} | {c.get('n')} | {d.get('max')} | {c.get('detect_budget_ms')} "
+                         f"| {z.get('max')} | {c.get('zero_bound_ms')} "
+                         f"| {'PASS' if c.get('pass') is True else 'FAIL'} |")
     if r.get("audit"):
         a = r["audit"]
         lines += ["", "## Audit chain", "",
@@ -271,6 +304,7 @@ def main(argv=None) -> int:
     ap.add_argument("--verifier-url")
     ap.add_argument("--audit-export", type=Path)
     ap.add_argument("--audit-since-ms", type=int)
+    ap.add_argument("--ftti", type=Path, help="tests/ftti_campaign.rs output dir (KIRRA_FTTI_OUT)")
     ap.add_argument("--note", default="", help="free text recorded in RUN_PARAMETERS.txt")
     args = ap.parse_args(argv)
 
@@ -287,6 +321,8 @@ def main(argv=None) -> int:
                 missing.append(str(args.refusals / name))
     if args.audit_export and not args.audit_export.exists():
         missing.append(str(args.audit_export))
+    if args.ftti:
+        missing += [str(args.ftti / n) for n in FTTI_FILES if not (args.ftti / n).exists()]
     if missing:
         print(f"FATAL: missing inputs: {missing}", file=sys.stderr)
         return 2
@@ -299,6 +335,13 @@ def main(argv=None) -> int:
             verdict_ids = refusal_verdict_ids(records_data, summary)
         except (OSError, ValueError) as err:
             print(f"FATAL: invalid refusal evidence: {err}", file=sys.stderr)
+            return 2
+    ftti_summary = None
+    if args.ftti:
+        try:
+            ftti_summary = json.loads((args.ftti / "ftti_summary.json").read_text())
+        except (OSError, ValueError) as err:
+            print(f"FATAL: invalid FTTI summary: {err}", file=sys.stderr)
             return 2
     collisions = duplicate_basenames(args.timing) + \
         (duplicate_basenames(args.video) if args.copy_video else [])
@@ -346,6 +389,12 @@ def main(argv=None) -> int:
                            summary=meta.get("client_rtt_us", {}).get("all"),
                            load=f"{rp.get('load_workers')} / {rp.get('cpu_stress')}")
             manifest["timing"].append(rec)
+
+    if args.ftti:
+        (out / "ftti").mkdir(exist_ok=True)
+        for name in FTTI_FILES:
+            shutil.copy2(args.ftti / name, out / "ftti" / name)
+        manifest["ftti"] = ftti_summary
 
     token = os.environ.get("KIRRA_AUDIT_TOKEN") or os.environ.get("KIRRA_ADMIN_TOKEN")
     entries, audit = None, None
@@ -398,6 +447,8 @@ def main(argv=None) -> int:
         if t.get("valid") is not True:
             problems.append(f"{t['file']} is not valid timing evidence (missing meta or "
                             f"non-verdict responses in the run)")
+    if ftti_summary is not None:
+        problems += ftti_problems(ftti_summary)
     if args.refusals and not manifest["refusals"].get("all_passed"):
         problems.append("refusal drill did not pass every scenario")
     print(f"bundle written: {out} ({len(files) + 1} files)")

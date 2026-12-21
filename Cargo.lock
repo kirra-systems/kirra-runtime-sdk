@@ -2577,6 +2577,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
+ "kirra-actuation-consumer",
  "kirra-audit-hash",
  "kirra-capture-schema",
  "kirra-contract-channel",

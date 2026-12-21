@@ -179,6 +179,45 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("not valid timing evidence", r.stdout)
 
+    def _ftti(self, tmp: Path, passing: bool) -> Path:
+        d = tmp / "ftti"
+        d.mkdir()
+        summary = {"all_pass": passing, "evidence_class": "HOST-INDICATIVE", "classes": [
+            {"class": "torn_shm_frame", "n": 2, "pass": passing, "detect_budget_ms": 100,
+             "fault_to_detect_ms": {"max": 99}, "zero_bound_ms": 1500, "fault_to_zero_ms": {"max": 1300}}]}
+        (d / "ftti_summary.json").write_text(json.dumps(summary))
+        (d / "ftti_trials.csv").write_text("class,trial\ntorn_shm_frame,0\n")
+        (d / "FTTI_REPORT.md").write_text("# FTTI\n")
+        return d
+
+    def test_ftti_campaign_is_bundled_and_summarised(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            out = tmp / "bundle"
+            r = subprocess.run([sys.executable, str(Path(b.__file__)), "--out", str(out),
+                                "--ftti", str(self._ftti(tmp, passing=True))],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for name in b.FTTI_FILES:
+                self.assertTrue((out / "ftti" / name).exists(), name)
+            self.assertIn("torn_shm_frame | 2 | 99 | 100", (out / "README.md").read_text())
+            self.assertIn("ftti/FTTI_REPORT.md", (out / "SHA256SUMS").read_text())
+
+    def test_failing_ftti_class_fails_the_bundle(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            r = subprocess.run([sys.executable, str(Path(b.__file__)), "--out", str(tmp / "bundle"),
+                                "--ftti", str(self._ftti(tmp, passing=False))],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("torn_shm_frame did not meet its budget", r.stdout)
+
+    def test_ftti_problems_is_fail_closed(self):
+        self.assertEqual(b.ftti_problems({"all_pass": True, "classes": [{"class": "x", "pass": True}]}), [])
+        self.assertTrue(b.ftti_problems({}))
+        self.assertTrue(b.ftti_problems({"all_pass": True, "classes": [{"class": "x"}]}))
+        self.assertTrue(b.ftti_problems({"all_pass": False, "classes": [{"class": "x", "pass": True}]}))
+
     def test_never_overwrites(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)

@@ -124,6 +124,23 @@ The bundler checks and reports, and exits 1 on any of these:
   the verifier's `/system/audit/verify` result is recorded beside it.
 - every refusal `verdict_id` is present in the exported chain.
 - the drill passed every scenario.
+- every FTTI fault class met its budget (when `--ftti` is given, see below).
+
+### Fault-to-safe-stop timing (host, no robot)
+
+The FTTI fault campaign (`tests/ftti_campaign.rs`, described in
+`docs/safety/FTTI_FAULT_CAMPAIGN.md`) runs on any host. Run it once per
+bundled commit and add its output with `--ftti`:
+
+```bash
+KIRRA_FTTI_OUT=/tmp/ftti KIRRA_FTTI_TRIALS=500 \
+    cargo test --release --test ftti_campaign -- --nocapture
+python3 robot/evidence_bundle.py --out docs/evidence/r2-floor-$(date +%Y%m%d) \
+    ... --ftti /tmp/ftti
+```
+
+The bundle gets `ftti/` (summary JSON, per-trial CSV, `FTTI_REPORT.md` with
+the table and histograms) and a per-class table in `README.md`.
 
 It never overwrites an existing non-empty directory.
 
