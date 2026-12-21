@@ -286,6 +286,8 @@ sed "s/^User=__KIRRA_ROBOT_USER__$/User=${ROBOT_USER}/" \
 grep -q "^User=${ROBOT_USER}$" "${TMP_UNIT}" || fail "failed to render User= into the systemd unit"
 sudo install -m 0644 "${TMP_UNIT}" /etc/systemd/system/kirra-consumer.service
 rm -f "${TMP_UNIT}"
+sudo install -m 0644 "${HERE}/systemd/kirra-verifier-export.service" \
+  "${HERE}/systemd/kirra-verifier-export.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
 warn "kirra-consumer.service staged but NOT enabled: the consumer-as-a-service path has NOT been hardware-validated (the validated mode is a terminal run). Enable deliberately after an elevated re-test: sudo systemctl enable --now kirra-consumer"
 

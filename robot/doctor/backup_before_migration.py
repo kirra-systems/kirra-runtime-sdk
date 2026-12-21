@@ -4,6 +4,8 @@ import argparse
 from contextlib import closing, ExitStack
 from datetime import datetime, timezone
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -36,12 +38,56 @@ def available(fd):
     return fs.f_bavail * fs.f_frsize
 
 
-def make_backup(profile, request_bytes):
+def snapshot_head(db):
+    fields = "sequence, record_hash_hex"
+    head = db.execute(f"SELECT {fields} FROM audit_anchor_head WHERE id = 1").fetchone()
+    tail = db.execute(f"SELECT {fields} FROM audit_log_chain ORDER BY id DESC LIMIT 1").fetchone()
+    if head != tail:
+        raise ValueError("snapshot audit head differs from the ledger tail")
+    if head is None:
+        return None
+    sequence, digest = head
+    if (type(sequence) is not int or sequence < 0 or not isinstance(digest, str)
+            or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+        raise ValueError("invalid snapshot audit head")
+    return {"sequence": sequence, "record_hash_hex": digest}
+
+
+def write_manifest(snapshot, robot_id, captured, head):
+    checksum = hashlib.sha256()
+    with snapshot.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+        size = os.fstat(stream.fileno()).st_size
+    manifest = {
+        "schema_version": 1,
+        "robot_id": robot_id,
+        "captured_at_utc": captured.isoformat().replace("+00:00", "Z"),
+        "file": snapshot.name,
+        "file_size_bytes": size,
+        "sha256": checksum.hexdigest(),
+        "audit_head": head,
+    }
+    path = snapshot.with_name("manifest.json")
+    path.touch(mode=0o600, exist_ok=False)
+    with path.open("w", encoding="utf-8") as stream:
+        json.dump(manifest, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def make_backup(profile, request_bytes, *, export_robot_id=None, max_ready=7):
     if request_bytes < 0:
         raise ValueError("request bytes must be nonnegative")
+    exporting = export_robot_id is not None
+    if exporting and (not export_robot_id.strip() or not export_robot_id.isprintable()):
+        raise ValueError("a nonempty printable robot ID is required for export")
+    if max_ready < 1:
+        raise ValueError("max-ready must be positive")
     source, bulk = admitted(profile, request_bytes)
     mount = Path(bulk["expected_mount"])
-    archive = Path(bulk["path"]) / "backups"
+    archive = Path(bulk["path"]) / ("exports" if exporting else "backups")
     if not source.is_file():
         raise ValueError("source database is missing or is not a regular file")
 
@@ -62,6 +108,7 @@ def make_backup(profile, request_bytes):
             # including committed pages that are still in the source WAL.
             reader.execute("BEGIN")
             pages = reader.execute("PRAGMA page_count").fetchone()[0]
+            captured = datetime.now(timezone.utc)
             page_size = reader.execute("PRAGMA page_size").fetchone()[0]
             if pages == 0:
                 raise ValueError("source is empty")
@@ -88,8 +135,18 @@ def make_backup(profile, request_bytes):
                 if os.fstat(parent).st_dev != dev:
                     raise ValueError("unexpected nested filesystem in backup destination")
             pinned = Path(f"/proc/self/fd/{parent}")
+            if exporting:
+                with os.scandir(parent) as entries:
+                    ready = sum(e.name.startswith("export-") for e in entries)
+                if ready >= max_ready:
+                    raise ValueError("export queue full; collect completed bundles first")
             staged = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".partial-", dir=pinned)))
-            snapshot = staged / "before-migration.sqlite"
+            if exporting:
+                bundle = staged / "bundle"
+                bundle.mkdir(mode=0o700)
+                snapshot = bundle / "verifier.sqlite"
+            else:
+                snapshot = staged / "before-migration.sqlite"
             snapshot.touch(mode=0o600)
 
             def check_space(status, remaining, total):
@@ -106,16 +163,25 @@ def make_backup(profile, request_bytes):
         with closing(sqlite3.connect(snapshot.as_uri() + "?immutable=1", uri=True)) as verify:
             if verify.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
                 raise ValueError("snapshot failed SQLite integrity_check")
+            if exporting:
+                head = snapshot_head(verify)
         with snapshot.open("rb") as file:
             os.fsync(file.fileno())
+        if exporting:
+            write_manifest(snapshot, export_robot_id, captured, head)
+            os.fsync(open_dir(stack, bundle))
         if available(parent) < floor:
             raise ValueError("bulk reserve exhausted before publication")
         if not os.path.samestat(os.stat(archive, follow_symlinks=False), os.fstat(parent)):
             raise ValueError("archive directory changed before publication")
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        final = f"before-migration-{stamp}-{staged.name[len('.partial-'):]}.sqlite"
-        # link is atomic and refuses to replace a previous recovery point.
-        os.link(snapshot, final, dst_dir_fd=parent)
+        suffix = staged.name[len(".partial-"):]
+        if exporting:
+            final = f"export-{captured:%Y%m%dT%H%M%SZ}-{suffix}"
+            os.rename(bundle, final, dst_dir_fd=parent)
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            final = f"before-migration-{stamp}-{suffix}.sqlite"
+            os.link(snapshot, final, dst_dir_fd=parent)
         os.fsync(parent)
         return archive / final
 
@@ -123,11 +189,16 @@ def make_backup(profile, request_bytes):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, help="default: /etc/kirra/storage.json")
+    parser.add_argument("--export-robot-id", metavar="ID",
+                        help="publish a database and manifest under <bulk_path>/exports for collection")
+    parser.add_argument("--max-ready", type=int, default=7,
+                        help="maximum number of uncollected local exports (default: 7)")
     parser.add_argument("--request-bytes", type=int, default=0,
                         help="optional minimum space requirement, in addition to the protected reserve")
     args = parser.parse_args(argv)
     try:
-        print(make_backup(args.profile, args.request_bytes))
+        print(make_backup(args.profile, args.request_bytes,
+                          export_robot_id=args.export_robot_id, max_ready=args.max_ready))
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"backup: {exc}", file=sys.stderr)
         return 2
