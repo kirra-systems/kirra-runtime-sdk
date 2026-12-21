@@ -128,11 +128,19 @@ sys.exit(0 if hits else 1)
   const reserve = { at_ms: captured - 1000, reason: 'Storage reserve reached' }
   assert.deepEqual(status.exporter.last_error, reserve)
   assert.deepEqual(status.exporter.error_history, [reserve])
-  journal['kirra-verifier-export.service'].push(event('backup: export queue full', verified + 100))
+  journal['kirra-verifier-export.service'].push(
+    { ...event('Failed with result exit-code', verified), INVOCATION_ID: 'one' },
+    { ...event('Failed to start export', verified + 10), INVOCATION_ID: 'one' },
+    { ...event('backup: export queue full', verified + 100), _SYSTEMD_INVOCATION_ID: 'two' },
+    { ...event('Failed with result exit-code', verified + 110), INVOCATION_ID: 'two' },
+    { ...event('Failed to start export', verified + 120), INVOCATION_ID: 'two' },
+    { ...event('Failed to start export', verified + 180), INVOCATION_ID: 'three' },
+  )
   ok(exporter())
   const failedAgain = (await row()).exporter
   assert.deepEqual(failedAgain.error_history, [
-    { at_ms: verified + 100, reason: 'Export queue full' }, reserve,
+    { at_ms: verified + 180, reason: 'Service failed' }, { at_ms: verified + 100, reason: 'Export queue full' },
+    { at_ms: verified, reason: 'Service failed' }, reserve,
   ])
   assert.deepEqual(failedAgain.last_error, failedAgain.error_history[0])
   assert.deepEqual(status.collector.receipt, { verified_at_ms: verified, captured_at_ms: captured })

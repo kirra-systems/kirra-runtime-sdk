@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish read-only backup observations for one robot to a console reporting directory."""
 import argparse
+from typing import NamedTuple, Optional
 from datetime import datetime, timezone
 import json
 import os
@@ -17,6 +18,20 @@ BUNDLE = r"export-([0-9]{8}T[0-9]{6}Z)-[a-z0-9_]{8}"
 ROBOT_ID = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
 
 
+class JournalEvent(NamedTuple):
+    at: int
+    message: str
+    invocation: Optional[str]
+
+
+def same_run(earlier, later):
+    if earlier.invocation and later.invocation:
+        return earlier.invocation == later.invocation
+    # Older journal entries lack invocation IDs. A detail or result normally
+    # immediately precedes the manager's failure summary for that run.
+    return 0 <= later.at - earlier.at <= 10000
+
+
 def recent(unit, pattern, user, limit):
     cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", str(limit), "--grep", pattern]
     if user:
@@ -26,9 +41,17 @@ def recent(unit, pattern, user, limit):
     if row.returncode == 1 and not row.stdout and not row.stderr:
         return []
     row.check_returncode()
-    events = (json.loads(line) for line in row.stdout.splitlines() if line.strip())
-    return sorted(((int(e["__REALTIME_TIMESTAMP"]) // 1000, e["MESSAGE"]) for e in events),
-                  key=lambda event: event[0], reverse=True)
+    events = []
+    for line in row.stdout.splitlines():
+        if line.strip():
+            e = json.loads(line)
+            # Manager summaries refer to the target unit; service output carries
+            # the invocation of the process that wrote the detail.
+            invocation = e.get("USER_INVOCATION_ID") or e.get("INVOCATION_ID")
+            if not invocation and e.get("_COMM") != "systemd":
+                invocation = e.get("_SYSTEMD_INVOCATION_ID")
+            events.append(JournalEvent(int(e["__REALTIME_TIMESTAMP"]) // 1000, e["MESSAGE"], invocation))
+    return sorted(events, key=lambda event: event.at, reverse=True)
 
 
 def latest(unit, pattern, user):
@@ -40,10 +63,15 @@ def failures(unit, user, limit):
     # Expose a short reason; exception text can contain paths, SSH arguments or secrets.
     prefix = r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)" if user else "^backup: "
     details = recent(unit, prefix, user, limit)
-    failed = latest(unit, r"Failed with result|Failed to start", user)
+    summaries = recent(unit, r"Failed with result|Failed to start", user, 2 * limit)
+    results = [event for event in summaries if "Failed with result" in event.message]
     history = []
-    if failed and (not details or failed[0] > details[0][0] + 10000):
-        history.append({"at_ms": failed[0], "reason": "Service failed"})
+    for event in summaries:
+        if any(same_run(detail, event) for detail in details):
+            continue
+        if "Failed to start" in event.message and any(same_run(result, event) for result in results):
+            continue
+        history.append({"at_ms": event.at, "reason": "Service failed"})
     reasons = (
         ("queue full", "Export queue full"), ("reserve", "Storage reserve reached"),
         ("headroom", "Insufficient space"), ("mount", "Storage mount unavailable or busy"),
@@ -51,10 +79,11 @@ def failures(unit, user, limit):
         ("integrity", "Integrity check failed"), ("audit head", "Audit head check failed"),
         ("ssh", "SSH collection failed"),
     )
-    for at, message in details:
-        reason = next((label for term, label in reasons if term in message.lower()), "Backup operation failed")
-        history.append({"at_ms": at, "reason": reason})
-    return history[:limit]
+    for detail in details:
+        message = detail.message.lower()
+        reason = next((label for term, label in reasons if term in message), "Backup operation failed")
+        history.append({"at_ms": detail.at, "reason": reason})
+    return sorted(history, key=lambda issue: issue["at_ms"], reverse=True)[:limit]
 
 
 def capture_ms(name):
@@ -83,10 +112,10 @@ def export_report(profile, limit, unit):
     # A successful service invocation prints the published path. It survives collection.
     published = latest(unit, "^" + re.escape(str(queue) + "/") + BUNDLE + "$", False)
     if published:
-        captures.append(capture_ms(Path(published[1]).name))
+        captures.append(capture_ms(Path(published.message).name))
     history = failures(unit, False, 8)
     return dict(last_export_ms=max(captures, default=None), queued=queued, capacity=limit,
-                last_published_ms=published[0] if published else None,
+                last_published_ms=published.at if published else None,
                 last_error=history[0] if history else None, error_history=history)
 
 
@@ -97,8 +126,7 @@ def collector_report(robot, archive, unit):
     event = latest(unit, "^" + re.escape(prefix) + BUNDLE + "$", True)
     receipt = None
     if event:
-        at, message = event
-        name = message.removeprefix(prefix)
+        name = event.message.removeprefix(prefix)
         if not re.fullmatch(BUNDLE, name):
             raise ValueError("invalid collector journal entry")
         bundle = archive.resolve() / name
@@ -113,9 +141,9 @@ def collector_report(robot, archive, unit):
             if captured.tzinfo is None or captured.utcoffset().total_seconds() != 0:
                 raise ValueError("missing UTC capture time")
             ms = int(captured.timestamp() * 1000)
-            if ms // 1000 != capture_ms(name) // 1000 or ms > at:
+            if ms // 1000 != capture_ms(name) // 1000 or ms > event.at:
                 raise ValueError("receipt timestamps disagree")
-            receipt = {"verified_at_ms": at, "captured_at_ms": ms}
+            receipt = {"verified_at_ms": event.at, "captured_at_ms": ms}
         except FileNotFoundError:
             # A removed recovery point cannot substantiate a current recovery claim.
             pass
