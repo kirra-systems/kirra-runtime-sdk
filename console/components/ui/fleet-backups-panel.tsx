@@ -7,13 +7,14 @@ type Issue = { at_ms: number; reason: string }
 type Observation = { observed_at_ms: number; last_error: Issue | null }
 type Row = {
   robot_id: string
-  exporter: (Observation & { queued: number | null; capacity: number; last_export_ms: number | null }) | null
+  exporter: (Observation & { queued: number | null; capacity: number; last_export_ms: number | null;
+    last_published_ms?: number | null; error_history?: Issue[] }) | null
   restore?: (Observation & { receipt: { completed_at_ms: number; manifest_version: number;
     target: 'r2-simulator'; serial: string; snapshot_origin: 'archive' | 'synthetic' } | null }) | null
   collector: (Observation & { receipt: { captured_at_ms: number; verified_at_ms: number } | null }) | null
 }
 type Snapshot = { configured: boolean; now_ms: number; robots: Row[]; unavailable_sources?: string[] }
-const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Last successful restore', 'Restored manifest version', 'Queue status', 'Last error']
+const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Last successful restore', 'Restored manifest version', 'Queue status', 'Exporter status', 'Error history']
 const demo = process.env.NEXT_PUBLIC_KIRRA_STATIC_DEMO === '1'
 const freshnessMs = 15 * 60_000
 
@@ -44,13 +45,15 @@ function BackupRow({ row, now, offline }: { row: Row; now: number; offline: bool
   const staleCollector = collector && (offline || now - collector.observed_at_ms > freshnessMs)
   const queue = exporter?.queued == null ? 'Unknown' : exporter.queued === 0 ? 'Empty'
     : exporter.queued >= exporter.capacity ? 'Full' : 'Waiting for collection'
-  const errors = [
-    { source: 'Exporter', issue: exporter?.last_error },
-    { source: 'Collector', issue: collector?.last_error },
-  ].sort((a, b) => (b.issue?.at_ms ?? 0) - (a.issue?.at_ms ?? 0))
-  const last = errors[0]
   // A verified snapshot proves an export existed even if the queue has since cleared.
   const exported = Math.max(exporter?.last_export_ms ?? 0, receipt?.captured_at_ms ?? 0)
+  const latestSuccess = Math.max(exported, exporter?.last_published_ms ?? 0)
+  const failure = exporter?.last_error
+  const exporterStatus = !exporter ? 'Unknown' : !failure ? 'No failure reported'
+    : latestSuccess > failure.at_ms ? 'Recovered' : 'Failed'
+  const errors = (exporter?.error_history ?? (failure ? [failure] : [])).map(issue => ({ source: 'Exporter', issue }))
+  if (collector?.last_error) errors.push({ source: 'Collector', issue: collector.last_error })
+  errors.sort((a, b) => b.issue.at_ms - a.issue.at_ms)
   return (
     <tr className="block border-t border-line pb-3 align-top lg:table-row lg:pb-0">
       <th scope="row" className="block px-4 py-2 text-left font-medium lg:table-cell lg:py-3">{row.robot_id}</th>
@@ -76,9 +79,16 @@ function BackupRow({ row, now, offline }: { row: Row; now: number; offline: bool
         </span>
         {staleExport && <div className="text-xs text-warn">Exporter report stale</div>}
       </BackupCell>
-      <BackupCell label="Last error">
-        {last.issue ? <>{last.source} · {last.issue.reason}<div className="text-xs text-muted">{stamp(last.issue.at_ms)}</div></>
-          : exporter && collector ? 'None reported' : 'Unknown'}
+      <BackupCell label="Exporter status">
+        <span className={exporterStatus === 'Failed' ? 'text-warn' : undefined}>
+          {staleExport && 'Last seen: '}{exporterStatus}
+        </span>
+      </BackupCell>
+      <BackupCell label="Error history">
+        {errors.length ? <ul>{errors.map(({ source, issue }, i) =>
+          <li key={`${source}-${issue.at_ms}-${i}`}>{source} · {issue.reason}
+            <div className="text-xs text-muted">{stamp(issue.at_ms)}</div>
+          </li>)}</ul> : exporter && collector ? 'None reported' : 'Unknown'}
       </BackupCell>
     </tr>
   )

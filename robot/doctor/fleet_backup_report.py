@@ -17,40 +17,44 @@ BUNDLE = r"export-([0-9]{8}T[0-9]{6}Z)-[a-z0-9_]{8}"
 ROBOT_ID = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
 
 
-def latest(unit, pattern, user):
-    cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", "1", "--grep", pattern]
+def recent(unit, pattern, user, limit):
+    cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", str(limit), "--grep", pattern]
     if user:
         cmd.append("--user")
     row = subprocess.run([*cmd, "-u", unit], capture_output=True, text=True, timeout=15)
     # With --grep journalctl also exits 1 when a readable journal has no match.
     if row.returncode == 1 and not row.stdout and not row.stderr:
-        return None
+        return []
     row.check_returncode()
-    if not row.stdout.strip():
-        return None
-    event = json.loads(row.stdout)
-    return int(event["__REALTIME_TIMESTAMP"]) // 1000, event["MESSAGE"]
+    events = (json.loads(line) for line in row.stdout.splitlines() if line.strip())
+    return sorted(((int(e["__REALTIME_TIMESTAMP"]) // 1000, e["MESSAGE"]) for e in events),
+                  key=lambda event: event[0], reverse=True)
 
 
-def last_failure(unit, user):
+def latest(unit, pattern, user):
+    events = recent(unit, pattern, user, 1)
+    return events[0] if events else None
+
+
+def failures(unit, user, limit):
     # Expose a short reason; exception text can contain paths, SSH arguments or secrets.
     prefix = r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)" if user else "^backup: "
-    detail = latest(unit, prefix, user)
+    details = recent(unit, prefix, user, limit)
     failed = latest(unit, r"Failed with result|Failed to start", user)
-    if failed and (not detail or failed[0] > detail[0] + 10000):
-        return {"at_ms": failed[0], "reason": "Service failed"}
-    if detail:
-        reasons = (
-            ("queue full", "Export queue full"), ("reserve", "Storage reserve reached"),
-            ("headroom", "Insufficient space"), ("mount", "Storage mount unavailable or busy"),
-            ("disk space", "Insufficient collector space"), ("checksum", "Checksum check failed"),
-            ("integrity", "Integrity check failed"), ("audit head", "Audit head check failed"),
-            ("ssh", "SSH collection failed"),
-        )
-        message = detail[1].lower()
-        reason = next((label for term, label in reasons if term in message), "Backup operation failed")
-        return {"at_ms": detail[0], "reason": reason}
-    return None
+    history = []
+    if failed and (not details or failed[0] > details[0][0] + 10000):
+        history.append({"at_ms": failed[0], "reason": "Service failed"})
+    reasons = (
+        ("queue full", "Export queue full"), ("reserve", "Storage reserve reached"),
+        ("headroom", "Insufficient space"), ("mount", "Storage mount unavailable or busy"),
+        ("disk space", "Insufficient collector space"), ("checksum", "Checksum check failed"),
+        ("integrity", "Integrity check failed"), ("audit head", "Audit head check failed"),
+        ("ssh", "SSH collection failed"),
+    )
+    for at, message in details:
+        reason = next((label for term, label in reasons if term in message.lower()), "Backup operation failed")
+        history.append({"at_ms": at, "reason": reason})
+    return history[:limit]
 
 
 def capture_ms(name):
@@ -80,8 +84,10 @@ def export_report(profile, limit, unit):
     published = latest(unit, "^" + re.escape(str(queue) + "/") + BUNDLE + "$", False)
     if published:
         captures.append(capture_ms(Path(published[1]).name))
+    history = failures(unit, False, 8)
     return dict(last_export_ms=max(captures, default=None), queued=queued, capacity=limit,
-                last_error=last_failure(unit, False))
+                last_published_ms=published[0] if published else None,
+                last_error=history[0] if history else None, error_history=history)
 
 
 def collector_report(robot, archive, unit):
@@ -113,7 +119,8 @@ def collector_report(robot, archive, unit):
         except FileNotFoundError:
             # A removed recovery point cannot substantiate a current recovery claim.
             pass
-    return dict(receipt=receipt, last_error=last_failure(unit, True))
+    history = failures(unit, True, 1)
+    return dict(receipt=receipt, last_error=history[0] if history else None)
 
 
 def main():

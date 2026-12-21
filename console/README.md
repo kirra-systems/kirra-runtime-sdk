@@ -160,9 +160,11 @@ collector reports the UTC time of its most recent verified-copy journal event
 and the capture time from that archived bundle. A copied manifest by itself,
 a successful SSH transfer, and an empty queue do not establish verification.
 **Backup age** is time since capture of the off-robot verified snapshot.
-Last error is the most recent observed exporter or collector failure,
-with its source and event time. Reports older than 15 minutes are labeled
-stale. Missing, unreadable or malformed observations show unknown values.
+**Exporter status** shows Recovered once a published export or verified snapshot capture
+is strictly newer than the last exporter failure. Verification time alone cannot establish
+this ordering. **Error history** shows recent exporter failures and the latest collector
+failure with their original UTC times. Older exporter reports supply one history entry.
+Reports older than 15 minutes are labeled stale. Missing, unreadable or malformed observations show unknown values.
 Journal retention limits the available history; a removed archived copy
 cannot be shown as a verified recovery point. The panel includes live fleet
 nodes without reports and reported robots that are currently offline.
@@ -170,7 +172,8 @@ nodes without reports and reported robots that are currently offline.
 Other enterprise collectors can produce the same telemetry after their
 durable destination verification. Each JSON file has `version: 1`,
 `robot_id`, `source` (`exporter` or `collector`), `observed_at_ms` and
-`data`. Exporter data has `last_export_ms` (nullable), `queued` (null if unobservable), `capacity`
+`data`. Exporter data optionally includes `last_published_ms` (successful publication journal time)
+and `error_history` (up to eight failures, latest first). It has `last_export_ms` (nullable), `queued` (null if unobservable), `capacity`
 and `last_error`. Collector data has `receipt` (null or an object with
 `verified_at_ms` and `captured_at_ms`) and `last_error`. All times are Unix
 milliseconds. Use null for an unavailable observation's data. Use null or

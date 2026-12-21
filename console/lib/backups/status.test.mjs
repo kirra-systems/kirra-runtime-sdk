@@ -50,10 +50,20 @@ test('separate robots, invalid and stale reports, and data-source isolation', as
   assert.deepEqual(robots.map(r => r.robot_id), ['alpha', 'bravo', 'broken', 'link'])
   assert.equal(robots[0].exporter, null)
   assert.equal(robots[0].collector.receipt.verified_at_ms, 999)
+  assert.deepEqual(robots[1].exporter.error_history, [sample.data.last_error]) // legacy report
   assert.equal(robots[1].exporter.observed_at_ms, 1000) // retain observation time, never refresh on read
   assert.equal(robots[1].collector, null)
   assert.equal(robots[2].exporter, null)
   assert.equal(robots[3].collector, null)
+  for (const extra of [
+    { last_published_ms: 1001 },
+    { error_history: [{ at_ms: 999, reason: 'different latest failure' }] },
+    { error_history: [sample.data.last_error, { at_ms: 950, reason: 'out of order' }] },
+    { error_history: Array(9).fill(sample.data.last_error) },
+  ]) {
+    await write('exporter', 'bravo', { ...sample, data: { ...sample.data, ...extra } })
+    assert.equal((await backupStatus(root, 10000000)).robots.find(r => r.robot_id === 'bravo').exporter, null)
+  }
 })
 
 test('robot and HP observers through the console read boundary', async t => {
@@ -82,13 +92,16 @@ import json,os,re,sys
 args=sys.argv
 rows=json.loads(os.environ['JOURNAL']).get(args[args.index('-u')+1], [])
 pattern=args[args.index('--grep')+1]
-for row in reversed(rows):
-    if re.search(pattern,row['MESSAGE']):
-        print(json.dumps(row))
-        sys.exit(0)
-sys.exit(1)
+hits = [r for r in reversed(rows) if re.search(pattern,r['MESSAGE'])][:int(args[args.index('-n')+1])]
+for row in hits:
+    print(json.dumps(row))
+sys.exit(0 if hits else 1)
 `, { mode: 0o755 })
-  const journal = { 'kirra-verifier-export.service': [event(path.join(queue, bundle), captured + 15000)] }
+  const journal = { 'kirra-verifier-export.service': [
+    event('backup: bulk: reserve-adjusted budget exceeded', captured - 1000),
+    event('Failed with result exit-code', captured - 900),
+    event(path.join(queue, bundle), captured + 15000),
+  ] }
   const run = (source, ...args) => spawnSync('python3',
     ['-B', robotScript, '--robot-id', id, '--output-dir', path.join(root, source), source, ...args],
     { env: { ...process.env, KIRRA_DB_PATH: path.join(root, 'source.sqlite'),
@@ -111,6 +124,17 @@ sys.exit(1)
   let status = await row()
   assert.equal(status.exporter.queued, 0)
   assert.equal(status.exporter.last_export_ms, captured)
+  assert.equal(status.exporter.last_published_ms, captured + 15000)
+  const reserve = { at_ms: captured - 1000, reason: 'Storage reserve reached' }
+  assert.deepEqual(status.exporter.last_error, reserve)
+  assert.deepEqual(status.exporter.error_history, [reserve])
+  journal['kirra-verifier-export.service'].push(event('backup: export queue full', verified + 100))
+  ok(exporter())
+  const failedAgain = (await row()).exporter
+  assert.deepEqual(failedAgain.error_history, [
+    { at_ms: verified + 100, reason: 'Export queue full' }, reserve,
+  ])
+  assert.deepEqual(failedAgain.last_error, failedAgain.error_history[0])
   assert.deepEqual(status.collector.receipt, { verified_at_ms: verified, captured_at_ms: captured })
   assert.deepEqual(status.collector.last_error, { at_ms: verified + 300, reason: 'Checksum check failed' })
   await rm(path.join(archive, bundle), { recursive: true })
