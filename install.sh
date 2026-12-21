@@ -32,6 +32,26 @@
 
 set -euo pipefail
 
+# Standalone read-only mode, before installation or privilege checks.
+if [[ ${1:-} == --storage-preflight ]]; then
+    shift
+    helper=/opt/kirra/robot/storage_plan.py
+    if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+        adjacent="$(dirname "${BASH_SOURCE[0]}")/robot/doctor/storage_plan.py"
+        [[ ! -f "$adjacent" ]] || helper="$adjacent"
+    fi
+    [[ -f "$helper" ]] || { echo "Storage planning requires a checkout or installed storage helper." >&2; exit 2; }
+    exec python3 -IB "$helper" --default-db-name kirra.db "$@"
+fi
+
+# A misplaced planning flag must never fall through to a mutating install.
+for arg in "$@"; do
+    if [[ "$arg" == --storage-preflight ]]; then
+        echo "Pass --storage-preflight as the first argument." >&2
+        exit 2
+    fi
+done
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -118,6 +138,7 @@ for arg in "$@"; do
             echo "  --force            Reinstall even if already installed"
             echo "  --uninstall        Remove Kirra and all its files"
             echo "  --no-start         Install but don't start the service"
+            echo "  --storage-preflight [--profile FILE] [--request-bytes N]  Read-only storage plan"
             echo "  --help             Show this help"
             echo ""
             echo "Environment variables (for --non-interactive):"
