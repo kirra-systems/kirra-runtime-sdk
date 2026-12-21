@@ -2581,6 +2581,7 @@ dependencies = [
  "kirra-capture-schema",
  "kirra-contract-channel",
  "kirra-core",
+ "kirra-cycle-record",
  "kirra-fabric-types",
  "kirra-fleet-types",
  "kirra-industrial",

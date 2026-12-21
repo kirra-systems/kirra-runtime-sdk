@@ -209,6 +209,12 @@ pub const KIRRA_ENV_KEYS: &[EnvKeySpec] = &[
         purpose: "Comma-separated CORS allow-list (unset/empty → deny cross-origin, Sec4)",
     },
     EnvKeySpec {
+        name: "KIRRA_REPLAY_DIR",
+        required: false,
+        purpose: "Directory of #1215 cycle-record recordings served read-only by the \
+                  auditor-scoped GET /console/replays[/{id}] (unset → 503 not configured)",
+    },
+    EnvKeySpec {
         name: "KIRRA_METRICS_ADDR",
         required: false,
         purpose: "Dedicated /metrics ops listener (#1123): unset → /metrics stays on the \
