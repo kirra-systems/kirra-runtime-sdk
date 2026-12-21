@@ -171,6 +171,14 @@ class RestoreTest(unittest.TestCase):
         self.assertTrue(state["grounded"])
         self.assertIsNone(state["success"])
 
+    def test_one_missing_command_is_inconclusive_at_the_motor_boundary(self):
+        evidence = json.loads(subprocess.check_output([self.probe, "0.229", "0.4", "missing-command"]))
+        self.assertEqual(evidence["samples"], 100)
+        self.assertEqual(evidence["disabled"], 100)
+        self.assertEqual(evidence["received"], 99)
+        with self.assertRaises(r.Inconclusive):
+            r.check_evidence(evidence)
+
     def test_independent_motor_and_sensor_evidence(self):
         control = json.loads(subprocess.check_output([self.probe, "0.229", "0.4", "positive-control"]))
         self.assertGreater(control["max_ticks"], 0)

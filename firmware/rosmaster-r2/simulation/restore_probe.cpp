@@ -24,7 +24,8 @@ struct Wheel {
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
     const bool control = std::strcmp(argv[3], "positive-control") == 0;
-    if (!control && std::strcmp(argv[3], "inhibited") != 0) return 2;
+    const bool missing_command = std::strcmp(argv[3], "missing-command") == 0;
+    if (!control && !missing_command && std::strcmp(argv[3], "inhibited") != 0) return 2;
     auto platform = app_test::calibrated_platform();
     platform.wheelbase_m = std::strtof(argv[1], nullptr);
     platform.maximum_speed_mps = std::strtof(argv[2], nullptr);
@@ -65,12 +66,15 @@ int main(int argc, char** argv) {
         encoders.sample_.left_delta = left.sample(motors.left_, meters_per_tick);
         encoders.sample_.right_delta = right.sample(motors.right_, meters_per_tick);
         encoders.sample_.captured_at_us = clock.now_us();
-        transport.push(app_test::make_motion_frame(bench_key, step + 3, 0.2F, 0.F, 1, true));
+        const auto command_id = step + 3;
+        if (!missing_command || step != 50) {
+            transport.push(app_test::make_motion_frame(bench_key, command_id, 0.2F, 0.F, 1, true));
+        }
         app.tick(0.01);
         transport.clear();
         max_gap = std::max(max_gap, clock.now_us() - last_sample);
         last_sample = clock.now_us();
-        if (app.command_held()) ++received;
+        if (app.holds_command(command_id)) ++received;
         if (app.bridge_disabled() && !motors.output_enabled()) ++disabled;
         max_ticks = std::max({max_ticks, std::abs(left.ticks), std::abs(right.ticks)});
         max_duty = std::max({max_duty, std::abs(motors.left_), std::abs(motors.right_)});

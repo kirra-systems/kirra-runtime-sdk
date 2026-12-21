@@ -149,6 +149,9 @@ public:
     [[nodiscard]] std::int16_t last_right_duty_q15() const noexcept;
     [[nodiscard]] std::uint16_t last_steering_pulse_us() const noexcept;
     [[nodiscard]] bool command_held() const noexcept;
+    [[nodiscard]] bool holds_command(std::uint32_t id) const noexcept {
+        return command_valid_ && command_.command_id == id;
+    }
 
 private:
     void drain_transport(bool& link_corrupt) noexcept;
