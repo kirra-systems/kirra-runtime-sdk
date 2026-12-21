@@ -23,6 +23,21 @@ deliberately. Keep that split until per-operator sessions exist (see gaps).
 
 Set in `console/.env.local` (dev) or the process environment (prod).
 
+## R2 sensor health on Live Fleet
+
+In the server build, the panel polls `GET /console/sensor-health` through the
+existing proxy every two seconds. Point `KIRRA_API_URL` at a reachable private
+HTTPS read ingress that forwards this exact GET and its bearer. Use an auditor
+credential in the server-side bearer setting and protect the console with
+operator login. The sensor reporter remains a write-only principal.
+
+This snapshot covers the dedicated R2 SQLite verifier. A receipt five seconds
+old is labeled **Stale**. Receipt age uses verifier time plus elapsed time at
+the browser. Freshness, the last confidence score, and the reported hardware
+fault are separate fields. An unavailable read shows **Disconnected** and
+clears displayed measurements. The static public build labels both rows as
+demo with no live readings.
+
 ## Serving
 
 ```bash

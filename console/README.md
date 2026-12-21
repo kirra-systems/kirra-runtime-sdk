@@ -92,3 +92,24 @@ Wire types live in `lib/api/types.ts` and mirror the verifier's serde shapes
 - **Drop 5:** Analytics, Reports, Settings, mobile adaptations.
 
 © 2026 Kirra Systems, LLC · Proprietary & confidential.
+
+### Why did it stop?
+
+Live Fleet includes a recorded lidar-loss timeline. The initial record is the
+R2 bench review from 2026-12-20 (capture `OG6JKdvT`, ROS review
+`ReJ97hlR`). Its times and signal counts come from the recorded review.
+Open a recorder CSV to inspect another run in the browser. CSV processing is
+local and uses `arrival_mono_ns`, `topic`, and `value`. Select a gap when a
+capture contains multiple pairs of scans more than 500 ms apart. Elapsed time
+starts at the last observed scan. A returned UNHEALTHY frame is a verdict,
+not confirmation of healthy lidar. Zero speed cap and zero forward odometry
+are displayed separately. Physical stopping time and controller receipt remain
+unmeasured for this trace format.
+
+The console smoke suite checks the archived review and CSV import. To compare
+the original bench CSV with the reviewed values, run the following after
+building the console and installing the Playwright browser:
+
+```sh
+KIRRA_PARKED_TRACE_CSV=/path/to/trace-through-recovery.csv npm run smoke
+```

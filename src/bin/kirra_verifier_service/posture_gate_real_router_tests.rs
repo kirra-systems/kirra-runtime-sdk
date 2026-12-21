@@ -750,6 +750,7 @@ async fn ws1_scope_gated_routes_fail_closed_on_real_router() {
         ("POST", "/system/principals"),
         // carved auditor group (SCOPE_AUDIT_READ) — must NOT be accidentally open.
         ("GET", "/system/audit/verify"),
+        ("GET", "/system/audit/spi"),
         // integration group, switched admin-token → SCOPE_INTEGRATION_EVALUATE.
         ("POST", "/action_filter/evaluate"),
         // WS-4 node adoption report — identity-gated (a node write needs a credential).
@@ -896,3 +897,498 @@ async fn last_verdict_sidecar_is_auditor_gated_on_the_real_router() {
         "unauthenticated access to the narration sidecar must be refused (got {status})"
     );
 }
+
+#[tokio::test]
+async fn audit_spi_reads_signed_events_and_rejects_unverified_windows() {
+    use super::audit::audit_spi;
+    use axum::routing::get;
+    use ed25519_dalek::SigningKey;
+
+    let mut svc = state_with(FleetPosture::Nominal);
+    let key = SigningKey::from_bytes(&[7; 32]);
+    Arc::get_mut(&mut svc).unwrap().audit_verifying_key = Some(key.verifying_key());
+    svc.app
+        .store
+        .with(|store| {
+            store.set_signing_key(key);
+            let degraded = r#"{"new_posture":"Degraded"}"#;
+            let locked = r#"{"new_posture":"LockedOut"}"#;
+            for (time, kind, payload) in [
+                (9, "FABRIC_COMMAND_DENIED", "{}"),
+                (10, "MOTION_COMMAND_ADMITTED", "{}"),
+                (11, "MOTION_COMMAND_ADMITTED", "{}"),
+                (12, "FABRIC_COMMAND_DENIED", "{}"),
+                (13, "SYSTEM_POSTURE_TRANSITION", degraded),
+                (14, "SYSTEM_POSTURE_TRANSITION", locked),
+                (15, "FABRIC_COMMAND_DENIED", "{}"),
+            ] {
+                store.save_posture_event_chained("test", kind, payload, None, time)?;
+            }
+            Ok::<(), rusqlite::Error>(())
+        })
+        .unwrap();
+
+    async fn request(svc: Arc<ServiceState>, uri: &str) -> (StatusCode, serde_json::Value) {
+        let response = axum::Router::new()
+            .route("/spi", get(audit_spi))
+            .with_state(svc)
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    let unsigned = state_with(FleetPosture::Nominal);
+    let (status, _) = request(unsigned, "/spi").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, report) = request(svc.clone(), "/spi?since_ms=10&until_ms=15").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["signed_v2_rows"], 5);
+    let values = &report["indicators"];
+    assert_eq!(values["SPI-G02"]["value"], 0.5);
+    assert_eq!(values["SPI-L05"]["value"], 1.0);
+    assert_eq!(values["SPI-G01"]["value"], 1.0);
+    assert_eq!(values["SPI-G06"]["breached"], false);
+    assert!(values["SPI-L01"]["value"].is_null());
+    assert!(values["SPI-L06"]["value"].is_null());
+
+    let (status, _) = request(svc.clone(), "/spi?since_ms=15&until_ms=15").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let other = SigningKey::from_bytes(&[8; 32]);
+    Arc::get_mut(&mut svc).unwrap().audit_verifying_key = Some(other.verifying_key());
+    let (status, report) = request(svc, "/spi").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(report["indicators"]["SPI-G06"]["breached"], true);
+    assert!(report["indicators"]["SPI-G02"]["value"].is_null());
+}
+
+/// Isolate process-scoped ingress settings from the parallel Rust test suite.
+fn run_router_test_in_child(test: &str) -> bool {
+    let name = format!("posture_gate_real_router_tests::{test}");
+    if std::env::var_os("KIRRA_R2_ROUTER_TEST_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env("KIRRA_R2_ROUTER_TEST_CHILD", "1")
+            .env("KIRRA_ADMIN_TOKEN", "isolated-test-root")
+            .env("KIRRA_TRUSTED_INGRESS_MODE", "1")
+            .env("KIRRA_REQUIRE_SECURE_TRANSPORT", "1")
+            .env("KIRRA_CLIENT_ID_HEADER", "x-kirra-client-id")
+            .env("KIRRA_FORWARDED_PROTO_HEADER", "x-forwarded-proto")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return true;
+    }
+    false
+}
+
+#[tokio::test]
+async fn r2_sensor_report_requires_auth_and_fault_locks_dependent_robot() {
+    use kirra_verifier::recovery_hysteresis::AV_RECOVERY_STREAK_THRESHOLD;
+    use kirra_verifier::verifier::{NodeTrustState, RegisteredNode};
+    use tokio_stream::StreamExt;
+
+    const REPORT: &str = include_str!("../../../ros2_ws/src/kirra_safety/test/data/r2_fault.json");
+    if run_router_test_in_child("r2_sensor_report_requires_auth_and_fault_locks_dependent_robot") {
+        return;
+    }
+
+    let svc = state_with(FleetPosture::Nominal);
+    for id in ["r2-bench", "lidar_front"] {
+        svc.app
+            .persist_and_insert_node(RegisteredNode {
+                node_id: id.into(),
+                status: NodeTrustState::Trusted,
+                registered_at_ms: 1,
+                last_trust_update_ms: 1,
+                ak_public_pem: None,
+                expected_pcr16_digest_hex: None,
+                site: None,
+                firmware_version: None,
+            })
+            .unwrap();
+    }
+    svc.app
+        .persist_and_insert_deps("r2-bench", vec!["lidar_front".into()])
+        .unwrap();
+    svc.app
+        .store
+        .call_shared(|store| {
+            for (id, role) in [
+                ("reporter", "admin"),
+                ("observer", "integrator"),
+                ("jetson-health", "sensor_reporter"),
+            ] {
+                let hash = super::token_sha256_hex(id);
+                store.register_api_principal(id, &hash, role, 1).unwrap();
+            }
+            store
+                .register_av_subsystem_meta("lidar_front", "lidar", "fixture", 0.7, 1)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+    let app = build_app(svc.clone(), None, false);
+    let report = |token: &str, body: &str, proto: &str| {
+        Request::post("/fleet/diagnostics/report")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", proto)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let observe = |token: &str| {
+        Request::get("/system/posture/stream?snapshot=true")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .header("x-kirra-client-id", "r2")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let recalc = || {
+        let svc = svc.clone();
+        tokio::task::spawn_blocking(move || {
+            kirra_verifier::posture_engine::recalculate_and_broadcast(&svc.app, &svc.posture_cache);
+        })
+    };
+    for (token, proto, expected) in [
+        ("reporter", "http", StatusCode::FORBIDDEN),
+        ("invalid", "https", StatusCode::UNAUTHORIZED),
+        ("observer", "https", StatusCode::FORBIDDEN),
+        ("jetson-health", "https", StatusCode::FORBIDDEN),
+        ("reporter", "https", StatusCode::OK),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(report(token, REPORT, proto))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if token == "jetson-health" {
+            let posture = svc.app.calculate_posture("r2-bench");
+            assert_eq!(posture.propagated_status, FleetPosture::Nominal);
+            assert!(posture.blocked_by.is_empty());
+        }
+    }
+    recalc().await.unwrap();
+    assert_eq!(super::gate_posture(&svc).0, FleetPosture::LockedOut);
+    let posture = svc.app.calculate_posture("r2-bench");
+    assert!(posture.blocked_by.iter().any(|id| &**id == "lidar_front"));
+    assert_eq!(
+        app.clone()
+            .oneshot(observe("invalid"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // Both first connection and reconnection must observe lockout with no intervening transition.
+    for _ in 0..2 {
+        let response = app.clone().oneshot(observe("observer")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let data = std::str::from_utf8(&frame)
+            .unwrap()
+            .trim()
+            .strip_prefix("data:")
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(event["event_type"], "SYSTEM_POSTURE_SNAPSHOT");
+        assert_eq!(event["fleet_posture"], "LockedOut");
+        assert!(event["epoch"].is_u64() && event["generation"].is_u64());
+    }
+    let mut healthy: serde_json::Value = serde_json::from_str(REPORT).unwrap();
+    healthy["hardware_fault_detected"] = false.into();
+    let body = healthy.to_string();
+    for count in 1..=AV_RECOVERY_STREAK_THRESHOLD {
+        let response = app
+            .clone()
+            .oneshot(report("reporter", &body, "https"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected = if count < AV_RECOVERY_STREAK_THRESHOLD {
+            FleetPosture::LockedOut
+        } else {
+            FleetPosture::Nominal
+        };
+        assert_eq!(
+            svc.app.calculate_posture("r2-bench").propagated_status,
+            expected
+        );
+    }
+    recalc().await.unwrap();
+    assert_eq!(super::gate_posture(&svc).0, FleetPosture::Nominal);
+    svc.app
+        .ha_fence
+        .mode_active
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let fenced = app
+        .oneshot(report("reporter", REPORT, "https"))
+        .await
+        .unwrap();
+    assert_eq!(fenced.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        svc.app.calculate_posture("r2-bench").propagated_status,
+        FleetPosture::Nominal
+    );
+}
+
+#[tokio::test]
+async fn unassigned_reporter_cannot_submit_sensor_health() {
+    if run_router_test_in_child("unassigned_reporter_cannot_submit_sensor_health") {
+        return;
+    }
+    let svc = state_with(FleetPosture::Nominal);
+    let token = "lab-only-reporter-token";
+    let hash = super::token_sha256_hex(token);
+    svc.app
+        .store
+        .call_shared(move |store| {
+            store
+                .register_api_principal("lab-jetson", &hash, "sensor_reporter", 1)
+                .expect("register lab reporter");
+        })
+        .await
+        .expect("access in-memory store");
+
+    let app = build_app(svc, None, false);
+    for sensor in ["lidar_front", "wheel_encoders"] {
+        let request = Request::post(format!("/fleet/sensors/{sensor}/reported-health"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"confidence_score":1.0,"hardware_fault_detected":false}"#,
+            ))
+            .unwrap();
+        let status = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "unassigned reporter for {sensor}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reported_health_http_distinguishes_assigned_sensor() {
+    if run_router_test_in_child("reported_health_http_distinguishes_assigned_sensor") {
+        return;
+    }
+    let svc = state_with(FleetPosture::Nominal);
+    let token = "lab-only-reporter-token";
+    let hash = super::token_sha256_hex(token);
+    svc.app
+        .store
+        .call(move |store| {
+            store
+                .register_api_principal("lab-jetson", &hash, "sensor_reporter", 1)
+                .unwrap();
+            assert!(store
+                .insert_sensor_report_assignment("lab-jetson", "lidar_front", "2026031800100047")
+                .unwrap());
+        })
+        .await
+        .unwrap();
+
+    let app = build_app(svc.clone(), None, false);
+    let report = |sensor: &str| {
+        Request::post(format!("/fleet/sensors/{sensor}/reported-health"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"confidence_score":1.0,"hardware_fault_detected":false}"#,
+            ))
+            .unwrap()
+    };
+
+    let lidar = app
+        .clone()
+        .oneshot(report("lidar_front"))
+        .await
+        .unwrap()
+        .status();
+    let encoder = app
+        .clone()
+        .oneshot(report("wheel_encoders"))
+        .await
+        .unwrap()
+        .status();
+    eprintln!("Assigned lidar: {lidar} | Unassigned encoder: {encoder}");
+    assert_eq!(encoder, StatusCode::FORBIDDEN);
+    assert!(lidar.is_success(), "assigned lidar report returned {lidar}");
+
+    assert_eq!(lidar, StatusCode::NO_CONTENT);
+    let (stored_lidar, stored_encoder) = svc
+        .app
+        .store
+        .call(|store| {
+            (
+                store.load_reported_sensor_health("lidar_front").unwrap(),
+                store.load_reported_sensor_health("wheel_encoders").unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+
+    let row = stored_lidar.expect("accepted lidar report must have a stored observation");
+    assert_eq!(row.reporter_id, "lab-jetson");
+    assert_eq!(row.hardware_id, "2026031800100047");
+    assert_eq!(row.confidence, 1.0);
+    assert!(!row.fault);
+    assert!(row.received_at_ms > 0);
+    assert!(
+        stored_encoder.is_none(),
+        "denied encoder report created an observation"
+    );
+    eprintln!("Stored lidar: {row:?} | Stored encoder: none");
+
+    svc.app
+        .store
+        .call(|store| {
+            assert!(store
+                .insert_sensor_report_assignment("lab-jetson", "wheel_encoders", "R2-BENCH-ENC-001")
+                .unwrap());
+        })
+        .await
+        .unwrap();
+
+    let accepted = app
+        .clone()
+        .oneshot(report("wheel_encoders"))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(accepted, StatusCode::NO_CONTENT);
+
+    let (lidar_after, encoder_after) = svc
+        .app
+        .store
+        .call(|store| {
+            (
+                store.load_reported_sensor_health("lidar_front").unwrap(),
+                store.load_reported_sensor_health("wheel_encoders").unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        lidar_after,
+        Some(row),
+        "encoder submission changed the lidar row"
+    );
+    let enc = encoder_after.expect("accepted encoder observation missing");
+    assert_eq!(enc.reporter_id, "lab-jetson");
+    assert_eq!(enc.hardware_id, "R2-BENCH-ENC-001");
+    assert_eq!(enc.confidence, 1.0);
+    assert!(!enc.fault);
+    assert!(enc.received_at_ms > 0);
+    eprintln!("Encoder after assignment: {accepted} | {enc:?} | lidar row unchanged");
+
+    svc.app
+        .store
+        .call(|store| {
+            assert!(store.revoke_api_principal("lab-jetson", now_ms()).unwrap());
+        })
+        .await
+        .unwrap();
+
+    for sensor in ["lidar_front", "wheel_encoders"] {
+        let mut request = report(sensor);
+        *request.body_mut() =
+            Body::from(r#"{"confidence_score":0.0,"hardware_fault_detected":true}"#);
+        let status = app.clone().oneshot(request).await.unwrap().status();
+        eprintln!("Revoked reporter on {sensor}: {status}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    let (final_lidar, final_encoder) = svc
+        .app
+        .store
+        .call(|store| {
+            (
+                store.load_reported_sensor_health("lidar_front").unwrap(),
+                store.load_reported_sensor_health("wheel_encoders").unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(final_lidar, lidar_after);
+    assert_eq!(final_encoder, Some(enc));
+    eprintln!("Both observations preserved after revocation");
+}
+
+#[tokio::test]
+async fn assigned_encoder_records_fault_and_recovery() {
+    if run_router_test_in_child("assigned_encoder_records_fault_and_recovery") {
+        return;
+    }
+    let svc = state_with(FleetPosture::Nominal);
+    let token = "lab-encoder-health-token";
+    let hash = super::token_sha256_hex(token);
+    svc.app
+        .store
+        .call(move |store| {
+            store
+                .register_api_principal("lab-jetson", &hash, "sensor_reporter", 1)
+                .unwrap();
+            assert!(store
+                .insert_sensor_report_assignment("lab-jetson", "wheel_encoders", "R2-BENCH-ENC-001")
+                .unwrap());
+        })
+        .await
+        .unwrap();
+
+    let app = build_app(svc.clone(), None, false);
+    for (phase, confidence, fault) in [
+        ("healthy", 1.0, false),
+        ("fault", 0.0, true),
+        ("recovered", 1.0, false),
+    ] {
+        let body = serde_json::json!({
+            "confidence_score": confidence,
+            "hardware_fault_detected": fault,
+        });
+        let request = Request::post("/fleet/sensors/wheel_encoders/reported-health")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+
+        let status = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(status, StatusCode::NO_CONTENT, "{phase}");
+        let row = svc
+            .app
+            .store
+            .call(|store| store.load_reported_sensor_health("wheel_encoders").unwrap())
+            .await
+            .unwrap()
+            .expect("encoder observation missing");
+
+        assert_eq!(row.reporter_id, "lab-jetson");
+        assert_eq!(row.hardware_id, "R2-BENCH-ENC-001");
+        assert_eq!((row.confidence, row.fault), (confidence, fault), "{phase}");
+        eprintln!(
+            "{phase}: HTTP {status}, stored confidence={}, fault={}",
+            row.confidence, row.fault
+        );
+    }
+}
+
+#[path = "r2_assignment_tests.rs"]
+mod r2_assignment_tests;

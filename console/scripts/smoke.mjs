@@ -15,6 +15,7 @@
 
 import { spawn } from 'node:child_process'
 import { chromium } from 'playwright'
+import { checkStopTimeline } from './stop-timeline-smoke.mjs'
 
 const PORT = 8899
 const ROUTES = [
@@ -23,7 +24,7 @@ const ROUTES = [
   'analytics', 'explorer', 'reports', 'settings', 'identity',
 ]
 
-const server = spawn('npx', ['next', 'start', '-p', String(PORT)], { stdio: 'ignore' })
+const server = spawn('npx', ['next', 'start', '-H', '127.0.0.1', '-p', String(PORT)], { stdio: 'ignore' })
 const kill = () => { try { server.kill('SIGTERM') } catch {} }
 process.on('exit', kill)
 
@@ -31,7 +32,7 @@ process.on('exit', kill)
 let up = false
 for (let i = 0; i < 60 && !up; i++) {
   try {
-    const r = await fetch(`http://localhost:${PORT}/`, { redirect: 'manual' })
+    const r = await fetch(`http://127.0.0.1:${PORT}/`, { redirect: 'manual' })
     up = r.status < 500
   } catch {
     await new Promise((r) => setTimeout(r, 500))
@@ -57,7 +58,7 @@ for (const route of ROUTES) {
     if (m.type() === 'error' && !t.includes('503')) errs.push(`console: ${t.slice(0, 140)}`)
   })
   try {
-    const resp = await page.goto(`http://localhost:${PORT}/${route}`, { waitUntil: 'networkidle', timeout: 30000 })
+    const resp = await page.goto(`http://127.0.0.1:${PORT}/${route}`, { waitUntil: 'networkidle', timeout: 30000 })
     if (!resp || resp.status() !== 200) errs.push(`status: ${resp?.status()}`)
     await page.waitForTimeout(1200)
     if (!(await page.$('#console-main'))) errs.push('missing #console-main')
@@ -69,10 +70,49 @@ for (const route of ROUTES) {
   await page.close()
 }
 
+// The real Live Fleet panel, with deterministic responses at the read boundary.
+{
+  const page = await browser.newPage()
+  let phase = 'fresh'
+  await page.route('**/api/kirra/console/sensor-health', async route => {
+    if (phase === 'down') return route.fulfill({ status: 503, body: 'unavailable' })
+    const now = Date.now()
+    const received = phase === 'stale' ? now - 6000 : now
+    return route.fulfill({ json: { observed_at_ms: now, sensors: [
+      { sensor_id: 'lidar_front', hardware_id: 'test-lidar', reporter_id: 'r2-test',
+        reporter_active: true, confidence_score: 0.25, hardware_fault_detected: true, received_at_ms: received },
+      { sensor_id: 'wheel_encoders', hardware_id: 'test-encoder', reporter_id: 'r2-test',
+        reporter_active: true, confidence_score: null, hardware_fault_detected: null, received_at_ms: null },
+    ] } })
+  })
+  try {
+    await page.goto(`http://127.0.0.1:${PORT}/live`)
+    const lidar = page.getByRole('row').filter({ hasText: 'Front lidar' })
+    const encoders = page.getByRole('row').filter({ hasText: 'Wheel encoders' })
+    const cell = (row, name) => row.getByRole('cell', { name, exact: true }).waitFor({ timeout: 10000 })
+    await cell(lidar, 'Fresh')
+    await cell(lidar, 'Fault reported')
+    await cell(encoders, 'Awaiting report')
+    phase = 'stale'
+    await cell(lidar, 'Stale')
+    phase = 'down'
+    await cell(lidar, 'Disconnected')
+    await cell(encoders, 'Disconnected')
+    if (await lidar.getByText('Fault reported', { exact: true }).count()) throw Error('offline row retained live values')
+    phase = 'fresh'
+    await cell(lidar, 'Fresh')
+    console.log('✓ sensor panel: fresh, missing, stale, disconnected and reconnected')
+  } catch (e) {
+    failures.push({ route: 'live/sensor-health', errs: [e.message] })
+  } finally {
+    await page.close()
+  }
+}
+
 // Quick-nav keyboard flow: type, Enter, land on the target route.
 {
   const page = await browser.newPage({ viewport: { width: 1600, height: 950 } })
-  await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle', timeout: 30000 })
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle', timeout: 30000 })
   await page.fill('input[role="combobox"]', 'incid')
   await page.keyboard.press('Enter')
   await page.waitForURL('**/incidents', { timeout: 10000 }).catch(() => failures.push({ route: 'quicknav', errs: ['did not navigate to /incidents'] }))
@@ -80,6 +120,12 @@ for (const route of ROUTES) {
   await page.close()
 }
 
+try {
+  await checkStopTimeline(browser, `http://localhost:${PORT}`)
+  console.log('✓ parked lidar-loss timeline and CSV import')
+} catch (error) {
+  failures.push({ route: 'live/stop-timeline', errs: [error.message] })
+}
 await browser.close()
 kill()
 

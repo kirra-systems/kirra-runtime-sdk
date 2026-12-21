@@ -113,6 +113,8 @@ mod startup;
 // attribution) — the CRITICAL auth path, extracted to keep the entry point lean.
 #[path = "kirra_verifier_service/auth.rs"]
 mod auth;
+#[path = "kirra_verifier_service/reported_health.rs"]
+mod reported_health;
 // Opt-in in-process TLS termination (WS-1 Track 1.2). Default OFF → plaintext
 // serve path unchanged; fail-closed on partial config; ring provider only.
 #[path = "kirra_verifier_service/tls.rs"]
@@ -1602,6 +1604,7 @@ fn build_app(
             post(handle_sensor_fault_report),
         )
         .route("/fleet/assets/register", post(handle_register_av_asset))
+        .route("/fleet/sensors/assignments", post(reported_health::assign))
         .route("/fleet/av-subsystems", get(list_av_subsystems))
         .route("/system/backup/export", post(export_backup))
         .route(
@@ -1709,9 +1712,11 @@ fn build_app(
     // rights) can reach them. SCOPE_AUDIT_READ; the admin token still qualifies
     // (Admin holds every scope). The full-state `/system/backup/export` and the
     // `rotate-signing-key` mutation stay admin-only above.
+
     let auditor_routes = Router::new()
         .route("/system/audit/verify", get(verify_audit_chain))
         .route("/system/audit/causal/verify", get(verify_causal_chain))
+        .route("/system/audit/spi", get(audit_spi))
         .route("/system/audit/export", get(handle_audit_export))
         // EP-17 — one denial as a signed, explained artifact (reads the
         // chained record + the denied command's raw inputs → audit-read tier).
@@ -1920,7 +1925,8 @@ fn build_app(
         // under its own authority — the console never touches the actuator.
         .route("/console/estop-requests", post(console_estop_request))
         // SEC1 (#1098): the audit-scope-gated `/console/audit` route (defined above).
-        .merge(console_audit_route);
+        .merge(console_audit_route)
+        .merge(reported_health::console_routes(svc_state.clone()));
 
     // WP-03 (MGA G-10) — control-plane backpressure. TWO isolated pools so a
     // flood of API traffic cannot starve the operator console (the LockedOut
@@ -1938,6 +1944,7 @@ fn build_app(
             .merge(identity_gated_routes)
             .merge(admin_routes)
             .merge(auditor_routes)
+            .merge(reported_health::routes(svc_state.clone()))
             .merge(actuator_routes)
             .merge(attestation_routes)
             .merge(read_routes),

@@ -177,6 +177,12 @@ exists to block COMMANDS, not reads), and `/metrics` — already Tier 1 — alre
 exposes fleet posture during `LockedOut`, so exempting these JSON reads leaks
 nothing new and makes behaviour consistent with the documented contract.
 
+The authenticated `GET /system/posture/stream` also stays reachable during
+lockout. Its scope, client identity and transport checks still apply. The
+admin-only `POST /fleet/diagnostics/report` is admitted for recovery only
+after the mutation fence admits the active writer. Reports continue through
+the existing transport, authorization, audit and sensor hysteresis checks.
+
 **Method-scoped — GET/HEAD only.** The exemption is guarded by request method so a
 sibling WRITE sharing a prefix stays fully posture-gated: notably
 `POST /federation/reports/submit` (identity-gated) is NOT exempt even though

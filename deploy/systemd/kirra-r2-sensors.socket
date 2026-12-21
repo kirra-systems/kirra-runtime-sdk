@@ -1,0 +1,13 @@
+[Unit]
+Description=Kirra R2 diagnostics-only ingress
+
+[Socket]
+ListenSequentialPacket=/run/kirra-r2-sensors.sock
+SocketUser=root
+SocketGroup=kirra-sensors
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

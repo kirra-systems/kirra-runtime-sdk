@@ -955,6 +955,7 @@ async fn test_slow_subscriber_drops_on_buffer_saturation_without_blocking() {
             node_id: Some(format!("node-{i}")),
             emitted_at_ms: i * 100,
             posture: None,
+            fleet_posture: None,
             epoch: None,
             generation: None,
         });

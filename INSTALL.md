@@ -493,3 +493,91 @@ clamped/denied by Kirra with the vehicle on stands).
 - **Documentation**: https://github.com/kirra-systems/kirra-runtime-sdk
 - **Issues**: https://github.com/kirra-systems/kirra-runtime-sdk/issues
 - **Logs**: `sudo journalctl -u kirra-verifier -f`
+
+### Read-only robot storage preflight
+
+From a checkout, run `bash install.sh --storage-preflight`. The robot and systemd
+installers accept the same first argument. This standalone mode prints JSON and
+exits before install steps. It needs Linux, Python 3 and util-linux findmnt.
+A streamed gateway installer needs the helper installed by the robot installer,
+or use a checkout. Doctor includes the same rows in its storage module:
+`python3 robot/kirra_doctor.py --module storage --verbose`.
+
+The optional shared profile is `/etc/kirra/storage.json`. Without it the plan
+uses a root-backed deployment by default and resolves actual mounts at runtime.
+For a Jetson with a bulk volume, use this profile:
+
+```json
+{"bulk_mount":"/mnt/ai","bulk_path":"/mnt/ai/kirra","reserve_percent":15}
+```
+
+Add `bulk_uuid` to pin the filesystem identity as well as the mountpoint.
+A dedicated verifier volume can also set `state_mount` and `state_uuid`.
+Test a 7.3 GiB bulk job against today's available space with:
+
+```sh
+bash robot/install/install_kirra.sh --storage-preflight --request-bytes 7838315316
+```
+
+Use `--profile PATH` to inspect a proposed profile. Exit 0 means pass, 1 means
+warning or unknown, and 2 means invalid input or a failed check. The estimate
+uses unprivileged available blocks minus a configurable percentage of capacity.
+The root, state and bulk rows may describe the same device; their budgets cannot
+be added. This snapshot does not reserve bytes, account for per-writer quotas,
+or authorize a write. A missing expected mount or mismatched configured UUID
+fails the corresponding row. Sources and read-only flags reflect the caller's
+mount namespace. Parent disk is available for directly identifiable partitions.
+
+Database discovery considers the caller's KIRRA_DB_PATH, then the matching key in
+/etc/kirra/kirra.env, then the two historical names under /var/lib/kirra. A sole
+existing file is labeled a candidate; both files together require explicit
+selection. Provide an absolute KIRRA_DB_PATH for custom units or overrides.
+An unreadable config yields UNKNOWN. With no existing state, the gateway suggests
+kirra.db and the robot/systemd entry points suggest kirra_verifier.sqlite.
+Planning does not open SQLite, migrate data, change units or create directories.
+
+### Before migrating the verifier SQLite database
+
+Run the backup on the old schema before starting the process that performs the
+migration. Use a storage profile with an explicit `bulk_mount` and `bulk_path`
+(see above). For an intentional single-volume backup set `bulk_mount` to `/`.
+On R2, pin the provisioned bulk filesystem UUID if the installation must
+distinguish between devices mounted at `/mnt/ai`. Use a trusted backup account
+with read access to the verifier DB and its WAL, and write access to a
+service-owned bulk directory. Keep the profile and destination under operator
+control. From a checkout:
+
+```sh
+KIRRA_DB_PATH=/var/lib/kirra/kirra_verifier.sqlite \
+  python3 -B robot/doctor/backup_before_migration.py --profile /etc/kirra/storage.json
+```
+
+The robot installer also places the command at
+`/opt/kirra/robot/backup_before_migration.py`. Exit 0 prints the usable snapshot
+path under `<bulk_path>/backups/`. On refusal or backup error, stop the migration
+and read stderr. The command selects the source with the shared storage
+preflight. It measures the snapshot from SQLite pages, includes 1 MiB of
+working headroom, and honors the configured reserve. Optional `--request-bytes N`
+raises the minimum allocation estimate. Concurrent invocations on the same
+destination mount serialize by a nonblocking lock; the second caller can retry.
+Other tools can consume space concurrently. The backup rechecks headroom during
+the copy. Schedule large snapshots around mission I/O and monitor source WAL
+growth while the snapshot reader is open.
+
+The command uses SQLite online backup on a read transaction, closes the copy,
+reopens the standalone file for a full SQLite integrity check and publishes it
+under a unique UTC-stamped name. Published files are private to the backup
+account. Each successful retry produces a separate recovery point. An abrupt
+power loss or forced termination may leave a hidden `.partial-*` directory.
+Use only published snapshots for recovery. Verify application-level ledger
+status separately. This snapshot covers the verifier database; credentials,
+configuration and separate databases follow their own recovery procedures.
+
+For a disposable restore drill, copy the published snapshot to an empty private
+directory, open the copy independently and check SQLite integrity and expected
+application records. Keep the live service pointed at its existing database.
+The automated version exercises a WAL-backed source and a writable restored copy:
+
+```sh
+python3 -B robot/backup_before_migration_test.py -v
+```

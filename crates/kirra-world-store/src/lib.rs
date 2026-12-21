@@ -99,6 +99,9 @@ pub mod semantics;
 pub mod sighting_record;
 pub mod snapshot;
 pub mod subject_projection;
+mod typed_observation;
+
+pub use typed_observation::{EncodeObservation, ObservationRow};
 
 pub use compaction::{Citation, CompactionOutcome, DegradedSummary, Resolution, TemporalAnswer};
 pub use projection::{ProjectedClaim, CURRENT_PROJECTION};
@@ -207,6 +210,8 @@ pub enum StoreError {
     /// Distinct from `Ok(None)` on purpose — see
     /// [`WorldStore::load_same_as_candidate`].
     CandidateDecode(candidate_record::CandidateDecodeError),
+    /// A typed observation failed admission or its codec rejected the body.
+    ObservationBody(kirra_world::kind::BodyError),
     /// SD-2, refused before the statement is built so the message names the
     /// rule rather than a constraint index.
     LlmCannotConfirm,
@@ -483,6 +488,7 @@ impl std::fmt::Display for StoreError {
                 "provenance index does not cover generation {requested} (floor {floor})"
             ),
             Self::Adjudicate(e) => write!(f, "{e}"),
+            Self::ObservationBody(e) => write!(f, "observation: {e}"),
             Self::CandidateDecode(e) => write!(f, "stored same_as candidate: {e}"),
             Self::LlmCannotConfirm => write!(
                 f,
@@ -656,10 +662,8 @@ impl From<rusqlite::Error> for StoreError {
 /// is not arbitrary: a typed field is one whose *set of admissible values* the
 /// core defines. `kind`, `subject`, `predicate`, `object` and `retention_class`
 /// are constrained by the schema's closed vocabularies or by the claim's own
-/// shape, not by an identity rule — and `kind` in particular cannot be typed yet
-/// because the blueprint names `ObservationKind` without ever enumerating its
-/// variants (`WM_SCOPE.md` §7). Typing them on a guess would fix a vocabulary
-/// the specification has not fixed.
+/// shape. This raw envelope preserves historical kind tokens and hashed payload
+/// bytes. Use [`WorldStore::append_observation`] for typed bodies.
 #[derive(Debug, Clone)]
 pub struct NewEvent<'a> {
     /// Identity of this record.
@@ -1616,7 +1620,8 @@ impl WorldStore {
         if e.writer_class == WriterClass::Derivation && e.claim_status == ClaimStatus::Confirmed {
             return Err(StoreError::DerivationCannotConfirm);
         }
-        if e.kind == "spatial" && e.frame_id.is_none() {
+        let kind = kirra_world::kind::ObservationKind::from_token(e.kind);
+        if kind.requires_frame() && e.frame_id.is_none() {
             return Err(StoreError::SpatialClaimNeedsFrame);
         }
         // `KIRRA-WM-CLAIM-SHAPES-001`: an object-bearing claim requires a
@@ -2333,13 +2338,12 @@ impl WorldStore {
         row: &candidate_record::CandidateRow<'_>,
         candidate: &kirra_world::same_as_candidate::SameAsCandidate,
     ) -> Result<i64, StoreError> {
-        let payload = candidate_record::encode_candidate(candidate);
         let provenance = candidate_record::candidate_provenance(candidate);
         let prov: Vec<&str> = provenance.iter().map(String::as_str).collect();
         let subject = candidate.pair().low().as_str().to_owned();
         let object = candidate.pair().high().as_str().to_owned();
 
-        self.append(&NewEvent {
+        let event = ObservationRow {
             event_id: row.event_id,
             observation_id: row.observation_id,
             txn_time_ms: row.txn_time_ms,
@@ -2353,7 +2357,6 @@ impl WorldStore {
             provenance: &prov,
             frame_id: None,
             map_id: None,
-            kind: candidate_record::CANDIDATE_KIND,
             subject: subject.as_str(),
             // `None`, not `SubjectRef::Candidate(..)`. KIRRA-WM-CANDIDATE-ID-001
             // keeps a candidate identifier out of the hashed record, and
@@ -2363,11 +2366,10 @@ impl WorldStore {
             subject_ref: None,
             predicate: Some(candidate_record::CANDIDATE_PREDICATE_TOKEN),
             object: Some(object.as_str()),
-            payload: payload.as_str(),
-            payload_schema: candidate_record::CANDIDATE_PAYLOAD_SCHEMA,
             retention_class: candidate_record::CANDIDATE_RETENTION_CLASS,
             trust: None,
-        })
+        };
+        self.append_observation(&event, &candidate_record::CandidateBody(candidate))
     }
 
     /// Append one **sighting** — the sanctioned write door for

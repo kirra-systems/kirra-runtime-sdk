@@ -7,14 +7,59 @@
 
 use super::*;
 
+#[derive(Deserialize)]
+pub(crate) struct PostureStreamQuery {
+    #[serde(default)]
+    snapshot: bool,
+}
+
+fn fleet_snapshot(svc: &ServiceState) -> PostureStreamEvent {
+    let now = now_ms();
+    let entry = svc.posture_cache.read().ok().and_then(|g| *g);
+    let posture = entry
+        .filter(|c| !c.is_stale_with_ttl(now, svc.posture_cache_ttl_ms))
+        .map_or(FleetPosture::LockedOut, |c| c.posture);
+    PostureStreamEvent {
+        event_type: "SYSTEM_POSTURE_SNAPSHOT".into(),
+        node_id: None,
+        emitted_at_ms: now,
+        posture: None,
+        fleet_posture: Some(posture),
+        epoch: entry.map(|c| c.epoch),
+        generation: entry.map(|c| c.generation),
+    }
+}
+
 pub(crate) async fn system_posture_stream(
     State(svc): State<Arc<ServiceState>>,
-) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    Query(query): Query<PostureStreamQuery>,
+) -> Response {
     let rx = svc.app.posture_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(event) => serde_json::to_string(&event)
-            .ok()
-            .map(|data| Ok(Event::default().data(data))),
+    let live = BroadcastStream::new(rx);
+    fn frame(event: PostureStreamEvent) -> Option<Result<Event, Infallible>> {
+        Event::default().json_data(event).ok().map(Ok)
+    }
+    if query.snapshot {
+        // Subscribe before reading. Resolve aggregate notifications against the current
+        // cache so a delayed broadcast or receiver lag cannot replay an old admission.
+        let initial = tokio_stream::iter(frame(fleet_snapshot(&svc)));
+        let changes = svc.clone();
+        let live = live.filter_map(move |msg| match msg {
+            Ok(event) if event.fleet_posture.is_none() => frame(event),
+            _ => frame(fleet_snapshot(&changes)),
+        });
+        // Cache expiry and forced lockout can occur without a transition broadcast.
+        let period = std::time::Duration::from_secs(1);
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let ticks = tokio_stream::wrappers::IntervalStream::new(timer)
+            .filter_map(move |_| frame(fleet_snapshot(&svc)));
+        return Sse::new(initial.chain(live.merge(ticks)))
+            .keep_alive(KeepAlive::default())
+            .into_response();
+    }
+    let live = live.filter_map(|msg| match msg {
+        Ok(event) => frame(event),
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
             tracing::warn!(
                 skipped = n,
@@ -23,7 +68,9 @@ pub(crate) async fn system_posture_stream(
             None
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(live)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub(crate) async fn health() -> Json<HealthResponse> {

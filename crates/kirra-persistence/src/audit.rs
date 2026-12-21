@@ -961,6 +961,38 @@ impl VerifierStore {
         })
     }
 
+    /// Verify the full local chain and stream a half-open time window from the
+    /// same SQLite snapshot. The visitor only sees signed v2 rows: v1 hashes
+    /// omit the event type. Return the number of excluded rows to the caller.
+    pub fn visit_verified_audit_window(
+        &self,
+        key: &ed25519_dalek::VerifyingKey,
+        since_ms: i64,
+        until_ms: i64,
+        mut visit: impl FnMut(&str, &str),
+    ) -> Result<(AuditChainVerifyResult, u64)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let report = self.verify_audit_chain_full(Some(key))?;
+        let mut excluded = 0;
+        if report.verified() {
+            let mut stmt = tx.prepare(
+                "SELECT event_type, event_json, hash_version, signature_b64 IS NOT NULL
+                 FROM audit_log_chain WHERE created_at_ms >= ?1 AND created_at_ms < ?2
+                 ORDER BY id",
+            )?;
+            let mut rows = stmt.query(params![since_ms, until_ms])?;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, i64>(2)? == 2 && row.get::<_, bool>(3)? {
+                    visit(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?);
+                } else {
+                    excluded += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((report, excluded))
+    }
+
     pub fn load_audit_chain_page(
         &self,
         limit: u64,

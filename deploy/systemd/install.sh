@@ -20,6 +20,21 @@
 #   cargo build --release -p kirra-sidecars
 set -euo pipefail
 
+# Standalone read-only mode, before installation or privilege checks.
+if [[ ${1:-} == --storage-preflight ]]; then
+    shift
+    helper="$(dirname "${BASH_SOURCE[0]}")/../../robot/doctor/storage_plan.py"
+    exec python3 -IB "$helper" --default-db-name kirra_verifier.sqlite "$@"
+fi
+
+# A misplaced planning flag must never fall through to a mutating install.
+for arg in "$@"; do
+    if [[ "$arg" == --storage-preflight ]]; then
+        echo "Pass --storage-preflight as the first argument." >&2
+        exit 2
+    fi
+done
+
 [[ $EUID -eq 0 ]] || { echo "error: run as root (sudo deploy/systemd/install.sh)"; exit 1; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

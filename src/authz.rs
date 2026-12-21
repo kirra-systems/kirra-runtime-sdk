@@ -37,6 +37,8 @@ pub enum ApiRole {
     Auditor,
     /// Actuator command submission (`/actuator/motion/command`).
     Operator,
+    /// Reports sensor health observed by the host.
+    SensorReporter,
 }
 
 // --- Scope constants — one per gated route GROUP in `build_app`. -------------
@@ -48,6 +50,10 @@ pub const SCOPE_INTEGRATION_EVALUATE: &str = "integration:evaluate";
 pub const SCOPE_ACTUATOR_COMMAND: &str = "actuator:command";
 /// Read-only audit-chain verification / export (`auditor_routes`).
 pub const SCOPE_AUDIT_READ: &str = "audit:read";
+/// Read assigned R2 observations on the operator console.
+pub const SCOPE_SENSOR_READ: &str = "sensor:read";
+/// Submit host-observed sensor health.
+pub const SCOPE_SENSOR_REPORT: &str = "sensor:report";
 
 impl ApiRole {
     /// The wire/DB string for this role.
@@ -58,6 +64,7 @@ impl ApiRole {
             ApiRole::Integrator => "integrator",
             ApiRole::Auditor => "auditor",
             ApiRole::Operator => "operator",
+            ApiRole::SensorReporter => "sensor_reporter",
         }
     }
 
@@ -70,6 +77,7 @@ impl ApiRole {
             "integrator" => Some(ApiRole::Integrator),
             "auditor" => Some(ApiRole::Auditor),
             "operator" => Some(ApiRole::Operator),
+            "sensor_reporter" => Some(ApiRole::SensorReporter),
             _ => None,
         }
     }
@@ -83,10 +91,13 @@ impl ApiRole {
                 SCOPE_INTEGRATION_EVALUATE,
                 SCOPE_ACTUATOR_COMMAND,
                 SCOPE_AUDIT_READ,
+                SCOPE_SENSOR_REPORT,
+                SCOPE_SENSOR_READ,
             ],
             ApiRole::Integrator => &[SCOPE_INTEGRATION_EVALUATE],
-            ApiRole::Auditor => &[SCOPE_AUDIT_READ],
+            ApiRole::Auditor => &[SCOPE_AUDIT_READ, SCOPE_SENSOR_READ],
             ApiRole::Operator => &[SCOPE_ACTUATOR_COMMAND],
+            ApiRole::SensorReporter => &[SCOPE_SENSOR_REPORT],
         }
     }
 
@@ -489,4 +500,49 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert_ne!(a, b, "two mints must not collide");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sensor_reporter_has_only_the_health_report_scope() {
+    let role = ApiRole::parse_role("sensor_reporter").expect("sensor_reporter role must exist");
+
+    assert_eq!(role.as_str(), "sensor_reporter");
+    assert_eq!(role.scopes(), &["sensor:report"]);
+}
+
+/// `assigned_reporter` comes from the verifier's assignment for the requested sensor.
+pub fn may_report_sensor_health(
+    role: ApiRole,
+    authenticated_label: &str,
+    assigned_reporter: Option<&str>,
+) -> bool {
+    role == ApiRole::SensorReporter
+        && !authenticated_label.is_empty()
+        && assigned_reporter == Some(authenticated_label)
+}
+
+#[cfg(test)]
+#[test]
+fn sensor_health_requires_the_assigned_reporter() {
+    use std::collections::HashMap;
+
+    let reporter = "lab-jetson-reporter";
+    let other = "lab-other-reporter";
+    let assignments = HashMap::from([
+        ("lidar_front", reporter),
+        ("wheel_encoders", reporter),
+        ("other_lidar", other),
+    ]);
+    let allowed = |role, caller, sensor: &str| {
+        may_report_sensor_health(role, caller, assignments.get(sensor).copied())
+    };
+
+    for sensor in ["lidar_front", "wheel_encoders"] {
+        assert!(allowed(ApiRole::SensorReporter, reporter, sensor));
+        assert!(!allowed(ApiRole::SensorReporter, other, sensor));
+        assert!(!allowed(ApiRole::Admin, reporter, sensor));
+    }
+    assert!(!allowed(ApiRole::SensorReporter, reporter, "other_lidar"));
+    assert!(!allowed(ApiRole::SensorReporter, reporter, "unassigned"));
 }

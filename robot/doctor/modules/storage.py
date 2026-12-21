@@ -5,6 +5,7 @@ import os
 import shutil
 
 from doctor.core import detail
+from doctor.storage_plan import inspect
 
 NAME = "storage"
 DESCRIPTION = "disk usage, /etc/kirra, mount writability"
@@ -46,4 +47,15 @@ def run(_ctx):
 
     home = os.path.expanduser("~")
     details.append(detail("home writable", "PASS" if os.access(home, os.W_OK) else "WARN", home))
-    return {"details": details}
+    try:
+        volumes = inspect()
+    except (OSError, ValueError) as exc:
+        details.append(detail("storage profile", "UNKNOWN", str(exc)))
+        volumes = []
+    for volume in volumes:
+        info = f"{volume.get('database', volume.get('path', '?'))}: {volume['reason']}"
+        if "available_bytes" in volume:
+            info += (f"; mount={volume['mount']}, available={volume['available_bytes']} B,"
+                     f" budget={volume['budget_bytes']} B, inodes={volume['available_inodes']}")
+        details.append(detail(volume["role"] + " storage", volume["status"], info))
+    return {"details": details, "metadata": {"storage_volumes": volumes}}

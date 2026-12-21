@@ -64,16 +64,17 @@ RUN python3 -m venv /opt/ort-gpu \
 #    in backend_select) and the fail-closed TRT probe.
 WORKDIR /build
 COPY . .
-RUN set -euo pipefail; \
+RUN set -eo pipefail; \
     source /opt/ros/humble/setup.bash; \
     cd /build/ros2_ws && colcon build --merge-install && cd /build; \
     source /build/ros2_ws/install/setup.bash; \
+    set -u; \
     export ORT_DYLIB_PATH="$(ls /opt/ort-gpu/lib/python3.*/site-packages/onnxruntime/capi/libonnxruntime.so* | head -n1)"; \
     cd /build/parko; \
-    cargo build --release -p parko-ros2 --bin parko_ros2_node --features ros2,tensorrt-backend; \
+    cargo build --locked --release -p parko-ros2 --bin parko_ros2_node --bin parko_detector_node --features ros2,tensorrt-backend; \
     # The Q-1b fail-closed gate: the int8_qdq_probe test builds a real TRT engine
     # (parko/crates/parko-tensorrt/Q1B_ORIN.md §2). Stable-name the hashed test bin.
-    cargo build --release -p parko-tensorrt --test int8_qdq_probe; \
+    cargo build --locked --release -p parko-tensorrt --test int8_qdq_probe; \
     cp "$(find target/release/deps -maxdepth 1 -type f -name 'int8_qdq_probe-*' ! -name '*.d' | head -n1)" \
        target/release/parko_trt_probe
 
@@ -97,15 +98,17 @@ http://packages.ros.org/ros2/ubuntu $(lsb_release -cs) main" \
 # probe binary, and the curated msgs overlay (r2r typesupport at runtime).
 COPY --from=build /opt/ort-gpu /opt/ort-gpu
 COPY --from=build /build/parko/target/release/parko_ros2_node /opt/parko/bin/parko_ros2_node
+COPY --from=build /build/parko/target/release/parko_detector_node /opt/parko/bin/parko_detector_node
 COPY --from=build /build/parko/target/release/parko_trt_probe /opt/parko/bin/parko_trt_probe
 COPY --from=build /build/ros2_ws/install /opt/parko/ros2_ws/install
 # The checked-in FP32 + INT8-QDQ planner models the probe/eval consume.
 COPY --from=build /build/artifacts/doer-eval /opt/parko/artifacts/doer-eval
-COPY --from=build /build/deploy/docker/parko-trt-jetson-entrypoint.sh /usr/local/bin/parko-trt-jetson-entrypoint.sh
+COPY --chmod=0755 --from=build /build/deploy/docker/parko-trt-jetson-entrypoint.sh /usr/local/bin/parko-trt-jetson-entrypoint.sh
 
 # PARKO_TRT_REQUIRE_EP=1 → a missing TensorRT EP is a HARD failure (fail-closed),
 # never a silent CPU fallback. PARKO_MODEL_PATH is operator-supplied (mount it).
 ENV PARKO_TRT_REQUIRE_EP=1 \
+    KIRRA_PLANNER_QDQ_ONNX=/opt/parko/artifacts/doer-eval/planner_int8_qdq.onnx \
     PARKO_MODEL_PATH=/opt/parko/models/model.onnx \
     ROS_DOMAIN_ID=28
 

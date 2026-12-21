@@ -65,7 +65,7 @@ pub enum ImageDecodeError {
 /// Map a ROS `sensor_msgs/Image` encoding string to the `CameraEncoding` the
 /// transform models. Only the 8-bit set is supported; everything else returns
 /// `None` (→ `UnsupportedEncoding`).
-fn parse_encoding(s: &str) -> Option<CameraEncoding> {
+pub(crate) fn parse_encoding(s: &str) -> Option<CameraEncoding> {
     match s {
         "rgb8" => Some(CameraEncoding::Rgb8),
         "bgr8" => Some(CameraEncoding::Bgr8),

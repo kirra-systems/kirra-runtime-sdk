@@ -139,7 +139,7 @@ Today the supported model format on every shipped backend is **ONNX**.
 |---|---|---|---|
 | `parko-onnx` | `OrtBackend` | any x86 CPU | ✅ shipping — uses `ort 2.0.0-rc.11` + ONNX Runtime v1.23.2 dlopen'd at runtime (pinned in lockstep; rc.12/1.24.2 deadlocks at init, #144) |
 | `parko-openvino` | `OvBackend` | any x86 Intel CPU | ✅ shipping — uses `openvino = 0.11` with the `runtime-linking` feature; OpenVINO 2024.x |
-| TensorRT (NVIDIA) | — | NVIDIA GPU | **planned** (PARK-020); not built |
+| TensorRT (NVIDIA) | `tensorrt-backend` | Jetson | [Deployment and probe](../deploy/docker/PARKO_TRT_JETSON.md) |
 | Qualcomm QNN | — | Qualcomm NPU | **planned** (PARK-027); not built |
 | TI TIDL | — | TI hardware | **planned** (PARK-028); not built |
 | AMD Vitis | — | AMD hardware | **planned** (PARK-030); not built |
@@ -365,11 +365,9 @@ parko side.
    `KIRRA_ADMIN_TOKEN`. Without these, the node runs at the Nominal
    default. The Occy adapter consumes this today; the parko-ros2
    binary will when M2c lands.
-6. **Wire the ROS 2 topics.** `ParkoNodeConfig::sensor_topic` (the
-   adapter subscribes here — `std_msgs/msg/Float32MultiArray`
-   wire format today, JSON shape `{ "data": [f32, ...],
-   "stamp_ms": u64 }`); `ParkoNodeConfig::command_topic` (the adapter
-   publishes here — `geometry_msgs/msg/Twist`).
+6. **Wire the ROS 2 topics.** Set `PARKO_STAMPED_SENSOR_TOPIC` to a reliable
+   `std_msgs/msg/String` topic carrying the [stamped vector](CONTROL_LOOP.md).
+   The command topic carries `geometry_msgs/msg/Twist`.
 7. **Run.** `cargo run -p parko-ros2 --features ros2,onnx-backend
    --bin parko_ros2_node` with the relevant env vars set
    (`PARKO_MODEL_PATH`, `ORT_DYLIB_PATH`).
@@ -419,9 +417,9 @@ went quiet" is correct.
 | Shared `PostureTracker` (kernel, M2b) | ✅ shipping |
 | `ParkoPostureState` + `run_pipeline_tick_with_posture_state` | ✅ shipping (tick path consumes it) |
 | **Live posture transport wired into the parko-ros2 binary** | **planned (M2c)** — today the binary passes `SafetyPosture::Nominal` statically; the M1b SSE subscriber pattern is the template |
-| **Hardware inference backends** (TensorRT, QNN, TIDL, Vitis) | **planned** — abstractions exist in `parko-core::BackendDescriptor` enum; no implementations yet |
+| **Jetson inference** | TensorRT via ONNX Runtime requires the target probe |
 | **LiDAR / radar sensor mappings** | **planned** — `VectorMapping` is the trait-impl template; integrators implement `SensorInputMapping` for their wire type today |
-| **`sensor_msgs/Image` → `OwnedCameraSample` extraction shim** | **planned** (M2 sensor-library follow-up) — today the JSON shape `{ "data": [...], "stamp_ms": u64 }` is the wire format the parko-ros2 node subscribes to |
+| **`sensor_msgs/Image` → `OwnedCameraSample` extraction shim** | [Detector camera input](DETECTOR.md) |
 | **`nav_msgs/Odometry` → `OdomSample` extraction shim** | **planned** (same follow-up) |
 | **Bilinear camera resize** | **planned** — `CameraResize::Nearest` is the only variant today |
 
@@ -524,7 +522,7 @@ cd parko && cargo run --bin parko_ros2_node \
     --features ros2,onnx-backend
 ```
 
-The binary then subscribes to `~/input/observation`, drives the
+The binary then subscribes to the stamped sensor topic, drives the
 loop at 20 Hz, and publishes gated `geometry_msgs/Twist` to
 `~/output/cmd_vel`. Posture defaults to `Nominal` until M2c wires
 the live source.
@@ -583,7 +581,7 @@ code at branch `feat/parko-integration-spec`, off main `8eadf83`.
 | `ParkoPostureState`, `fleet_to_safety` | `parko/crates/parko-ros2/src/posture_state.rs` |
 | `ParkoNodeConfig` fields (sensor_topic / command_topic / tick_period_s / sensor_staleness_budget_ms) | `parko/crates/parko-ros2/src/config.rs:13` |
 | Default topics `~/input/observation`, `~/output/cmd_vel` | same file `:57`, `:58` |
-| Wire types `std_msgs/msg/Float32MultiArray` (sensor), `geometry_msgs/msg/Twist` (command) | `parko/crates/parko-ros2/src/node.rs:71`, `:78` |
+| Policy input and command types | [Control loop contract](CONTROL_LOOP.md) |
 | Env vars `KIRRA_POSTURE_STREAM_URL`, `KIRRA_ADMIN_TOKEN`, `KIRRA_POSTURE_CLIENT_ID`, `PARKO_MODEL_PATH`, `ORT_DYLIB_PATH`, `OPENVINO_LIB_PATH` | adapter binary `:319-336`; parko-ros2 binary `:131` |
 | `classify_posture_source`, `PostureSourceDecision::{NoSource, Live, ConfiguredNoTransport}` | adapter binary `:287` ff |
 | `TickError::{StaleSensorInput, InferenceError}` | `parko/crates/parko-ros2/src/tick_pipeline.rs:43` |
@@ -598,13 +596,9 @@ code at branch `feat/parko-integration-spec`, off main `8eadf83`.
   (status confirmed via
   `parko/crates/parko-ros2/src/bin/parko_ros2_node.rs:140`: the
   binary still passes `SafetyPosture::Nominal` statically).
-- Hardware inference backends (`BackendDescriptor::{TensorRT,
-  QualcommQnn, TiTidl, AmdVitis}` enum variants exist in
-  `parko-core::backend`; **no `InferenceBackend` impls**).
+- Additional hardware backends (QNN, TIDL and Vitis).
 - `CameraResize::Bilinear` (enum has `Nearest` only today).
-- `sensor_msgs/Image` and `nav_msgs/Odometry` ROS extraction shims
-  (the wire format the parko-ros2 node currently reads is the JSON
-  `Float32MultiArray` shape — see node.rs).
+- A deployment-specific producer for [the stamped policy input](CONTROL_LOOP.md).
 
 **No invented APIs.** Every type/field/method/env var/topic in §§
 1–8 either points at the code via the table above or is explicitly

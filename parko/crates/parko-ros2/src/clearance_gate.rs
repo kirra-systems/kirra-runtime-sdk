@@ -517,6 +517,18 @@ pub async fn run_pipeline_tick_with_clearance<B>(
 where
     B: InferenceBackend + 'static,
 {
+    let tick = run_pipeline_tick_inner(config, loop_mutex, frame, posture);
+    with_clearance(tick, clearance, inputs, scene).await
+}
+
+/// Poll grants and observe impact evidence before polling the inference
+/// future. Both scheduled and one-shot callers use the same final stop veto.
+pub(crate) async fn with_clearance(
+    inference: impl std::future::Future<Output = TickOutcome>,
+    clearance: Option<&mut NodeClearance>,
+    inputs: &ImpactInputs,
+    scene: Option<&AgentScene>,
+) -> ClearedTickOutcome {
     let now_ms = current_time_ms();
     let mut clearance = clearance;
 
@@ -532,7 +544,7 @@ where
     }
 
     // 3. The normal posture-gated tick (the LockedOut stop path lives inside).
-    let mut tick = run_pipeline_tick_inner(config, loop_mutex, frame, posture).await;
+    let mut tick = inference.await;
 
     // 4. THE STOP TIE-IN — immobilized (post-delivery, post-detection) OR a
     //    stale/missing IMU watchdog (#324) → stop regardless of posture, alongside
@@ -831,6 +843,29 @@ mod tests {
     /// THE TIE-IN: a latched loop forces a stopped twist EVEN at Nominal posture,
     /// where the governor alone would admit the forward command.
     #[tokio::test(start_paused = true)]
+    async fn scheduled_tick_remains_subject_to_clearance() {
+        use crate::tick_pipeline::run_control_tick;
+        use parko_core::control_loop::FrameControlLoop;
+
+        let infer = build_loop(0.1, 0.2);
+        let mut nc = NodeClearance::from_store(store(), "KIRRA-DEMO-03");
+        immobilize(&mut nc, 1);
+        let cfg = ParkoNodeConfig::default();
+        let mut driver = FrameControlLoop::default();
+        let tick = run_control_tick(
+            &cfg,
+            &infer,
+            &mut driver,
+            Some(fresh_frame(1)),
+            SafetyPosture::Nominal,
+        );
+        let out = with_clearance(tick, Some(&mut nc), &ImpactInputs::default(), None).await;
+        assert!(out.vetoed);
+        assert_eq!(out.tick.twist.linear_x_mps, 0.0);
+        assert_eq!(out.tick.twist.angular_z_rads, 0.0);
+    }
+
+    #[tokio::test]
     async fn latched_loop_stops_tick_even_at_nominal() {
         let infer = build_loop(0.1, 0.2);
         let mut nc = NodeClearance::from_store(store(), "KIRRA-DEMO-03");

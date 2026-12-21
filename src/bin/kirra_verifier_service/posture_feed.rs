@@ -547,8 +547,8 @@ pub(crate) fn emit_posture_event(state: &AppState, event_type: &str, node_id: Op
         node_id,
         emitted_at_ms: now_ms(),
         posture,
-        // Per-node trust events carry no engine stamp — the fields are
-        // additive and elided from the JSON (legacy consumers byte-identical).
+        fleet_posture: None,
+        // Per-node events omit the fleet posture and engine stamp from JSON.
         epoch: None,
         generation: None,
     });

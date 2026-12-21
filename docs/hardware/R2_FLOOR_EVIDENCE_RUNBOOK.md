@@ -135,3 +135,73 @@ All three tools were exercised on an x86 host against a local debug verifier
 `out_of_corridor` refused with the control admitted, and the chain linked
 end to end. The consumer scenarios need ROS and the consumer, so their
 log-matching logic is unit-tested only (`robot/refusal_drill_test.py`).
+
+## SS-002 release-loss timing (T0–T3)
+
+This drill measures the motor consumer's response to loss of valid releases.
+The detection point is the consumer's first active stop-ramp output. It does
+not observe a fleet posture transition. Use one trial per fresh output path.
+
+### Host regression
+
+```sh
+cargo build --locked -p kirra-consumer-ffi
+cargo build --locked -p kirra-release-token --bin kirra_ros_release_mint
+python3 robot/ftti_drill_test.py
+python3 robot/ftti_drill.py --host --deadline-ms 500 --out /tmp/host-loss.csv
+```
+
+The host uses the demo key, a fresh epoch-bound Rust consumer, the existing V3
+minter and the FFI smoke-test envelope. After a positive control it withholds
+the next and all subsequent releases. No ROS publication, motor write or
+hardware configuration occurs. Time starts at the first withheld period.
+T1 and T2 are sampled after the Rust tick returns. T2 is the **requested**
+zero in this mode. Python scheduling contributes to these elapsed times.
+The 20-tick watchdog catches a missing ramp or zero. Exit 0 means this
+regression ran to zero. The physical result is always INCONCLUSIVE and the
+bundle gate rejects host evidence. The example deadline is illustrative.
+
+### Bench replay
+
+Use an isolated, supervised bench with an independent stop and a qualified
+acquisition system. Collect the following ordered events in one recorder
+clock domain. Trigger loss at the release boundary and keep releases inhibited
+through the observation window. The recorder must qualify the moving baseline,
+reject intervening re-acceleration, and confirm sustained standstill using
+the hazard plan's sensor resolution and dwell requirement before marking T3.
+Preserve raw traces, device build and calibration alongside the capture.
+The importer trusts the recorder's labels. It cannot authenticate a sensor,
+establish clock synchronization or infer a chassis stop from wheel slip.
+
+| Event | Source | Meaning |
+|---|---|---|
+| moving | encoder | Positive measured forward speed immediately before injection |
+| T0 release_lost | injector | First scheduled release actually suppressed |
+| T1 stop_ramp | consumer | First SS-002 active stop decision |
+| T2 zero_command | bus | First observed zero linear and angular command |
+| T3 stopped | encoder | Independently confirmed standstill after T2 |
+
+Synthetic format example only, with integer nanoseconds and integer velocities.
+Use a unique capture ID for each acquisition. Do not submit fixtures as field evidence.
+
+```jsonl
+{"run_id":"demo","clock":"monotonic_ns","fault":"release_loss","stage":"moving","source":"encoder","ns":1000000,"speed_mm_s":150}
+{"run_id":"demo","clock":"monotonic_ns","fault":"release_loss","stage":"release_lost","source":"injector","ns":10000000}
+{"run_id":"demo","clock":"monotonic_ns","fault":"release_loss","stage":"stop_ramp","source":"consumer","ns":210000000}
+{"run_id":"demo","clock":"monotonic_ns","fault":"release_loss","stage":"zero_command","source":"bus","ns":310000000,"linear_mm_s":0,"angular_mrad_s":0}
+{"run_id":"demo","clock":"monotonic_ns","fault":"release_loss","stage":"stopped","source":"encoder","ns":410000000,"speed_mm_s":0}
+```
+
+```sh
+python3 robot/ftti_drill.py --capture trial.jsonl --run-id "$RUN_ID" \
+  --deadline-ms "$HAZARD_LIMIT_MS" --uncertainty-ns "$INTERVAL_ERROR_NS" --out trial.csv
+python3 robot/evidence_bundle.py --timing trial.csv --out trial-bundle
+```
+
+Supply the approved hazard limit and the total bounded interval error including
+synchronization, marker delay and quantization. PASS (0) requires T3−T0 plus
+error at or below the limit. FAIL (1) requires the lower bound above the limit.
+Overlap, missing or inconsistent evidence is INCONCLUSIVE (2). CSV spans
+are in ns. The adjacent metadata retains the events, capture and CSV hashes,
+limit, error and decision. Hashes detect changes relative to trusted metadata.
+A replay PASS applies only to this recording. It is not WCET or certification.

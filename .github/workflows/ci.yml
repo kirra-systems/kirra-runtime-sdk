@@ -355,10 +355,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: R2 sensor and posture bridge contracts
+        run: python3 -B -m unittest discover -v -s ros2_ws/src/kirra_safety/test -p 'test_*sensor*.py'
       - name: Run tests
-        # --locked: build the committed Cargo.lock exactly; never re-resolve on
-        # the runner (a fresh resolve pulls drifting transitives — see the
-        # alloc-no-stdlib 2.x/3.x split that broke the brotli build).
+        # The workspace script uses --locked to prevent transitive dependency drift.
         run: bash ci/test_workspace.sh
       - name: Fault injection tests (ISO 26262 safe-state verification — CERT-004)
         run: cargo test --test fault_injection --locked
@@ -640,6 +640,13 @@ jobs:
         with:
           files: lcov.info
           fail_ci_if_error: false
+          # Codecov refuses tokenless uploads from this repo's own branches
+          # ("Token required - not valid tokenless upload"); only fork PRs may
+          # upload tokenless. Without this, every upload was rejected, so the
+          # blocking codecov/project ratchet in codecov.yml never reported.
+          # The secret is the repository upload token from codecov.io. Fork
+          # PRs get an empty value and fall back to tokenless, as before.
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   # M5 — loom concurrency-model tests. Exhaustively permutes thread interleavings
   # for the posture-generation protocol (`crates/kirra-loom-models`), proving the
@@ -1275,7 +1282,9 @@ jobs:
           # self-skip everywhere else (the root --workspace lanes absorb
           # parko-onnx as an implicit member and install no ORT runtime).
           PARKO_ONNX_REQUIRE_ORT: "1"
-        run: cargo test -p parko-onnx -- --nocapture
+        run: |
+          cargo test -p parko-onnx -- --nocapture
+          cargo test -p parko-ros2 --features onnx-backend --test detector_ort
 
       # parko-tensorrt's fail-closed test (PARK-021) moved to the weekly
       # `frozen-weekly.yml` lane with the rest of the frozen TensorRT backend
@@ -1625,6 +1634,9 @@ jobs:
           cargo build --locked -p kirra-consumer-ffi
           cargo build --locked -p kirra-release-token --bin kirra_ros_release_mint
           python3 robot/ffi_smoke_test.py
+          python3 robot/ftti_drill_test.py
+          # Regression on the real V3 consumer. Host has no physical T3 witness.
+          python3 robot/ftti_drill.py --host --deadline-ms 500 --out "$RUNNER_TEMP/release-loss.csv"
           # Evidence-bound V2 motor-consumer path (pure: no ROS, no motor, no
           # .so). The strict 272-byte wire parse (a V1 128-byte frame is refused,
           # never downgraded), the pinned-profile-digest config rules, and the
@@ -1948,6 +1960,7 @@ jobs:
           # voice matcher (no OTA/drive overlap), speech-summary capping, and
           # the voice-doctor wrapper against a stub. See docs/diagnostics.md.
           python3 robot/kirra_doctor_test.py
+          python3 -B robot/backup_before_migration_test.py
           # GPU/CUDA doctor module (pure, no GPU): Tegra detection, the CUDA/
           # TensorRT/nvidia-smi classifiers, and the load-bearing Ollama-offload
           # check (resident-on-CPU → WARN, on-GPU → PASS, idle → UNKNOWN) — plus a
@@ -2154,8 +2167,8 @@ jobs:
         working-directory: parko
         run: |
           source /opt/ros/jazzy/setup.bash
-          cargo build -p parko-ros2 --bin parko_ros2_node --features ros2,onnx-backend
-          cargo build -p parko-ros2 --bin parko_ros2_node --features ros2,tensorrt-backend
+          cargo build -p parko-ros2 --bin parko_ros2_node --bin parko_detector_node --features ros2,onnx-backend
+          cargo build -p parko-ros2 --bin parko_ros2_node --bin parko_detector_node --features ros2,tensorrt-backend
 
   # ── Kirra Console (Next.js operator console) ─────────────────────────────
   # Typecheck + production build + headless smoke: every route must render
