@@ -122,7 +122,12 @@ for (const route of ROUTES) {
       { robot_id: 'r2-bench', exporter: { last_export_ms: now - hour / 2, observed_at_ms: now, queued: 1, capacity: 1,
         last_error: { at_ms: now - hour, reason: 'Export queue full' } },
         collector: { observed_at_ms: now, receipt: { captured_at_ms: now - 48 * hour, verified_at_ms: now - hour },
-          last_error: { at_ms: now - 2 * hour, reason: 'Earlier error' } } },
+          last_error: { at_ms: now - 2 * hour, reason: 'Earlier error' } },
+        restore: { observed_at_ms: now,
+          receipt: { completed_at_ms: now - hour / 4, manifest_version: 42, target: 'r2-simulator',
+            serial: 'R2-SIM-001', snapshot_origin: 'synthetic', manifest_digest: 'a'.repeat(64),
+            snapshot_sha256: 'b'.repeat(64) },
+          last_error: { at_ms: now, reason: 'FAIL: older manifest' } } },
       { robot_id: 'storage-only', exporter: { observed_at_ms: now - hour, queued: 0, capacity: 2,
         last_export_ms: null, last_error: null }, collector: null },
     ],
@@ -131,15 +136,21 @@ for (const route of ROUTES) {
     await page.goto(`http://127.0.0.1:${PORT}/live`)
     const table = page.getByRole('table', { name: 'Fleet backup status' })
     const robot = table.getByRole('row').filter({ hasText: 'r2-bench' })
-    const cells = robot.getByRole('cell')
-    await cells.nth(0).filter({ hasText: '2026-01-02 11:30:00 UTC' }).waitFor()
-    await cells.nth(1).filter({ hasText: '2026-01-02 11:00:00 UTC' }).waitFor()
-    await cells.nth(2).filter({ hasText: '2d 0h' }).waitFor()
-    await cells.nth(3).filter({ hasText: 'Full · 1/1' }).waitFor()
-    await cells.nth(4).filter({ hasText: 'Exporter · Export queue full' }).waitFor()
+    const cell = (row, label) => row.getByRole('cell').filter({ has: page.getByText(label, { exact: true }) })
+    await cell(robot, 'Last export').filter({ hasText: '2026-01-02 11:30:00 UTC' }).waitFor()
+    await cell(robot, 'Last verified off-robot copy').filter({ hasText: '2026-01-02 11:00:00 UTC' }).waitFor()
+    await cell(robot, 'Backup age').filter({ hasText: '2d 0h' }).waitFor()
+    const restore = cell(robot, 'Last successful restore')
+    await restore.filter({ hasText: '2026-01-02 11:45:00 UTC' }).waitFor()
+    await restore.getByText('Simulator · R2-SIM-001 · synthetic snapshot').waitFor()
+    await restore.getByText(/FAIL: older manifest/).waitFor()
+    await cell(robot, 'Restored manifest version').filter({ hasText: '42' }).waitFor()
+    await cell(robot, 'Queue status').filter({ hasText: 'Full · 1/1' }).waitFor()
+    await cell(robot, 'Last error').filter({ hasText: 'Exporter · Export queue full' }).waitFor()
     await table.getByText('Exporter report stale').waitFor()
-    await table.getByRole('row').filter({ hasText: 'missing-report' }).getByRole('cell').nth(2)
-      .filter({ hasText: 'Unknown' }).waitFor()
+    const missing = table.getByRole('row').filter({ hasText: 'missing-report' })
+    await cell(missing, 'Backup age').filter({ hasText: 'Unknown' }).waitFor()
+    await cell(missing, 'Last successful restore').filter({ hasText: 'No verified restore' }).waitFor()
     if (await table.getByRole('button').count()) throw Error('Unexpected backup action')
     console.log('✓ fleet backups: receipt age, stale queue, last error and missing robot report')
   } catch (error) {
