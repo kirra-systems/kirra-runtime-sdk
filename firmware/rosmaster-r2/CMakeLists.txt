@@ -144,6 +144,8 @@ if(R2_BUILD_TESTS)
 endif()
 
 if(R2_BUILD_SIMULATION)
+    add_executable(r2_restore_probe simulation/restore_probe.cpp)
+    target_link_libraries(r2_restore_probe PRIVATE r2_platform_core)
     add_executable(r2_deterministic_sim simulation/r2_sim.cpp)
     target_link_libraries(r2_deterministic_sim PRIVATE r2_platform_core)
     target_compile_options(r2_deterministic_sim PRIVATE

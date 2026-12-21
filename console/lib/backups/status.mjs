@@ -22,6 +22,18 @@ function parseReport(raw, source, robot, now) {
     return { ...common, last_export_ms: last, queued, capacity }
   }
   const r = data.receipt
+  if (source === 'restore') {
+    if (r === null) return { ...common, receipt: null }
+    if (!time(r?.completed_at_ms) || r.completed_at_ms > observed || !time(r.manifest_version) ||
+        r.target !== 'r2-simulator' || typeof r.serial !== 'string' ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(r.serial) ||
+        !['archive', 'synthetic'].includes(r.snapshot_origin) ||
+        typeof r.snapshot_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(r.snapshot_sha256) ||
+        typeof r.manifest_digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.manifest_digest)) return null
+    return { ...common, receipt: { completed_at_ms: r.completed_at_ms, manifest_version: r.manifest_version,
+      manifest_digest: r.manifest_digest, snapshot_origin: r.snapshot_origin, snapshot_sha256: r.snapshot_sha256,
+      serial: r.serial, target: r.target } }
+  }
   if (r !== null && (!time(r?.captured_at_ms) || !time(r?.verified_at_ms) ||
       r.captured_at_ms > r.verified_at_ms || r.verified_at_ms > observed)) return null
   return { ...common, receipt: r && { captured_at_ms: r.captured_at_ms, verified_at_ms: r.verified_at_ms } }
@@ -42,10 +54,10 @@ export async function backupStatus(root, now = Date.now()) {
   const dirs = await readdir(root, { withFileTypes: true })
   const unavailable = []
   const robots = new Map()
-  for (const source of ['exporter', 'collector']) {
+  for (const source of ['exporter', 'collector', 'restore']) {
     const dir = path.join(root, source)
     if (!dirs.some(e => e.name === source && e.isDirectory())) {
-      unavailable.push(source)
+      if (source !== 'restore') unavailable.push(source) // optional on earlier deployments
       continue
     }
     let entries
@@ -54,7 +66,7 @@ export async function backupStatus(root, now = Date.now()) {
     for (const e of entries) {
       if (!robotFile.test(e.name)) continue
       const id = e.name.slice(0, -5)
-      const row = robots.get(id) ?? { robot_id: id, exporter: null, collector: null }
+      const row = robots.get(id) ?? { robot_id: id, exporter: null, collector: null, restore: null }
       if (e.isFile()) {
         try { row[source] = await readOne(dir, e.name, source, id, now) }
         catch { row[source] = null }
