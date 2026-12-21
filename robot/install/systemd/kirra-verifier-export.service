@@ -1,0 +1,17 @@
+[Unit]
+Description=Export a Kirra verifier database for collection
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=kirra
+Group=kirra
+UMask=0077
+Environment=KIRRA_EXPORT_MAX_READY=7
+EnvironmentFile=/etc/kirra/verifier-export.env
+ExecStart=/usr/bin/python3 -B /opt/kirra/robot/backup_before_migration.py --export-robot-id ${KIRRA_ROBOT_ID} --max-ready ${KIRRA_EXPORT_MAX_READY}
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+Nice=10
+IOSchedulingClass=idle

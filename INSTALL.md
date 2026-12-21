@@ -581,3 +581,70 @@ The automated version exercises a WAL-backed source and a writable restored copy
 ```sh
 python3 -B robot/backup_before_migration_test.py -v
 ```
+
+### Local verifier exports for an enterprise backup agent
+
+Use a storage profile with an explicit mount as described above. Give each robot
+its own bulk directory on shared storage and a stable fleet robot ID. An export
+takes one online SQLite snapshot including committed WAL
+data. The command prints the completed bundle directory on success:
+
+```sh
+sudo -u kirra env KIRRA_DB_PATH=/var/lib/kirra/kirra_verifier.sqlite \
+  /usr/bin/python3 -B /opt/kirra/robot/backup_before_migration.py \
+  --profile /etc/kirra/storage.json --export-robot-id r2-bench --max-ready 7
+```
+
+For nightly exports, the robot installer stages a systemd service and timer.
+On a verifier-only host, you can stage just the backup files from the checkout:
+
+```sh
+sudo install -d /opt/kirra/robot
+sudo install -m 0644 robot/doctor/storage_plan.py /opt/kirra/robot/
+sudo install -m 0755 robot/doctor/backup_before_migration.py /opt/kirra/robot/
+sudo install -m 0644 robot/install/systemd/kirra-verifier-export.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Give the service account (`kirra` by default) access to the database and WAL,
+read access to the storage profile, and write access to the configured bulk
+directory. For an existing root-owned archive, provision the `exports`
+subdirectory for this account and grant traversal on its parents. Keep other
+backup directories private. Set the following in the root-managed
+`/etc/kirra/verifier-export.env`, substituting this robot's ID and database path:
+
+```ini
+KIRRA_ROBOT_ID=r2-bench
+KIRRA_DB_PATH=/var/lib/kirra/kirra_verifier.sqlite
+KIRRA_EXPORT_MAX_READY=7
+```
+
+```sh
+sudo systemctl start kirra-verifier-export.service
+sudo systemctl enable --now kirra-verifier-export.timer
+systemctl list-timers kirra-verifier-export.timer
+journalctl -u kirra-verifier-export.service -n 20
+```
+
+The timer runs at 02:00 UTC with up to 15 minutes of jitter and catches up after
+downtime. Use a systemd timer override to change the schedule. A manual service
+start uses the same configuration. Each completed directory under
+`<bulk_path>/exports/export-*/` contains:
+
+- `verifier.sqlite`, a standalone private snapshot checked with SQLite's
+  `integrity_check`.
+- `manifest.json`, with schema version, robot ID, snapshot capture time in UTC,
+  database filename, exact byte length, SHA-256 of the database file, and the
+  snapshot's audit head (`sequence` and `record_hash_hex`). An empty ledger
+  and absent head are represented by JSON `null`. A head/tail mismatch fails
+  the export. Full ledger and signature verification are separate restore checks.
+
+Configure the customer's backup agent to collect whole `export-*` directories
+with read access to the private files. Publish a collection receipt only after
+checking the size and checksum at the destination. Then the collector can remove
+that local bundle. Hidden `.partial-*` directories are incomplete and should
+be excluded from collection. The exporter stops with a nonzero exit when the
+configured number of bundles is waiting or the storage reserve would be crossed.
+It leaves completed bundles available for retry. Monitor service failures and
+the age of the last collected export. Additional partitions on one disk share
+its hardware failure risk; choose another device or system for disaster recovery.
