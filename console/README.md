@@ -173,8 +173,14 @@ is strictly newer than the last exporter failure. Verification time alone cannot
 this ordering. **Error history** shows recent exporter failures and the latest collector
 failure with their original UTC times. Older exporter reports supply one history entry.
 Reports older than 15 minutes are labeled stale. Missing, unreadable or malformed observations show unknown values.
-Journal retention limits the available history; a removed archived copy
-cannot be shown as a verified recovery point. The panel includes live fleet
+The exporter merges its previous per-robot report with each journal scan. It keeps
+the latest eight distinct failures with their original times and the latest observed
+export and publication times, even after journal rotation. Queue occupancy comes
+from the current scan. A failed journal read reports unknown and preserves the
+history for the next successful refresh. Keep the source report directory on
+persistent storage. An event already absent from both the journal and the saved
+report cannot be reconstructed by the observer. A removed archived copy cannot
+be shown as a verified recovery point. The panel includes live fleet
 nodes without reports and reported robots that are currently offline.
 
 Other enterprise collectors can produce the same telemetry after their
