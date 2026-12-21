@@ -8,10 +8,12 @@ type Observation = { observed_at_ms: number; last_error: Issue | null }
 type Row = {
   robot_id: string
   exporter: (Observation & { queued: number | null; capacity: number; last_export_ms: number | null }) | null
+  restore?: (Observation & { receipt: { completed_at_ms: number; manifest_version: number;
+    target: 'r2-simulator'; serial: string; snapshot_origin: 'archive' | 'synthetic' } | null }) | null
   collector: (Observation & { receipt: { captured_at_ms: number; verified_at_ms: number } | null }) | null
 }
 type Snapshot = { configured: boolean; now_ms: number; robots: Row[]; unavailable_sources?: string[] }
-const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Queue status', 'Last error']
+const columns = ['Robot', 'Last export', 'Last verified off-robot copy', 'Backup age', 'Last successful restore', 'Restored manifest version', 'Queue status', 'Last error']
 const demo = process.env.NEXT_PUBLIC_KIRRA_STATIC_DEMO === '1'
 const freshnessMs = 15 * 60_000
 
@@ -36,6 +38,7 @@ function BackupCell({ label, children }: { label: string; children: ReactNode })
 
 function BackupRow({ row, now, offline }: { row: Row; now: number; offline: boolean }) {
   const { exporter, collector } = row
+  const restored = row.restore?.receipt
   const receipt = collector?.receipt
   const staleExport = exporter && (offline || now - exporter.observed_at_ms > freshnessMs)
   const staleCollector = collector && (offline || now - collector.observed_at_ms > freshnessMs)
@@ -59,6 +62,14 @@ function BackupRow({ row, now, offline }: { row: Row; now: number; offline: bool
       <BackupCell label="Backup age">
         {receipt ? age(Math.max(0, now - receipt.captured_at_ms)) : 'Unknown'}
       </BackupCell>
+      <BackupCell label="Last successful restore">
+        {restored ? <>{stamp(restored.completed_at_ms)}
+          <div className="text-xs text-muted">Simulator · {restored.serial} · {restored.snapshot_origin === 'archive' ? 'supplied export' : 'synthetic snapshot'}</div></> : 'No verified restore'}
+        {row.restore?.last_error && <div className="text-xs text-warn">
+          {row.restore.last_error.reason} · {stamp(row.restore.last_error.at_ms)}
+        </div>}
+      </BackupCell>
+      <BackupCell label="Restored manifest version">{restored?.manifest_version ?? '—'}</BackupCell>
       <BackupCell label="Queue status">
         <span className={staleExport || (exporter?.queued != null && exporter.queued >= exporter.capacity) ? 'text-warn' : undefined}>
           {staleExport ? 'Last seen: ' : ''}{queue}{exporter?.queued != null && ` · ${exporter.queued}/${exporter.capacity}`}

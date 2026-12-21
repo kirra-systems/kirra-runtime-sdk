@@ -122,3 +122,24 @@ sys.exit(1)
   assert.equal(status.exporter.queued, null) // an unreadable queue is never reported empty
   assert.equal(status.exporter.last_export_ms, captured)
 })
+
+test('restore is optional; only complete simulator receipts provide a paired timestamp and version', async t => {
+  const root = await fixture(t)
+  assert.deepEqual((await backupStatus(root)).unavailable_sources, [])
+  await mkdir(path.join(root, 'restore'))
+  const file = path.join(root, 'restore/r2-bench.json')
+  const receipt = { completed_at_ms: 800, manifest_version: 42, manifest_digest: 'a'.repeat(64),
+    target: 'r2-simulator', serial: 'R2-SIM-001', snapshot_origin: 'synthetic', snapshot_sha256: 'b'.repeat(64) }
+  const issue = { at_ms: 950, reason: 'FAIL: older manifest' }
+  async function readRestore(value) {
+    await writeFile(file, JSON.stringify({ version: 1, robot_id: 'r2-bench', source: 'restore',
+      observed_at_ms: 1000, data: { receipt: value, last_error: issue } }))
+    return (await backupStatus(root, 1001)).robots[0].restore
+  }
+  assert.deepEqual(await readRestore(receipt), { observed_at_ms: 1000, last_error: issue, receipt })
+  assert.equal((await readRestore(null)).receipt, null)
+  for (const change of [{ completed_at_ms: 1002 }, { manifest_version: null },
+    { manifest_version: 1.5 }, { target: 'physical' }, { serial: '' }, { snapshot_origin: null }]) {
+    assert.equal(await readRestore({ ...receipt, ...change }), null)
+  }
+})
