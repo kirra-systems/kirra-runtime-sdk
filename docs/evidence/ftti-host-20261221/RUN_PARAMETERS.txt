@@ -1,0 +1,2 @@
+argv: --out docs/evidence/ftti-host-20261221 --ftti /tmp/ftti-evidence --note host FTTI campaign, KIRRA_FTTI_TRIALS=500 (100 stale_sensor), cargo test --release
+note: host FTTI campaign, KIRRA_FTTI_TRIALS=500 (100 stale_sensor), cargo test --release

@@ -1,0 +1,162 @@
+{
+  "captured_utc": "2026-12-21T15:55:06Z",
+  "contents": [
+    "ENVIRONMENT.txt",
+    "GIT_COMMIT",
+    "RUN_PARAMETERS.txt",
+    "ftti/FTTI_REPORT.md",
+    "ftti/ftti_summary.json",
+    "ftti/ftti_trials.csv",
+    "MANIFEST.json",
+    "README.md",
+    "SHA256SUMS"
+  ],
+  "environment": {
+    "hostname": "vm",
+    "uname": "Linux vm 6.18.44-fc-v3140 #1 SMP PREEMPT_DYNAMIC @0 x86_64 x86_64"
+  },
+  "ftti": {
+    "all_pass": true,
+    "classes": [
+      {
+        "class": "stale_sensor",
+        "detect_budget_ms": 2100,
+        "detect_budget_source": "SG-003 FTTI (2000 + 100 ms)",
+        "detection": "node Untrusted + fleet posture LockedOut (watchdog \u2192 engine)",
+        "fault_to_detect_ms": {
+          "max": 2098,
+          "min": 2001,
+          "p50": 2048,
+          "p99": 2098
+        },
+        "fault_to_zero_ms": {
+          "max": 3493,
+          "min": 3317,
+          "p50": 3399,
+          "p99": 3481
+        },
+        "host_step_p99_ns": null,
+        "max_admitted_cache_age_ms": null,
+        "n": 100,
+        "onset": "last telemetry report before the sensor went silent",
+        "pass": true,
+        "zero_bound_ms": 3500
+      },
+      {
+        "class": "torn_shm_frame",
+        "detect_budget_ms": 100,
+        "detect_budget_source": "per-cycle fail-closed (OCCY SG7/SG9: <= 1 control cycle)",
+        "detection": "governor SafeStop (RetryExhausted) \u2014 no release token",
+        "fault_to_detect_ms": {
+          "max": 99,
+          "min": 1,
+          "p50": 53,
+          "p99": 99
+        },
+        "fault_to_zero_ms": {
+          "max": 1399,
+          "min": 1301,
+          "p50": 1353,
+          "p99": 1399
+        },
+        "host_step_p99_ns": 225,
+        "max_admitted_cache_age_ms": null,
+        "n": 500,
+        "onset": "planner dies mid-write (seqlock generation left odd)",
+        "pass": true,
+        "zero_bound_ms": 1500
+      },
+      {
+        "class": "stalled_planner",
+        "detect_budget_ms": 100,
+        "detect_budget_source": "per-cycle fail-closed (OCCY SG7/SG9: <= 1 control cycle)",
+        "detection": "governor SafeStop (sequence not advanced) \u2014 no release token",
+        "fault_to_detect_ms": {
+          "max": 99,
+          "min": 1,
+          "p50": 51,
+          "p99": 98
+        },
+        "fault_to_zero_ms": {
+          "max": 1399,
+          "min": 1301,
+          "p50": 1351,
+          "p99": 1398
+        },
+        "host_step_p99_ns": 392,
+        "max_admitted_cache_age_ms": null,
+        "n": 500,
+        "onset": "planner stops publishing",
+        "pass": true,
+        "zero_bound_ms": 1500
+      },
+      {
+        "class": "missed_release",
+        "detect_budget_ms": 400,
+        "detect_budget_source": "ADR-0033 liveness deadline (3 periods, first tick past it)",
+        "detection": "consumer liveness deadline \u2192 decel ramp begins",
+        "fault_to_detect_ms": {
+          "max": 399,
+          "min": 301,
+          "p50": 347,
+          "p99": 398
+        },
+        "fault_to_zero_ms": {
+          "max": 1399,
+          "min": 1301,
+          "p50": 1347,
+          "p99": 1398
+        },
+        "host_step_p99_ns": 83580,
+        "max_admitted_cache_age_ms": null,
+        "n": 500,
+        "onset": "release frames stop reaching the consumer",
+        "pass": true,
+        "zero_bound_ms": 1400
+      },
+      {
+        "class": "stale_posture_cache",
+        "detect_budget_ms": 5100,
+        "detect_budget_source": "SG-005 TTL 5000 ms + one command period (evaluation-driven gate)",
+        "detection": "gate denies ActuatorMotion (PostureCacheStale)",
+        "fault_to_detect_ms": {
+          "max": 5099,
+          "min": 5000,
+          "p50": 5048,
+          "p99": 5098
+        },
+        "fault_to_zero_ms": {
+          "max": 6399,
+          "min": 6300,
+          "p50": 6348,
+          "p99": 6398
+        },
+        "host_step_p99_ns": 82,
+        "max_admitted_cache_age_ms": 4999,
+        "n": 500,
+        "onset": "last successful posture-cache refresh",
+        "pass": true,
+        "zero_bound_ms": 6500
+      }
+    ],
+    "deployment": {
+      "control_period_ms": 100,
+      "cruise_mps": 0.5,
+      "freshness_window_ms": 200,
+      "missed_periods": 3,
+      "stop_decel_mps2": 0.5
+    },
+    "evidence_class": "HOST-INDICATIVE (virtual-time latencies; host step times are not WCET)",
+    "generator": "tests/ftti_campaign.rs",
+    "seed": 69648564600836632
+  },
+  "git": {
+    "branch": "claude/project-thread-4jsqz3",
+    "commit": "527d372ee6911b9fa3ee38c98b62253c5282c389",
+    "describe": "527d372",
+    "dirty": false
+  },
+  "run_id": "ftti-host-20261221",
+  "timing": [],
+  "videos": []
+}
