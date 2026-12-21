@@ -535,3 +535,49 @@ selection. Provide an absolute KIRRA_DB_PATH for custom units or overrides.
 An unreadable config yields UNKNOWN. With no existing state, the gateway suggests
 kirra.db and the robot/systemd entry points suggest kirra_verifier.sqlite.
 Planning does not open SQLite, migrate data, change units or create directories.
+
+### Before migrating the verifier SQLite database
+
+Run the backup on the old schema before starting the process that performs the
+migration. Use a storage profile with an explicit `bulk_mount` and `bulk_path`
+(see above). For an intentional single-volume backup set `bulk_mount` to `/`.
+On R2, pin the provisioned bulk filesystem UUID if the installation must
+distinguish between devices mounted at `/mnt/ai`. Use a trusted backup account
+with read access to the verifier DB and its WAL, and write access to a
+service-owned bulk directory. Keep the profile and destination under operator
+control. From a checkout:
+
+```sh
+KIRRA_DB_PATH=/var/lib/kirra/kirra_verifier.sqlite \
+  python3 -B robot/doctor/backup_before_migration.py --profile /etc/kirra/storage.json
+```
+
+The robot installer also places the command at
+`/opt/kirra/robot/backup_before_migration.py`. Exit 0 prints the usable snapshot
+path under `<bulk_path>/backups/`. On refusal or backup error, stop the migration
+and read stderr. The command selects the source with the shared storage
+preflight. It measures the snapshot from SQLite pages, includes 1 MiB of
+working headroom, and honors the configured reserve. Optional `--request-bytes N`
+raises the minimum allocation estimate. Concurrent invocations on the same
+destination mount serialize by a nonblocking lock; the second caller can retry.
+Other tools can consume space concurrently. The backup rechecks headroom during
+the copy. Schedule large snapshots around mission I/O and monitor source WAL
+growth while the snapshot reader is open.
+
+The command uses SQLite online backup on a read transaction, closes the copy,
+reopens the standalone file for a full SQLite integrity check and publishes it
+under a unique UTC-stamped name. Published files are private to the backup
+account. Each successful retry produces a separate recovery point. An abrupt
+power loss or forced termination may leave a hidden `.partial-*` directory.
+Use only published snapshots for recovery. Verify application-level ledger
+status separately. This snapshot covers the verifier database; credentials,
+configuration and separate databases follow their own recovery procedures.
+
+For a disposable restore drill, copy the published snapshot to an empty private
+directory, open the copy independently and check SQLite integrity and expected
+application records. Keep the live service pointed at its existing database.
+The automated version exercises a WAL-backed source and a writable restored copy:
+
+```sh
+python3 -B robot/backup_before_migration_test.py -v
+```

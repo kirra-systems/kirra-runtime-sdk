@@ -1949,6 +1949,7 @@ jobs:
           # voice matcher (no OTA/drive overlap), speech-summary capping, and
           # the voice-doctor wrapper against a stub. See docs/diagnostics.md.
           python3 robot/kirra_doctor_test.py
+          python3 -B robot/backup_before_migration_test.py
           # GPU/CUDA doctor module (pure, no GPU): Tegra detection, the CUDA/
           # TensorRT/nvidia-smi classifiers, and the load-bearing Ollama-offload
           # check (resident-on-CPU → WARN, on-GPU → PASS, idle → UNKNOWN) — plus a

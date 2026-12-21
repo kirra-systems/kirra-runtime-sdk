@@ -195,6 +195,7 @@ sudo install -m 0755 "${REPO}/robot/install/verify_deployment.py" \
 sudo install -m 0644 "${REPO}/robot/consumer_config_contract.py" \
                      "${OPT}/robot/consumer_config_contract.py"
 sudo install -m 0644 "${REPO}/robot/doctor/storage_plan.py" "${OPT}/robot/storage_plan.py"
+sudo install -m 0755 "${REPO}/robot/doctor/backup_before_migration.py" "${OPT}/robot/backup_before_migration.py"
 sudo install -m 0644 "${REPO}/robot/install/preflight_consumer_env.py" \
                      "${OPT}/robot/preflight_consumer_env.py"
 for f in first_run_elevated.sh live_loop_elevated.sh steering_bench_elevated.sh; do
