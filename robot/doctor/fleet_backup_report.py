@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from threading import Timer
 
 from storage_plan import inspect
 
@@ -17,26 +18,43 @@ BUNDLE = r"export-([0-9]{8}T[0-9]{6}Z)-[a-z0-9_]{8}"
 ROBOT_ID = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
 
 
-def latest(unit, pattern, user):
-    cmd = ["journalctl", "--no-pager", "--quiet", "-o", "json", "-n", "1", "--grep", pattern]
+def journal_observations(unit, published_pattern, user):
+    # Read the selected unit newest first. On the R2 Jetson, a --grep/-n 1
+    # lookup missed a published path followed by systemd lifecycle messages.
+    prefix = r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)" if user else "^backup: "
+    patterns = [re.compile(p) for p in (published_pattern, prefix, "Failed with result|Failed to start")]
+    hits = [None] * len(patterns)
+    cmd = ["journalctl", "--no-pager", "--quiet", "--reverse", "-o", "json", "--output-fields=MESSAGE"]
     if user:
         cmd.append("--user")
-    row = subprocess.run([*cmd, "-u", unit], capture_output=True, text=True, timeout=15)
-    # With --grep journalctl also exits 1 when a readable journal has no match.
-    if row.returncode == 1 and not row.stdout and not row.stderr:
-        return None
-    row.check_returncode()
-    if not row.stdout.strip():
-        return None
-    event = json.loads(row.stdout)
-    return int(event["__REALTIME_TIMESTAMP"]) // 1000, event["MESSAGE"]
+    with subprocess.Popen([*cmd, "-u", unit], stdout=subprocess.PIPE) as journal:
+        timeout = Timer(15, journal.kill)
+        timeout.start()
+        try:
+            for line in journal.stdout:
+                event = json.loads(line)
+                message = event.get("MESSAGE")
+                if not isinstance(message, str):
+                    continue
+                for index, pattern in enumerate(patterns):
+                    if hits[index] is None and pattern.search(message):
+                        hits[index] = int(event["__REALTIME_TIMESTAMP"]) // 1000, message
+                if all(hits):
+                    break
+            else:
+                # Empty history is valid. A failed or timed-out scan is unknown.
+                if journal.wait() != 0:
+                    raise subprocess.CalledProcessError(journal.returncode, journal.args)
+        finally:
+            timeout.cancel()
+            journal.kill()
+            timeout.join()
+    published, detail, failed = hits
+    return published, last_failure(detail, failed)
 
 
-def last_failure(unit, user):
+def last_failure(detail, failed):
     # Expose a short reason; exception text can contain paths, SSH arguments or secrets.
-    prefix = r"^(ValueError:|OSError:|ConnectionError:|sqlite3\.|subprocess\.)" if user else "^backup: "
-    detail = latest(unit, prefix, user)
-    failed = latest(unit, r"Failed with result|Failed to start", user)
     if failed and (not detail or failed[0] > detail[0] + 10000):
         return {"at_ms": failed[0], "reason": "Service failed"}
     if detail:
@@ -77,18 +95,18 @@ def export_report(profile, limit, unit):
         except OSError:
             pass  # Preserve journal evidence even if the queue cannot be observed.
     # A successful service invocation prints the published path. It survives collection.
-    published = latest(unit, "^" + re.escape(str(queue) + "/") + BUNDLE + "$", False)
+    published, error = journal_observations(unit, "^" + re.escape(str(queue) + "/") + BUNDLE + "$", False)
     if published:
         captures.append(capture_ms(Path(published[1]).name))
     return dict(last_export_ms=max(captures, default=None), queued=queued, capacity=limit,
-                last_error=last_failure(unit, False))
+                last_error=error)
 
 
 def collector_report(robot, archive, unit):
     # The collector logs this exact line after verify() and fsync, before acknowledgement.
     # Merely finding a copied database or manifest on disk is insufficient evidence.
     prefix = "Verified HP copy: " + str(archive.resolve()) + "/"
-    event = latest(unit, "^" + re.escape(prefix) + BUNDLE + "$", True)
+    event, error = journal_observations(unit, "^" + re.escape(prefix) + BUNDLE + "$", True)
     receipt = None
     if event:
         at, message = event
@@ -113,7 +131,7 @@ def collector_report(robot, archive, unit):
         except FileNotFoundError:
             # A removed recovery point cannot substantiate a current recovery claim.
             pass
-    return dict(receipt=receipt, last_error=last_failure(unit, True))
+    return dict(receipt=receipt, last_error=error)
 
 
 def main():
