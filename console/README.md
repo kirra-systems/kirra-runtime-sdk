@@ -142,6 +142,14 @@ python3 -B robot/doctor/fleet_backup_report.py \
   collector --archive "$HOME/kirra-recovery/r2-bench"
 ```
 
+The exporter observer reads its unit's system journal newest first and matches publication
+paths and failure messages in the reporter. This retains available error history on Jetsons
+where a filtered journal query misses older matches. It uses the stock `journalctl`.
+On a Jetson with the PR #1578 deployment kit, install the updated reporter first, then
+remove that kit's **reporter-only** `zz-kirra-1578.conf` drop-in (it pins the old script
+and helper PATH). Reload systemd, run `kirra-backup-exporter-report.service`, and check
+the publication time and error history in Fleet Backups.
+
 Use the actual export service's queue limit for `--max-ready`. Set `--unit` on
 either subcommand for a per-robot unit name. Each invocation replaces only
 `<robot-id>.json` atomically. When the console runs on a different machine,

@@ -86,27 +86,41 @@ test('robot and HP observers through the console read boundary', async t => {
     schema_version: 1, robot_id: id, file: 'verifier.sqlite', file_size_bytes: 7,
     captured_at_utc: new Date(captured).toISOString(),
   }))
-  // Match journalctl's newest matching message, including exit 1 for no matches.
+  // The Jetson's native filtered query can return no records even with a matching
+  // export in the journal. Its unit-scoped reverse stream still has those records.
   await writeFile(path.join(root, 'journalctl'), `#!/usr/bin/env python3
 import json,os,re,sys
 args=sys.argv
-rows=json.loads(os.environ['JOURNAL']).get(args[args.index('-u')+1], [])
-pattern=args[args.index('--grep')+1]
-hits = [r for r in reversed(rows) if re.search(pattern,r['MESSAGE'])][:int(args[args.index('-n')+1])]
-for row in hits:
-    print(json.dumps(row))
-sys.exit(0 if hits else 1)
+unit=args[args.index('-u')+1]
+rows=json.loads(os.environ['JOURNAL']).get(unit, [])
+if '--user' in args:
+    assert unit == 'kirra-hp-collector.service'
+    pattern=args[args.index('--grep')+1]
+    hits=[r for r in reversed(rows) if re.search(pattern,r['MESSAGE'])][:int(args[args.index('-n')+1])]
+    for row in hits: print(json.dumps(row))
+    sys.exit(0 if hits else 1)
+assert unit == 'r2-custom-export.service'
+if '--grep' in args: sys.exit(1)
+assert '--reverse' in args and '-n' not in args
+for row in reversed(rows): print(json.dumps(row))
+sys.exit(int(os.environ['EXPORT_JOURNAL_EXIT']))
 `, { mode: 0o755 })
-  const journal = { 'kirra-verifier-export.service': [
+  const exportUnit = 'r2-custom-export.service'
+  let journalExit = 0
+  const journal = { [exportUnit]: [
     event('backup: bulk: reserve-adjusted budget exceeded', captured - 1000),
     event('Failed with result exit-code', captured - 900),
     event(path.join(queue, bundle), captured + 15000),
+    event(path.join(archive, bundle), captured + 16000),
+    event('Finished export service', captured + 17000),
+    event([98, 105, 110], captured + 18000),
+    { __REALTIME_TIMESTAMP: String((captured + 19000) * 1000) },
   ] }
   const run = (source, ...args) => spawnSync('python3',
     ['-B', robotScript, '--robot-id', id, '--output-dir', path.join(root, source), source, ...args],
     { env: { ...process.env, KIRRA_DB_PATH: path.join(root, 'source.sqlite'),
-      PATH: root + ':' + process.env.PATH, JOURNAL: JSON.stringify(journal) }, encoding: 'utf8' })
-  const exporter = () => run('exporter', '--profile', profile, '--max-ready', '1')
+      PATH: root + ':' + process.env.PATH, EXPORT_JOURNAL_EXIT: String(journalExit), JOURNAL: JSON.stringify(journal) }, encoding: 'utf8' })
+  const exporter = () => run('exporter', '--profile', profile, '--max-ready', '1', '--unit', exportUnit)
   const collector = () => run('collector', '--archive', archive)
   const ok = result => assert.equal(result.status, 0, result.stderr)
   const row = async () => (await backupStatus(root)).robots[0]
@@ -128,7 +142,7 @@ sys.exit(0 if hits else 1)
   const reserve = { at_ms: captured - 1000, reason: 'Storage reserve reached' }
   assert.deepEqual(status.exporter.last_error, reserve)
   assert.deepEqual(status.exporter.error_history, [reserve])
-  journal['kirra-verifier-export.service'].push(
+  journal[exportUnit].push(
     { ...event('Failed with result exit-code', verified), INVOCATION_ID: 'one' },
     { ...event('Failed to start export', verified + 10), INVOCATION_ID: 'one' },
     { ...event('backup: export queue full', verified + 100), _SYSTEMD_INVOCATION_ID: 'two' },
@@ -148,6 +162,21 @@ sys.exit(0 if hits else 1)
   await rm(path.join(archive, bundle), { recursive: true })
   ok(collector())
   assert.equal((await row()).collector.receipt, null)
+  journalExit = 2 // failure after some valid rows is still an incomplete scan
+  assert.equal(exporter().status, 1)
+  assert.equal((await row()).exporter, null)
+  journalExit = 0
+  const originalRows = journal[exportUnit]
+  journal[exportUnit] = []
+  ok(exporter())
+  const empty = (await row()).exporter
+  assert.equal(empty.last_published_ms, null)
+  assert.deepEqual(empty.error_history, [])
+  journal[exportUnit] = originalRows
+  for (let i = 0; i < 10; i++) journal[exportUnit].push(event('backup: export queue full', verified + 1000 + i))
+  ok(exporter())
+  assert.deepEqual((await row()).exporter.error_history.map(e => e.at_ms),
+    Array.from({ length: 8 }, (_, i) => verified + 1009 - i))
   await rm(queue, { recursive: true })
   assert.equal(exporter().status, 1)
   status = await row()
