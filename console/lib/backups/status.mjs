@@ -12,14 +12,22 @@ function parseReport(raw, source, robot, now) {
   if (version !== 1 || robot_id !== robot || reportedSource !== source ||
       !time(observed) || observed > now || !data) return null
   const error = data.last_error
-  if (error !== null && (!time(error?.at_ms) || error.at_ms > observed ||
-      typeof error.reason !== 'string' || !error.reason.trim() || error.reason.length > 160)) return null
+  const validIssue = e => time(e?.at_ms) && e.at_ms <= observed &&
+    typeof e.reason === 'string' && !!e.reason.trim() && e.reason.length <= 160
+  if (error !== null && !validIssue(error)) return null
   const common = { observed_at_ms: observed, last_error: error && { at_ms: error.at_ms, reason: error.reason } }
   if (source === 'exporter') {
     const { last_export_ms: last, queued, capacity } = data
     if ((last !== null && (!time(last) || last > observed)) ||
         (queued !== null && !count(queued)) || !count(capacity) || !capacity) return null
-    return { ...common, last_export_ms: last, queued, capacity }
+    const published = data.last_published_ms ?? null
+    const history = data.error_history === undefined ? (error ? [error] : []) : data.error_history
+    if ((published !== null && (!time(published) || published > observed)) ||
+        !Array.isArray(history) || history.length > 8 || !history.every(validIssue)) return null
+    if ((history[0]?.at_ms !== error?.at_ms || history[0]?.reason !== error?.reason) ||
+        history.some((e, i) => i > 0 && e.at_ms > history[i - 1].at_ms)) return null
+    return { ...common, last_export_ms: last, queued, capacity, last_published_ms: published,
+      error_history: history.map(({ at_ms, reason }) => ({ at_ms, reason })) }
   }
   const r = data.receipt
   if (source === 'restore') {
