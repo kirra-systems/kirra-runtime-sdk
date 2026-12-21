@@ -859,6 +859,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kirra-cycle-record"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kirra-fabric-types"
 version = "0.1.0"
 dependencies = [
@@ -976,6 +984,7 @@ dependencies = [
  "kirra-capture-schema",
  "kirra-contract-channel",
  "kirra-core",
+ "kirra-cycle-record",
  "kirra-fabric-types",
  "kirra-fleet-types",
  "kirra-industrial",
