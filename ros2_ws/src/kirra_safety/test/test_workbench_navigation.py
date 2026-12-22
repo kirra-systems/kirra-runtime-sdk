@@ -211,6 +211,35 @@ def test_spoken_workbench_trip(tmp_path, built_sim, start):
     print(f'start={start}, final=({x:.3f}, {y:.3f}), error={error:.3f} m; {moving} moving steps')
 
 
+def stalled_delivery(monkeypatch, stall):
+    """Hold chosen release frames past their signed expiry before the consumer sees them."""
+    import workbench_sim
+    frames = []
+
+    def split(frame):
+        frames.append(frame)
+        if stall(len(frames)):
+            time.sleep(.25)
+        return workbench_sim_split(frame)
+
+    workbench_sim_split = workbench_sim.split_bound_v3_frame
+    monkeypatch.setattr(workbench_sim, 'split_bound_v3_frame', split)
+    return frames
+
+
+def test_a_late_release_is_refused_and_the_trip_still_finishes(tmp_path, built_sim, monkeypatch):
+    frames = stalled_delivery(monkeypatch, lambda n: n in (3, 6))
+    x, y, error, moving = run_trip(tmp_path, 'Mick, go to the workbench', (0., 4., 0.),
+                                   lambda *_: None)
+    assert len(frames) >= 6 and error <= .25 and moving > 0
+
+
+def test_releases_that_keep_arriving_late_fail_the_trip(tmp_path, built_sim, monkeypatch):
+    stalled_delivery(monkeypatch, lambda n: True)
+    with pytest.raises(RuntimeError, match='arrived after expiry'):
+        run_trip(tmp_path, 'Mick, go to the workbench', (0., 4., 0.), lambda *_: None)
+
+
 @pytest.mark.parametrize('when', ['blocked', 'moving'])
 def test_hold_cancels_trip_through_clear_scans(tmp_path, built_sim, when):
     stop = threading.Event()

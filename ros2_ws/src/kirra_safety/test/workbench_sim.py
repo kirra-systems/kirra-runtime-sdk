@@ -72,6 +72,21 @@ def sidecar(name, addr_var, env):
             proc.terminate()
 
 
+# A signed release expires 200 ms after the verifier mints it
+# (ROS_BOUND_RELEASE_LIFETIME_MS), by the verifier's wall clock. On a stalled CI
+# runner the response can reach the consumer after that: a genuinely late frame.
+# The consumer still refuses it (EXPIRED, 105), and the trip treats that tick as
+# a dropped frame, as the robot would, running the consumer's stop tick instead.
+# Only refusals proved late against the signed expiry are tolerated, and only a few.
+EXPIRED = 105
+MAX_LATE_RELEASES = 8
+
+
+def signed_expiry_ms(payload):
+    # RosBoundCommandPayload layout: issued_at_ms [16:24], expires_at_ms [24:32].
+    return int.from_bytes(payload[24:32], 'little')
+
+
 def simulated_verifier(stack, tmp_path):
     import requests
     from cryptography.hazmat.primitives import serialization
@@ -181,6 +196,7 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
         x, y, yaw = start
         speed = 0.
         proposals = 0
+        late = 0
         at_target = math.dist(start[:2], target) <= n._goal_tol
         destination_identity = (latch['at_ms'], 'destination', latch['seq'])
         holding = False
@@ -225,16 +241,26 @@ def run_trip(tmp_path, transcript, start, observe, *, check_unknown=False,
                 interceptor._on_perception_cap(NS(data=cap))
                 interceptor._perception_cap_time = observed
             deliver_proposal(interceptor, NS(data=envelope))
+            released = False
             if interceptor._pub_release.published:
                 frame = bytes(interceptor._pub_release.published.pop().data)
                 payload, token = split_bound_v3_frame(frame)
-                result = consumer.on_frame_v3(payload, token, time.time_ns()//10**6)
-                assert result.write, result.refusal_code
-                speed = result.linear
-                yaw += result.angular * .1
-                proposals += int(speed > 0)
+                arrived_ms = time.time_ns()//10**6
+                result = consumer.on_frame_v3(payload, token, arrived_ms)
+                if result.write:
+                    released = True
+                    speed = result.linear
+                    yaw += result.angular * .1
+                    proposals += int(speed > 0)
+                else:
+                    assert (result.refusal_code == EXPIRED
+                            and arrived_ms >= signed_expiry_ms(payload)), result.refusal_code
+                    late += 1
+                    if late > MAX_LATE_RELEASES:
+                        raise RuntimeError(f'{late} signed releases arrived after expiry')
             else:
                 assert proposal is None, interceptor._pub_action.published[-1].data
+            if not released:
                 stopped = consumer.on_tick(time.time_ns()//10**6)
                 if stopped.write:
                     speed = stopped.linear
