@@ -577,24 +577,32 @@ mod tests {
     /// envelope, it is required for the loop to run.
     #[test]
     fn the_r2_contract_wheelbase_matches_the_deployed_interceptor_configuration() {
-        // The value in ros2_ws/src/kirra_safety/config/kirra_params.yaml.
-        const DEPLOYED_INTERCEPTOR_WHEELBASE_M: f64 = 0.229;
+        // Read from ros2_ws/src/kirra_safety/config/kirra_params.yaml itself,
+        // not a hand-typed copy of it: a copy here could drift from the file
+        // and the test would keep passing against a value no robot runs.
+        use crate::gateway::deployment_geometry::{yaml_scalar, R2_PARAMS_YAML};
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(R2_PARAMS_YAML);
+        let yaml = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("deployed params file {} unreadable: {e}", path.display()));
+        let deployed_interceptor_wheelbase_m =
+            yaml_scalar(&yaml, "cmd_vel_interceptor", "wheelbase_m")
+                .expect("cmd_vel_interceptor.wheelbase_m in kirra_params.yaml");
         const TOLERANCE_M: f64 = 1e-6; // enforcement_decision.WHEELBASE_TOLERANCE_M
 
         let r2 = contract_for(VehicleClass::R2);
         assert!(
-            (r2.wheelbase_m - DEPLOYED_INTERCEPTOR_WHEELBASE_M).abs() <= TOLERANCE_M,
+            (r2.wheelbase_m - deployed_interceptor_wheelbase_m).abs() <= TOLERANCE_M,
             "r2 contract wheelbase {} does not match the deployed interceptor \
              configuration {} — the live loop would latch a permanent stop",
             r2.wheelbase_m,
-            DEPLOYED_INTERCEPTOR_WHEELBASE_M,
+            deployed_interceptor_wheelbase_m,
         );
 
         // Non-vacuity: the interim class genuinely would NOT have matched, so
         // this test is about agreement rather than about any two floats.
         let courier = contract_for(VehicleClass::Courier);
         assert!(
-            (courier.wheelbase_m - DEPLOYED_INTERCEPTOR_WHEELBASE_M).abs() > TOLERANCE_M,
+            (courier.wheelbase_m - deployed_interceptor_wheelbase_m).abs() > TOLERANCE_M,
             "courier wheelbase now matches the deployed interceptor too, so this \
              test no longer distinguishes the classes"
         );
