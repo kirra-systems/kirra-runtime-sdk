@@ -82,7 +82,7 @@ for (const route of ROUTES) {
       { sensor_id: 'lidar_front', hardware_id: 'test-lidar', reporter_id: 'r2-test',
         reporter_active: true, confidence_score: 0.25, hardware_fault_detected: true, received_at_ms: received },
       { sensor_id: 'wheel_encoders', hardware_id: 'test-encoder', reporter_id: 'r2-test',
-        reporter_active: true, confidence_score: null, hardware_fault_detected: null, received_at_ms: null },
+        reporter_active: true, confidence_score: null, hardware_fault_detected: null, received_at_ms: phase === 'stale' ? null : now },
     ] } })
   })
   try {
@@ -92,8 +92,9 @@ for (const route of ROUTES) {
     const cell = (row, name) => row.getByRole('cell', { name, exact: true }).waitFor({ timeout: 10000 })
     await cell(lidar, 'Fresh')
     await cell(lidar, 'Fault reported')
-    await cell(encoders, 'Awaiting report')
+    await cell(encoders, 'Fresh')
     phase = 'stale'
+    await cell(encoders, 'Awaiting report')
     await cell(lidar, 'Stale')
     phase = 'down'
     await cell(lidar, 'Disconnected')

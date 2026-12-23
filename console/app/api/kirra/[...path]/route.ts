@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { type NextRequest, NextResponse } from 'next/server'
 
 export const runtime = 'nodejs'
@@ -75,6 +76,22 @@ function demo(reqId: string) {
   )
 }
 
+// The R2 can put this one read on a separate TLS listener with an auditor credential.
+async function fetchSensorHealth(origin: string | undefined, file: string | undefined, signal: AbortSignal) {
+  if (!origin || !file) throw new Error('sensor read configuration incomplete')
+  const url = new URL(origin)
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('sensor read requires an HTTPS origin')
+  }
+  const token = (await readFile(file, 'utf8')).trim()
+  if (!token || /\s/.test(token)) throw new Error('invalid sensor auditor credential')
+  url.pathname = '/console/sensor-health'
+  return fetch(url, {
+    method: 'GET', headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+    cache: 'no-store', redirect: 'error', signal,
+  })
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const started = Date.now()
   const reqId = crypto.randomUUID()
@@ -116,12 +133,19 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
   const signal = isStream ? req.signal : AbortSignal.any([req.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)])
 
   try {
-    const upstream = await fetch(`${base}/${rel}${req.nextUrl.search}`, {
-      method: 'GET',
-      headers,
-      cache: 'no-store',
-      signal,
-    })
+    const sensorOrigin = process.env.KIRRA_SENSOR_READ_ORIGIN
+    const auditorFile = process.env.KIRRA_SENSOR_AUDITOR_FILE
+    const dedicatedRead = rel === 'console/sensor-health' && (sensorOrigin || auditorFile)
+    const upstream = dedicatedRead
+      ? await fetchSensorHealth(sensorOrigin, auditorFile, signal)
+      : await fetch(`${base}/${rel}${req.nextUrl.search}`, { method: 'GET', headers, cache: 'no-store', signal })
+
+    if (dedicatedRead && !upstream.ok) {
+      await upstream.body?.cancel()
+      return respond(NextResponse.json({ error: 'sensor health unavailable' }, {
+        status: upstream.status, headers: { 'cache-control': 'no-store' },
+      }), { upstream: upstream.status })
+    }
 
     // SSE: returning the upstream body directly lets the Node runtime buffer
     // text/event-stream, so the browser's EventSource never fires onopen
