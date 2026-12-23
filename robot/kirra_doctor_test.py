@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor import core  # noqa: E402
+from doctor.modules import controller  # noqa: E402
 import rabbit_diag  # noqa: E402
 import kirra_doctor  # noqa: E402
 
@@ -426,6 +428,89 @@ def test_governor_digest_predicate_matches_the_consumer_rule() -> None:
     assert governor_mod.looks_like_pinned_digest(GOOD_DIGEST)
     for bad in ("AB" * 32, "a" * 63, "", None, 42):
         assert not governor_mod.looks_like_pinned_digest(bad), repr(bad)
+
+
+# ---- read-only R2 controller discovery ----------------------------------------
+
+def test_controller_stock_evidence_levels():
+    banner = b"\nFirmware Version: V3.6.5\r\n"
+    enc = bytes.fromhex("ff fb 13 0d") + bytes(16) + b"\x20"
+    identity, caps, _ = controller.identify(banner + controller.VERSION_REPLY + enc * 2)
+    assert identity == "stock V3.6.5" and len(caps) == 2
+    for data in (controller.VERSION_REPLY, enc * 2):
+        assert controller.identify(data)[0] == "stock-compatible (patch unknown)"
+    for data in (b"CH340", enc[:-1] + b"\x00", b"UART 0x0414", b"Firmware Version: V3.6.50\n"):
+        assert controller.identify(data)[0] == "unknown"
+    assert not controller.identify(banner)[1]
+
+
+def test_controller_stock_flash_requires_exact_digest():
+    data = b"Firmware Version: V3.6.5\n".ljust(256 * 1024, b"\xff")
+    with patch.object(controller, "STOCK_SHA", hashlib.sha256(data).hexdigest()):
+        assert controller.identify(data)[:2] == ("stock V3.6.5", [])
+        assert controller.identify(data[:-1] + b"\x00")[0] == "unknown"
+
+
+def test_controller_lab3_pinned_session():
+    pin = "5f97c65be211dcd491c937ca00291f5f5d80edb45a79238d15a4ea0b7e074183"
+    ready = f"CAPS LAB3 boot=4 attempt=2\nREADY LAB3 {pin}\n".encode()
+    samples = b"FEEDBACK WAITING\nSAMPLE 1 66000 0 0 ANCHOR\nSAMPLE 2 107000 0 0 DELTA\n"
+    data = ready + samples
+    identity, caps, evidence = controller.identify(data)
+    assert identity == "LAB3" and len(caps) == 2 and evidence["samples"] == 2
+    assert controller.identify(ready)[1] == ["authenticated READY"]
+    for bad in (samples, data.replace(pin.encode(), b"0"*64), data + b"STOP wrong MAC\n",
+                data + b"Firmware Version: V3.6.5\n", data + ready,
+                data.replace(b"SAMPLE 2", b"SAMPLE 3"), data.replace(b"107000", b"65000")):
+        assert controller.identify(bad)[0] == "unknown"
+
+
+def test_controller_capture_scope_and_cli():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "mcu.tx"
+        path.write_bytes(b"Firmware Version: V3.6.5\r\n")
+        with patch.dict(os.environ, KIRRA_R2_CONTROLLER_CAPTURE=str(path)), patch.object(controller, "live") as live:
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                rc = kirra_doctor.main(["--module", "controller", "--json"])
+            m = json.loads(stdout.getvalue())["modules"][0]
+            assert rc == 0 and m["metadata"]["scope"] == "saved capture"
+            assert m["metadata"]["untested_capabilities"] == ["motor actuation", "steering"]
+            path.unlink()
+            os.mkfifo(path)
+            assert controller.run({"env": os.environ})["details"][0]["status"] == "UNKNOWN"
+            live.assert_not_called()
+
+
+def test_controller_live_owner_and_evidence():
+    ctx = {"env": {}, "robot_env": {}}
+    stock = ("stock consumer", 123, 1, 456, 1, 2)
+    with patch.object(controller, "owner", return_value=None):
+        assert controller.run(ctx)["metadata"]["firmware"] == "unknown"
+    with patch.object(controller, "owner", return_value=stock), patch.object(controller, "stock_rx", return_value=True), \
+            patch.object(controller, "run_cmd", side_effect=[(0, "a"*32, ""), (0, "Firmware Version: V3.6.5", "")]):
+        assert controller.run(ctx)["metadata"]["firmware"] == "stock V3.6.5"
+    with patch.object(controller, "owner", side_effect=[stock, None]), patch.object(controller, "stock_rx", return_value=True), \
+            patch.object(controller, "run_cmd", return_value=(1, "", "")):
+        assert controller.run(ctx)["metadata"]["firmware"] == "unknown"
+
+
+def test_controller_live_bridge_requires_advancing_session():
+    pin = sorted(controller.LAB3)[0]
+    ready = f"CAPS LAB3 boot=3 attempt=2\nREADY LAB3 {pin}\n".encode()
+    first = ready + b"SAMPLE 1 66 0 0 ANCHOR\n"
+    second = first + b"SAMPLE 2 41066 0 0 DELTA\n"
+    who = ("LAB3 bench bridge", 1234, 10, 456, 1, 2)
+    with patch.object(controller, "owner", return_value=who), \
+            patch.object(controller, "active_log", return_value="attempt-2.log"), \
+            patch.object(time, "sleep"), \
+            patch.object(Path, "read_bytes", return_value=b"lab3_bridge\0/dev/myserial\x003\x002\0"):
+        for before, after, valid in ((first, second, True), (second, second, False),
+                                     (ready, first, False), (first, second.replace(b"attempt=2", b"attempt=3"), False)):
+            with patch.object(controller, "regular_bytes", side_effect=[before, after]):
+                identity, caps, _ = controller.live("/dev/myserial")
+                assert (identity == "LAB3") == valid
+                assert bool(caps) == valid
 
 
 def _run_all() -> int:
