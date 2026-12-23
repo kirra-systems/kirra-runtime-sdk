@@ -194,3 +194,40 @@ milliseconds. Use null for an unavailable observation's data. Use null or
 `{"at_ms": ..., "reason": "short operator-facing reason"}` for the last error.
 Only ship sanitized reasons. Use separate trusted output paths for robot
 observations and destination receipts.
+
+### Controller identity and encoder health on Live Fleet
+
+Set `KIRRA_CONTROLLER_REPORT_DIR` on the console server to a private, absolute
+directory of per-robot JSON reports. The same-origin GET /api/fleet-controllers
+uses the Live Fleet access boundary. Give the publisher write access and the
+console read access. Run the observer alongside the serial owner on the Jetson.
+For a console on another host, mount the report directory or deliver the small
+JSON files atomically into its directory; keep both host clocks synchronized.
+Never point this directory at firmware, provision records or bench build trees.
+
+For the R2, these commands use the recorded physical capture, then start a
+passive observer for subsequent LAB3 sessions. Run from the branch checkout
+as the bridge user. Supply the MCU label from the board's commissioning record.
+Omitting it on an unconfigured robot displays “MCU unknown”.
+
+```bash
+dir="$HOME/.local/state/kirra/controllers"
+bench="$HOME/kirra-pr1583-bridge-izju1bc2"
+python3 robot/controller_report.py --output-dir "$dir" --robot-id r2-bench \
+  --mcu STM32F103 --doctor-report "$bench/doctor-live.json" \
+  --bridge-log "$bench/attempt-3.log"
+python3 robot/controller_report.py --output-dir "$dir" --robot-id r2-bench --watch
+```
+
+Doctor supplies the firmware identity and observed capabilities. A receipt from
+an earlier run, including a saved live Doctor result, always starts with
+unobserved health. For an active LAB3 bench bridge, the observer checks the
+port holder, session, pinned READY and advancing encoder samples. The interval
+mean and longest completed gap cover the displayed session sample count and
+use the bridge's host arrival timestamps. Report age uses the last sample's
+log-write time. A 250 ms report silence is stale while an observer heartbeat
+is fresh. Closing the bridge clears live health; a missing observer heartbeat
+expires after one second. The last identity and measured window stay visible.
+The panel polls twice a second while configured. These times describe operator
+telemetry; the panel cannot authorize motion. Stock Doctor observations can
+supply identity and capabilities; this observer monitors live cadence for LAB3.

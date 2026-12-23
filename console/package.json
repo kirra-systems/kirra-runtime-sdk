@@ -9,7 +9,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.mjs",
-    "test:contract": "node --test lib/world/*.test.mjs lib/backups/*.test.mjs"
+    "test:contract": "node --test lib/world/*.test.mjs lib/backups/*.test.mjs lib/controllers/*.test.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

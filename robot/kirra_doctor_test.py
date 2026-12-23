@@ -513,6 +513,37 @@ def test_controller_live_bridge_requires_advancing_session():
                 assert bool(caps) == valid
 
 
+def test_controller_report_observer_tracks_held_silence_and_close():
+    import controller_report
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "attempt-3.log"
+        port = Path(tmp) / "port"
+        pid = os.getpid()
+        proc = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        who = ("LAB3 bench bridge", pid, int(proc[1]), int(proc[19]), 1, 2)
+        pin = sorted(controller.LAB3)[0]
+        log.write_text(f"CAPS LAB3 boot=3 attempt=3\nREADY LAB3 {pin}\n"
+                       "SAMPLE 1 1000 0 0 ANCHOR\nSAMPLE 2 42000 0 0 DELTA\n")
+        session = controller.bridge_session(log.read_bytes())
+        rows = []
+        with port.open("w") as handle:
+            def advance(_):
+                if len(rows) == 1:
+                    with log.open("a") as stream:
+                        stream.write("SAMPLE 3 85000 0 0 DELTA\n")
+                elif len(rows) == 3:
+                    handle.close()
+            with patch.object(controller, "owner", return_value=who), \
+                    patch.object(controller, "live", return_value=("LAB3", ["authenticated READY"], session)), \
+                    patch.object(controller, "active_log", return_value=log), patch.object(time, "sleep", advance):
+                controller_report.follow(port, rows.append)
+        assert [r["monitoring"] for r in rows] == [True, True, True, False]
+        assert rows[1]["window"] == {"reports": 3, "mean_ms": 42, "max_ms": 43}
+        assert rows[1]["last_report_ms"] == rows[2]["last_report_ms"]
+        assert rows[-1]["last_report_ms"] is None and rows[-1]["session"]["digest"] == pin
+
+
 def _run_all() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     print("kirra_doctor host tests (no hardware):")
