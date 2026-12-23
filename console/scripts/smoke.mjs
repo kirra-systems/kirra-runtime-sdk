@@ -215,6 +215,33 @@ for (const route of ROUTES) {
   }
 }
 
+// A phone that loses the feed must retire live metrics on its own clock.
+{
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  let disconnected = false
+  await page.route('**/api/fleet-compute', route => disconnected ? route.abort() : route.fulfill({
+    json: { configured: true, robots: [{ robot_id: 'compute-test', model: 'Orin NX',
+      bootloader: '36.4.3', l4t: '36.4.3', jetpack: null, slot: 'A', health: 'Fresh',
+      age_ms: 2500, remaining_ms: 2500, metrics: { gpu_pct: 0, power_w: 8.72 } }] }
+  }))
+  try {
+    await page.goto(`http://127.0.0.1:${PORT}/live`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('section').filter({ has: page.getByText('compute-test', { exact: true }) }).last()
+    await row.getByText('Fresh', { exact: true }).waitFor()
+    await row.getByText(/GPU usage 0%/).waitFor()
+    disconnected = true
+    await row.getByText('Stale', { exact: true }).waitFor({ timeout: 8000 })
+    await row.getByText('Orin NX').waitFor()
+    await row.getByText(/Bootloader 36.4.3.*slot A/).waitFor()
+    if (await row.getByText(/GPU usage/).count()) throw Error('Stale GPU reading remained visible')
+    console.log('✓ compute panel: idle GPU, stale during feed loss, retained model and firmware')
+  } catch (error) {
+    failures.push({ route: 'live/fleet-compute', errs: [error.message] })
+  } finally {
+    await page.close()
+  }
+}
+
 // Quick-nav keyboard flow: type, Enter, land on the target route.
 {
   const page = await browser.newPage({ viewport: { width: 1600, height: 950 } })

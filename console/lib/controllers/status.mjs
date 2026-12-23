@@ -1,6 +1,4 @@
-import { constants } from 'node:fs'
-import { open, readdir } from 'node:fs/promises'
-import path from 'node:path'
+import { readReports } from '../fleet/read-reports.mjs'
 
 const timestamp = t => Number.isSafeInteger(t) && t > 0
 const shortText = s => typeof s === 'string' && s.length > 0 && s.length <= 100
@@ -38,25 +36,6 @@ export function summarize(raw, id, now) {
     remaining_ms: monitored ? 1000 - (now - raw.heartbeat_ms) : 0 }
 }
 
-export async function controllerStatus(root, now = Date.now()) {
-  if (!root) return { configured: false, robots: [] }
-  if (!path.isAbsolute(root)) throw new Error('Expected absolute controller report directory')
-  const robots = []
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isFile() || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.json$/.test(entry.name)) continue
-    const id = entry.name.slice(0, -5)
-    let file
-    try {
-      file = await open(path.join(root, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      const stat = await file.stat()
-      if (!stat.isFile() || stat.size > 8192) continue
-      const buf = Buffer.alloc(8193)
-      const { bytesRead } = await file.read(buf)
-      if (bytesRead !== stat.size) continue
-      const row = summarize(JSON.parse(buf.toString('utf8', 0, bytesRead)), id, now)
-      if (row) robots.push(row)
-    } catch { /* An incomplete or unreadable report supplies no evidence. */ }
-    finally { await file?.close() }
-  }
-  return { configured: true, robots: robots.sort((a,b) => a.robot_id.localeCompare(b.robot_id)) }
+export function controllerStatus(root, now = Date.now()) {
+  return readReports(root, summarize, now)
 }

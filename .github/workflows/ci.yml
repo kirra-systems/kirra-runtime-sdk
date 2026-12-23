@@ -1955,6 +1955,7 @@ jobs:
           # check (resident-on-CPU → WARN, on-GPU → PASS, idle → UNKNOWN) — plus a
           # bounded, never-FAIL live run on a GPU-less host. See robot/doctor/modules/gpu.py.
           python3 robot/gpu_doctor_test.py
+          python3 robot/compute_report_test.py
           # Kirra World camera-memory pre-flight (pure checks + a bounded live run
           # on a host with nothing installed). See robot/doctor/modules/world.py.
           python3 robot/world_doctor_test.py
