@@ -41,7 +41,18 @@ fn serve(mut stream: TcpStream, limiter: &mut RateLimiter, resolver: &Destinatio
         Err(status) => return respond_error(&mut stream, status),
     };
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => respond(&mut stream, "200 OK", "{\"status\":\"ok\"}"),
+        ("GET", "/health") => {
+            let health = kirra_core::service_health::ServiceHealth::new(
+                "ok",
+                "occy",
+                env!("CARGO_PKG_VERSION"),
+            );
+            respond(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!(health).to_string(),
+            )
+        }
         ("POST", "/plan") => {
             if !limiter.admit(now_ms()) {
                 return respond(
@@ -77,6 +88,7 @@ fn serve(mut stream: TcpStream, limiter: &mut RateLimiter, resolver: &Destinatio
 }
 
 fn main() {
+    let _ = kirra_core::service_health::running_build_id();
     let addr = std::env::var("KIRRA_PLANNER_ADDR").unwrap_or_else(|_| "127.0.0.1:8100".to_string());
     if let Err(e) = enforce_bind_policy(&addr, allow_nonlocal_from_env()) {
         eprintln!("planner_service: {e}");

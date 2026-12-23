@@ -40,7 +40,7 @@ license-file = "../../COPYRIGHT"
 publish = false  # proprietary (see COPYRIGHT) — not for crates.io
 
 [dependencies]
-kirra-core = { path = "../kirra-core" }
+kirra-core = { path = "../kirra-core", features = ["service-health"] }
 kirra-planner = { path = "../kirra-planner" }
 # The lean slow-loop CHECKER (no ROS/tokio): the planner sidecar reports
 # KIRRA's verdict + narration reason on every proposal it serves.

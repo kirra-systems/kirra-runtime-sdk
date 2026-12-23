@@ -52,7 +52,7 @@ use kirra_verifier::standby_monitor::{
 };
 use kirra_verifier::verifier::{
     request_transport_is_secure, validate_client_identity_headers, AppState, BackupExport,
-    FlapStatus, FleetPosture, HealthResponse, NodeTrustState, PostureStreamEvent, RegisteredNode,
+    FlapStatus, FleetPosture, NodeTrustState, PostureStreamEvent, RegisteredNode,
     VerifierOperationMode,
 };
 
@@ -408,6 +408,7 @@ struct CausalLogQuery {
 /// end, forfeiting the clean-exit path. `shutdown_timeout` abandons anything
 /// still wedged after the grace window and the process exits cleanly.
 fn main() {
+    let _ = kirra_core::service_health::running_build_id();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

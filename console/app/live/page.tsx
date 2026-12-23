@@ -1,5 +1,6 @@
 'use client'
 
+import { FleetSoftwarePanel } from '@/components/ui/fleet-software-panel'
 import { FleetComputePanel } from '@/components/ui/fleet-compute-panel'
 import { FleetControllersPanel } from '@/components/ui/fleet-controllers-panel'
 import { FleetBackupsPanel } from '@/components/ui/fleet-backups-panel'
@@ -119,6 +120,7 @@ export default function LivePage() {
 
       <SensorHealthPanel />
       <FleetComputePanel robotIds={source === 'live' ? fleet.map(n => n.node_id) : []} />
+      <FleetSoftwarePanel />
       <FleetControllersPanel robotIds={source === 'live' ? fleet.map(n => n.node_id) : []} />
       <FleetBackupsPanel robotIds={source === 'live' ? fleet.map(n => n.node_id) : []} />
 
