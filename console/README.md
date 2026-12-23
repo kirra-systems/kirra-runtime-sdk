@@ -231,3 +231,32 @@ expires after one second. The last identity and measured window stay visible.
 The panel polls twice a second while configured. These times describe operator
 telemetry; the panel cannot authorize motion. Stock Doctor observations can
 supply identity and capabilities; this observer monitors live cadence for LAB3.
+
+### Live Fleet compute
+
+Set `KIRRA_COMPUTE_REPORT_DIR` on the console to an absolute, readable directory
+of local reports, with one trusted publisher per robot ID. On the Jetson,
+run the publisher as the normal login user. For example, from the checkout:
+
+```sh
+state="$HOME/.local/state/kirra-compute"
+mkdir -p -m 700 "$state"
+sudo nvbootctrl dump-slots-info > "$state/this-boot.txt"
+python3 robot/compute_report.py --robot-id r2-bench --output-dir "$state" \
+  --boot-info-file "$state/this-boot.txt" --watch
+```
+
+Refresh the optional slot dump after each reboot. Without the file, the reporter
+tries the read-only command with its own permissions. Model and L4T come from
+device-tree and the NVIDIA release file. Bootloader and JetPack are displayed
+only when observed. Health values come from new tegrastats lines, including
+instantaneous input power and shared host RAM. A zero GPU reading is valid.
+The panel reports sample freshness, independent of controller or fleet posture.
+
+For an isolated R2 acceptance test, start a second console from this checkout
+with the same compute report directory and a separate loopback port. With no
+continuous compute reporter writing to the test directory, run
+`robot/test_compute_bench.py` as shown by its `--help`. The test publishes an
+actual sample, checks it through the API, waits for expiry and compares the
+retained model, L4T release, bootloader and slot. It leaves the last report on
+disk. Start the reporter with `--watch` afterwards for continuing observations.
