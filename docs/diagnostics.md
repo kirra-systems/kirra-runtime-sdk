@@ -230,3 +230,29 @@ worst-of aggregation, exit-code mapping, isolation (raise + timeout),
 recommended-action derivation, selection (default/`--all`/explicit/unknown),
 speech capping, the voice-wrapper exit mapping against a stub script, and the
 diagnostic-phrase matcher (including OTA/drive non-overlap).
+
+### R2 controller discovery
+
+Run `python3 robot/kirra_doctor.py --module controller --verbose` from a ROS-sourced
+shell on the Jetson (domain 28 on the commissioning R2). This opt-in module observes
+the owner of the configured motor port. An idle port, a USB adapter identity,
+an inactive ROS publisher, or conflicting evidence produces UNKNOWN. The module
+never opens the UART or sends a query. It does not change the devices module's
+independent serial-ownership verdict.
+
+* **Stock:** Doctor looks for the exact firmware banner in the current consumer
+  invocation alongside fresh receiver diagnostics. Fresh, advancing diagnostics from the stock consumer can establish
+  four-channel encoder reception on their own. The stock version query encodes
+  only major and minor; without patch-level evidence the version stays unknown.
+* **LAB3:** During a physical bench capture, Doctor looks for the active bridge's
+  pinned READY and consecutive samples advancing in the parent harness's open log.
+  These are observations of the bridge's verification. The bridge retains the keys.
+  Run discovery from a second SSH session during streaming. If the bench closes
+  before discovery finishes, use its saved attempt log.
+* **Saved evidence:** Set `KIRRA_R2_CONTROLLER_CAPTURE` to a regular file containing
+  stock board TX bytes, the pinned 256 KiB stock V3.6.5 readback, or one physical
+  LAB3 bridge attempt log. Doctor labels the entire result **saved capture**. Choose
+  evidence from the intended board; files do not establish its current state.
+
+JSON metadata includes the evidence scope, firmware, observed capabilities, and
+untested actuation functions. A parked-wheel report establishes reception only.
