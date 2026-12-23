@@ -73,7 +73,18 @@ fn serve(
         Err(status) => return respond_error(&mut stream, status),
     };
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => respond(&mut stream, "200 OK", "{\"status\":\"ok\"}"),
+        ("GET", "/health") => {
+            let health = kirra_core::service_health::ServiceHealth::new(
+                "ok",
+                "mick",
+                env!("CARGO_PKG_VERSION"),
+            );
+            respond(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!(health).to_string(),
+            )
+        }
         ("POST", "/intent") => match serde_json::from_slice::<IntentRequest>(&req.body) {
             Ok(r) => match svc.handle_text_with_clock(&r, now_ms) {
                 // The accepted slice embeds verbatim — validated as a
@@ -197,6 +208,7 @@ fn serve(
 }
 
 fn main() {
+    let _ = kirra_core::service_health::running_build_id();
     let addr = std::env::var("KIRRA_MICK_ADDR").unwrap_or_else(|_| "127.0.0.1:8102".to_string());
     if let Err(e) = enforce_bind_policy(&addr, allow_nonlocal_from_env()) {
         eprintln!("mick_service: {e}");

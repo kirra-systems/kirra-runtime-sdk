@@ -9,7 +9,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "smoke": "node --test scripts/sensor-ingress.test.mjs && node scripts/smoke.mjs",
-    "test:contract": "node --test lib/world/*.test.mjs lib/backups/*.test.mjs lib/controllers/*.test.mjs lib/compute/*.test.mjs"
+    "test:contract": "node --test lib/world/*.test.mjs lib/backups/*.test.mjs lib/controllers/*.test.mjs lib/compute/*.test.mjs lib/software/*.test.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

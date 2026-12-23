@@ -23,6 +23,7 @@ license-file = "../../COPYRIGHT"
 publish = false  # proprietary (see COPYRIGHT) — not for crates.io
 
 [features]
+service-health = ["dep:sha2"]
 # Off by default so the shipping crate stays serde-only for the consumers that only
 # need the foundation (the planner, the lane map, parko, the governor-service). The
 # `capture` module's JSONL writer pulls tokio + serde_json + tracing + the wire schema;

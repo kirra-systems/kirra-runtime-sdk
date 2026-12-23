@@ -20,6 +20,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "service-health")]
+pub mod service_health;
+
 /// The FROZEN kinematics-contract talisman — the deterministic vehicle flight-envelope
 /// safety contract (`EnforceAction` / `DenyCode` / `VehicleKinematicsContract` /
 /// `validate_vehicle_command`). Relocated here verbatim (de-monolith Stage 3); re-exported

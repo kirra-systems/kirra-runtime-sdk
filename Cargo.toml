@@ -109,7 +109,7 @@ postgres = ["kirra-persistence/postgres"]
 # feature pulls the relocated perception_monitor/kinematics_sim/capture modules' writer
 # deps (de-monolith Stage 7) so `crate::capture` / `crate::kinematics_sim` /
 # `crate::gateway::perception_monitor` keep resolving as thin re-export shims.
-kirra-core = { path = "crates/kirra-core", features = ["capture"] }
+kirra-core = { path = "crates/kirra-core", features = ["capture", "service-health"] }
 # ADR-0035 Stage 0a (de-monolith): the command-classification policy types
 # (`OperationalCommand` + `classify_http_command`) live in this zero-dependency
 # leaf crate; `crate::gateway::policy` is a re-export shim so existing paths are

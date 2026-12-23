@@ -6,6 +6,7 @@
 // root re-export (`use fleet::*`) lets build_app/tests name them unqualified.
 
 use super::*;
+use kirra_core::service_health::ServiceHealth;
 
 #[derive(Deserialize)]
 pub(crate) struct PostureStreamQuery {
@@ -73,27 +74,25 @@ pub(crate) async fn system_posture_stream(
         .into_response()
 }
 
-pub(crate) async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok".to_string(),
-    })
+fn verifier_health(status: &'static str) -> Json<ServiceHealth> {
+    Json(ServiceHealth::new(
+        status,
+        "kirra-verifier",
+        env!("CARGO_PKG_VERSION"),
+    ))
+}
+
+pub(crate) async fn health() -> Json<ServiceHealth> {
+    verifier_health("ok")
 }
 
 pub(crate) async fn ready(State(svc): State<Arc<ServiceState>>) -> impl IntoResponse {
     // SAFETY: SG-HA-3 — lightweight health probe off the worker pool via read replica.
     match svc.app.store.call_read(|store| store.health_check()).await {
-        Ok(Ok(())) => (
-            StatusCode::OK,
-            Json(HealthResponse {
-                status: "ready".to_string(),
-            }),
-        )
-            .into_response(),
+        Ok(Ok(())) => (StatusCode::OK, verifier_health("ready")).into_response(),
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(HealthResponse {
-                status: "db_unavailable".to_string(),
-            }),
+            verifier_health("db_unavailable"),
         )
             .into_response(),
     }
