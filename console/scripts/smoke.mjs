@@ -82,7 +82,7 @@ for (const route of ROUTES) {
       { sensor_id: 'lidar_front', hardware_id: 'test-lidar', reporter_id: 'r2-test',
         reporter_active: true, confidence_score: 0.25, hardware_fault_detected: true, received_at_ms: received },
       { sensor_id: 'wheel_encoders', hardware_id: 'test-encoder', reporter_id: 'r2-test',
-        reporter_active: true, confidence_score: null, hardware_fault_detected: null, received_at_ms: null },
+        reporter_active: true, confidence_score: null, hardware_fault_detected: null, received_at_ms: phase === 'stale' ? null : now },
     ] } })
   })
   try {
@@ -92,8 +92,9 @@ for (const route of ROUTES) {
     const cell = (row, name) => row.getByRole('cell', { name, exact: true }).waitFor({ timeout: 10000 })
     await cell(lidar, 'Fresh')
     await cell(lidar, 'Fault reported')
-    await cell(encoders, 'Awaiting report')
+    await cell(encoders, 'Fresh')
     phase = 'stale'
+    await cell(encoders, 'Awaiting report')
     await cell(lidar, 'Stale')
     phase = 'down'
     await cell(lidar, 'Disconnected')
@@ -181,6 +182,34 @@ for (const route of ROUTES) {
     console.log('✓ fleet backups: receipt age, stale queue, last error and missing robot report')
   } catch (error) {
     failures.push({ route: 'live/fleet-backups', errs: [error.message] })
+  } finally {
+    await page.close()
+  }
+}
+
+// A closed bridge keeps its commissioned identity and last measured window.
+{
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  let health = 'Receiving'
+  await page.route('**/api/fleet-controllers', route => route.fulfill({ json: { configured: true, robots: [{
+    robot_id: 'controller-test', mcu: 'STM32F103', firmware: 'LAB3', source: 'live bridge',
+    verified_ms: Date.UTC(2026, 0, 2), health, remaining_ms: health === 'Unobserved' ? 0 : 900,
+    age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated READY'],
+    session: { boot: 3, attempt: 3, digest: 'e4'.repeat(32) }, window: { reports: 101, mean_ms: 40.85, max_ms: 41.03 },
+  }] } }))
+  try {
+    await page.goto(`http://127.0.0.1:${PORT}/live`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('section').filter({ has: page.getByText('controller-test', { exact: true }) }).last()
+    for (const state of ['Receiving', 'Stale', 'Unobserved']) {
+      health = state
+      await row.getByText(state, { exact:true }).waitFor({ timeout:5000 })
+    }
+    await row.getByText(/STM32F103.*commissioned/).waitFor()
+    await row.getByText(/101 reports.*40.85 ms.*41.03 ms/).waitFor()
+    if (await row.getByText(/Report age at observation/).count()) throw Error('Closed bridge showed a live age')
+    console.log('✓ controller panel: receiving, stale, closed with retained identity')
+  } catch (error) {
+    failures.push({ route: 'live/fleet-controllers', errs: [error.message] })
   } finally {
     await page.close()
   }

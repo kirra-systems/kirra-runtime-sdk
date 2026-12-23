@@ -25,11 +25,33 @@ Set in `console/.env.local` (dev) or the process environment (prod).
 
 ## R2 sensor health on Live Fleet
 
-In the server build, the panel polls `GET /console/sensor-health` through the
-existing proxy every two seconds. Point `KIRRA_API_URL` at a reachable private
-HTTPS read ingress that forwards this exact GET and its bearer. Use an auditor
-credential in the server-side bearer setting and protect the console with
-operator login. The sensor reporter remains a write-only principal.
+The panel polls the server proxy every two seconds. For the R2 split-ingress
+deployment, keep the main verifier URL and give the console its own auditor
+credential for the sensor read. For a systemd-managed console, add the following
+to the console service's `[Service]` section, then daemon-reload and restart the
+console. The credential is delivered read-only to the service user.
+
+```ini
+Environment=KIRRA_API_URL=http://127.0.0.1:8090
+Environment=KIRRA_SENSOR_READ_ORIGIN=https://127.0.0.1:8445
+LoadCredential=r2-console-auditor:/etc/kirra/credentials/r2-console-auditor
+Environment=KIRRA_SENSOR_AUDITOR_FILE=%d/r2-console-auditor
+Environment=NODE_EXTRA_CA_CERTS=/etc/kirra/r2-report-ca.pem
+```
+
+For other launchers, set the same environment variables before launching Node
+and point `KIRRA_SENSOR_AUDITOR_FILE` at a private file readable by the console.
+Only the exact sensor-health GET uses this HTTPS origin and bearer. Configure
+both sensor settings together. An incomplete configuration or a failed read
+shows Disconnected. Omitting both settings keeps the existing single-verifier
+deployment. Protect the console with operator login and keep the sensor
+reporter's write credential separate.
+
+Verify via the console's own listener (port 3184 on the R2 bench):
+
+```sh
+curl -fsS http://127.0.0.1:3184/api/kirra/console/sensor-health
+```
 
 This snapshot covers the dedicated R2 SQLite verifier. A receipt five seconds
 old is labeled **Stale**. Receipt age uses verifier time plus elapsed time at
