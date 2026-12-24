@@ -350,7 +350,7 @@ fn strip_address(n: &str) -> &str {
 }
 
 /// Tiny, explicit fixed-reply table — the whole utterance must be one of
-/// these. Deliberately NOT a rule-based chatbot: three social niceties whose
+/// these. Deliberately NOT a rule-based chatbot: a few social niceties whose
 /// answers cannot be wrong, nothing that claims state.
 #[must_use]
 pub fn fast_route(text: &str) -> Option<&'static str> {
@@ -358,6 +358,11 @@ pub fn fast_route(text: &str) -> Option<&'static str> {
         "hello" | "hi" | "hey" => Some("Hello."),
         "thank you" | "thanks" => Some("You're welcome."),
         "goodbye" | "bye" => Some("Goodbye."),
+        // Modelled, this one came back as "all systems are online": a status
+        // claim nobody checked.
+        "how are you" | "how are you today" | "how are you doing" | "how's it going" => {
+            Some("Ready to talk, thanks for asking.")
+        }
         _ => None,
     }
 }
@@ -837,6 +842,239 @@ pub fn identity_route(text: &str, retains_history: bool) -> Option<&'static str>
 }
 
 // ---------------------------------------------------------------------------
+// Deterministic live-state route
+// ---------------------------------------------------------------------------
+//
+// Asked its battery level through this prompt, llama3.2:3b answered "87%",
+// and asked what was in front of it, "a wall about 3 feet away" — repeatedly,
+// despite "never invent sensor readings or robot state". This service is
+// given no live state at all, so every such answer is invented. The common
+// questions are therefore answered from a constant; the prompt remains the
+// second line for phrasings missed here.
+
+/// The one honest answer to a live-state question on this surface.
+pub const LIVE_STATE_REPLY: &str =
+    "I can't check the robot's sensors or status from this chat, so I'd only be guessing.";
+
+/// Whole-utterance live-state questions, after [`strip_address`] and
+/// [`strip_when`].
+const LIVE_STATE_FORMS: &[&str] = &[
+    "what do you see",
+    "what can you see",
+    "what are you seeing",
+    "what are you looking at",
+    "do you see anything",
+    "do you see me",
+    "can you see",
+    "can you see anything",
+    "can you see me",
+    "see anything",
+    "describe the room",
+    "describe your surroundings",
+    "status report",
+    "give me a status report",
+    "see me",
+    "what's in front of you",
+    "what is in front of you",
+    "is anything in front of you",
+    "is there anything in front of you",
+    "is something in front of you",
+    "is there something in front of you",
+    "is anyone in front of you",
+    "what's around you",
+    "what is around you",
+    "is anyone there",
+    "is anybody there",
+    "who is in the room",
+    "who's in the room",
+    "how much charge do you have",
+    "how much battery do you have",
+    "how much power do you have",
+    "how charged are you",
+    "how hot are you",
+    "how fast are you going",
+    "how fast are you moving",
+    "how fast are you driving",
+    "are you moving",
+    "are you charging",
+    "are you charged",
+    "are you stopped",
+    "do you need charging",
+    "do you need to charge",
+    "where are you",
+    "why did you stop",
+    "why have you stopped",
+    "why are you stopped",
+    "why aren't you moving",
+];
+
+/// Openings that ASK FOR a reading of "your <thing>". "How does your …" and
+/// "tell me about your …" are absent: those ask how something works, which
+/// the model may answer.
+const LIVE_STATE_OPENINGS: &[&str] = &[
+    "what's your ",
+    "what is your ",
+    "what are your ",
+    "how is your ",
+    "how's your ",
+    "how are your ",
+    "how full is your ",
+    "how hot is your ",
+    "is your ",
+    "are your ",
+    "are all your ",
+    "are all of your ",
+    "tell me your ",
+    "check your ",
+];
+
+const LIVE_STATE_THINGS: &[&str] = &[
+    "battery",
+    "batteries",
+    "charge",
+    "power",
+    "voltage",
+    "temperature",
+    "speed",
+    "position",
+    "location",
+    "status",
+    "sensors",
+    "camera",
+    "cameras",
+    "lidar",
+    "motors",
+    "wheels",
+    "systems",
+];
+
+/// The only words that may surround the thing. Anything else ("your camera
+/// made of", "your top speed") is a question about it, not for a reading.
+const LIVE_STATE_FILLER: &[&str] = &[
+    "current",
+    "level",
+    "percentage",
+    "reading",
+    "readings",
+    "status",
+    "temperature",
+    "life",
+    "like",
+    "at",
+    "doing",
+    "holding",
+    "up",
+    "ok",
+    "okay",
+    "good",
+    "fine",
+    "working",
+    "online",
+    "on",
+    "running",
+    "low",
+    "full",
+    "dead",
+    "charged",
+    "hot",
+];
+
+/// Remove trailing "when" and tag words that do not change the question.
+fn strip_when(n: &str) -> &str {
+    let mut rest = n;
+    while let Some(next) = [
+        " right now",
+        " at the moment",
+        " currently",
+        " now",
+        " today",
+        " left",
+        " remaining",
+        " mick",
+        " please",
+    ]
+    .iter()
+    .find_map(|t| rest.strip_suffix(t))
+    {
+        rest = next;
+    }
+    rest
+}
+
+/// Fixed answer for a question about the robot's live state — or `None` to
+/// let the model handle it. Zero model calls on a hit.
+#[must_use]
+pub fn live_state_route(text: &str) -> Option<&'static str> {
+    let normalized = light_normalize(&text.replace('\u{2019}', "'"));
+    let n = strip_when(strip_address(&normalized));
+    if LIVE_STATE_FORMS.contains(&n) {
+        return Some(LIVE_STATE_REPLY);
+    }
+    let rest = LIVE_STATE_OPENINGS
+        .iter()
+        .find_map(|open| n.strip_prefix(open))?;
+    let names_a_thing = rest
+        .split_whitespace()
+        .any(|w| LIVE_STATE_THINGS.contains(&w));
+    let only_a_reading = rest
+        .split_whitespace()
+        .all(|w| LIVE_STATE_THINGS.contains(&w) || LIVE_STATE_FILLER.contains(&w));
+    (names_a_thing && only_a_reading).then_some(LIVE_STATE_REPLY)
+}
+
+/// Does a generated sentence report live state? The second line behind
+/// [`live_state_route`], for questions it does not recognize ("how much juice
+/// have you got?"). Three shapes, all seen from the model: a number for the
+/// robot's own battery, temperature or speed; an all-is-well status; and a
+/// claim to see something.
+#[must_use]
+pub fn claims_live_state(sentence: &str) -> bool {
+    let n = format!(" {} ", light_normalize(&sentence.replace('\u{2019}', "'")));
+    let has = |phrases: &[&str]| phrases.iter().any(|p| n.contains(p));
+
+    let own = has(&[" my ", " i'm ", " i've ", " i have ", " robot's ", " our "]);
+    let reading = has(&[
+        " battery ",
+        " charge ",
+        " capacity ",
+        " power ",
+        " temperature ",
+        " temperatures ",
+        " speed ",
+        " runtime ",
+    ]);
+    let number = n
+        .split_whitespace()
+        .any(|w| w.starts_with(|c: char| c.is_ascii_digit()));
+    if own && reading && number {
+        return true;
+    }
+    if has(&[
+        " normal parameters ",
+        " normal operating parameters ",
+        " all systems are ",
+        " systems are online ",
+        " systems are functioning ",
+        " systems are nominal ",
+        " system is functioning normally ",
+    ]) {
+        return true;
+    }
+    let negated = n
+        .split_whitespace()
+        .any(|w| w.ends_with("n't") || ["not", "no", "cannot", "never", "nothing"].contains(&w));
+    !negated
+        && has(&[
+            " i can see a ",
+            " i'm looking at ",
+            " in front of me ",
+            " ahead of me ",
+            " to my left ",
+            " to my right ",
+        ])
+}
+
+// ---------------------------------------------------------------------------
 // Sentence-safe termination
 // ---------------------------------------------------------------------------
 //
@@ -1147,6 +1385,7 @@ pub struct ChatService<M: ChatModelClient> {
     motion_shape_guarded: u64,
     fast_routed: u64,
     identity_routed: u64,
+    state_claims_guarded: u64,
     motion_refused: u64,
     sentence_trimmed: u64,
 }
@@ -1163,6 +1402,7 @@ impl<M: ChatModelClient> ChatService<M> {
             motion_shape_guarded: 0,
             fast_routed: 0,
             identity_routed: 0,
+            state_claims_guarded: 0,
             motion_refused: 0,
             sentence_trimmed: 0,
         }
@@ -1253,6 +1493,11 @@ impl<M: ChatModelClient> ChatService<M> {
             // the model — see the identity-route section for why.
             self.fast_routed += 1;
             self.identity_routed += 1;
+            Some(fixed.to_string())
+        } else if let Some(fixed) = live_state_route(text) {
+            // This service holds no live state, so a modelled answer would
+            // be invented — see the live-state route section.
+            self.fast_routed += 1;
             Some(fixed.to_string())
         } else if is_explicit_motion_request(text) {
             self.motion_refused += 1;
@@ -1349,6 +1594,9 @@ impl<M: ChatModelClient> ChatService<M> {
         let mut hold_back: Option<bool> = None;
         let mut chunker = SentenceChunker::new(SENTENCE_MIN_CHARS, SENTENCE_MAX_CHARS);
         let mut cancelled = false;
+        // Sentences already sent, and whether one claimed live state.
+        let mut spoken = String::new();
+        let mut state_claimed = false;
 
         {
             let emit_ref: &mut dyn FnMut(&StreamEvent) -> bool = emit;
@@ -1373,6 +1621,13 @@ impl<M: ChatModelClient> ChatService<M> {
                     if first_sentence_ms.is_none() {
                         first_sentence_ms = Some(clock_ref().saturating_sub(t0));
                     }
+                    if claims_live_state(&chunk) {
+                        // Stop generating: what follows builds on the claim.
+                        state_claimed = true;
+                        return false;
+                    }
+                    spoken.push_str(&chunk);
+                    spoken.push(' ');
                     if !emit_ref(&StreamEvent::Sentence { text: chunk }) {
                         cancelled = true;
                         return false;
@@ -1388,8 +1643,30 @@ impl<M: ChatModelClient> ChatService<M> {
             return Err("MICK_CHAT_CANCELLED");
         }
 
+        // The end of the reply may not have passed the per-sentence check: the
+        // chunker still holds it, or the whole reply was held back.
+        if hold_back == Some(true) {
+            state_claimed = claims_live_state(&full);
+        }
+        let tail = if state_claimed || hold_back == Some(true) {
+            None
+        } else {
+            chunker.finish()
+        };
+        if tail.as_deref().is_some_and(claims_live_state) {
+            state_claimed = true;
+        }
+
         // Assemble the final reply, applying the guard to held-back output.
-        let reply = if hold_back == Some(true) || looks_like_motion_intent_json(&full) {
+        let reply = if state_claimed {
+            self.state_claims_guarded += 1;
+            eprintln!(
+                "mick_chat: live-state guard engaged (guarded={}) — an invented \
+                 reading was replaced",
+                self.state_claims_guarded
+            );
+            format!("{spoken}{LIVE_STATE_REPLY}")
+        } else if hold_back == Some(true) || looks_like_motion_intent_json(&full) {
             if looks_like_motion_intent_json(&full) {
                 self.motion_shape_guarded += 1;
                 eprintln!(
@@ -1417,7 +1694,16 @@ impl<M: ChatModelClient> ChatService<M> {
             safe
         };
         // A guarded/held-back reply surfaces as a single sentence event here.
-        if hold_back == Some(true) || looks_like_motion_intent_json(&full) {
+        if state_claimed {
+            if first_sentence_ms.is_none() {
+                first_sentence_ms = Some(clock().saturating_sub(t0));
+            }
+            if !emit(&StreamEvent::Sentence {
+                text: LIVE_STATE_REPLY.to_string(),
+            }) {
+                return Err("MICK_CHAT_CANCELLED");
+            }
+        } else if hold_back == Some(true) || looks_like_motion_intent_json(&full) {
             if first_sentence_ms.is_none() {
                 first_sentence_ms = Some(clock().saturating_sub(t0));
             }
@@ -1426,7 +1712,7 @@ impl<M: ChatModelClient> ChatService<M> {
             }) {
                 return Err("MICK_CHAT_CANCELLED");
             }
-        } else if let Some(tail) = chunker.finish() {
+        } else if let Some(tail) = tail {
             // The tail is the fragment the cap left behind, so it gets the
             // SAME trimming as the final reply — otherwise the spoken stream
             // (which follows Sentence events) would say the partial word the
@@ -1819,6 +2105,7 @@ mod tests {
             fast_route("hello").unwrap(),
             fast_route("thanks").unwrap(),
             fast_route("bye").unwrap(),
+            LIVE_STATE_REPLY,
         ] {
             assert!(
                 !canned.to_lowercase().contains("water"),
@@ -2247,6 +2534,118 @@ mod tests {
             "ordinary questions must still be modelled"
         );
         assert_eq!(h.svc.identity_routed(), 0);
+    }
+
+    /// A live-state question must never be modelled: this service has no
+    /// state, so any reading in the answer is invented.
+    #[test]
+    fn live_state_questions_never_reach_the_model() {
+        for question in [
+            "What is your battery level?",
+            "what's your battery level right now",
+            "What\u{2019}s your battery at?",
+            "Hey Parker, how much charge do you have left?",
+            "How is your battery doing?",
+            "Is your battery low?",
+            "Are all your systems okay?",
+            "How fast are you going?",
+            "What is your temperature?",
+            "What do you see?",
+            "Can you see me?",
+            "Is there anything in front of you right now?",
+            "Where are you?",
+            "Why did you stop?",
+            "Describe the room.",
+            "Give me a status report.",
+        ] {
+            let mut h = harness(&["My battery level is at 87%."]);
+            let (events, r) = run(&mut h, question);
+            r.expect("a fixed-routed question still answers");
+            assert_eq!(h.calls.get(), 0, "{question:?} reached the model");
+            assert!(
+                events.iter().any(|e| matches!(
+                    e, StreamEvent::Done { reply, .. } if reply == LIVE_STATE_REPLY
+                )),
+                "{question:?} was not answered with the fixed reply"
+            );
+        }
+    }
+
+    /// Worded unusually, the question reaches the model; the invented answer
+    /// must still not reach the operator, wherever in the reply it sits.
+    #[test]
+    fn an_invented_reading_is_replaced_before_it_is_spoken() {
+        for (pieces, expected) in [
+            (
+                &["My battery level is at 87%. ", "I have four hours left. "][..],
+                LIVE_STATE_REPLY.to_string(),
+            ),
+            (
+                &[
+                    "That's a fair question to ask. ",
+                    "I can see a wall to my left.",
+                ][..],
+                format!("That's a fair question to ask. {LIVE_STATE_REPLY}"),
+            ),
+        ] {
+            let mut h = harness(pieces);
+            let (events, r) = run(&mut h, "Roughly how much juice have you got?");
+            r.expect("a guarded reply still answers");
+            assert_eq!(h.calls.get(), 1);
+            let spoken: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    StreamEvent::Sentence { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(spoken.join(" "), expected);
+            assert!(events.iter().any(|e| matches!(
+                e, StreamEvent::Done { reply, .. } if *reply == expected
+            )));
+        }
+    }
+
+    #[test]
+    fn the_live_state_guard_passes_ordinary_and_honest_sentences() {
+        for sentence in [
+            "The moon is about 384,400 kilometers away.",
+            "I don't see anything in front of me from this chat.",
+            "I can't check my battery level from here.",
+            "Water boils at a temperature of 100 degrees Celsius.",
+            "A typical lithium battery lasts 500 charge cycles.",
+            "Tidal power supplies less than 1 percent of demand.",
+        ] {
+            assert!(!claims_live_state(sentence), "{sentence:?}");
+        }
+        for sentence in [
+            "I've got about 75% of my battery capacity remaining.",
+            "The robot's power levels are at 92%.",
+            "I'm functioning within normal parameters.",
+            "I can see a wall about 3 feet in front of me.",
+        ] {
+            assert!(claims_live_state(sentence), "{sentence:?}");
+        }
+    }
+
+    /// Questions ABOUT such things, and ordinary ones, still get an answer.
+    #[test]
+    fn the_live_state_route_leaves_ordinary_questions_alone() {
+        for question in [
+            "How does your lidar work?",
+            "What is your top speed?",
+            "What is your favorite color?",
+            "What's your camera made of?",
+            "What is the temperature on Mars?",
+            "How long does a battery last?",
+            "How are you today?",
+            "How far away is the moon?",
+            "What do you see as the future of robots?",
+            "Where is the red cup?",
+            "Have you seen my keys?",
+        ] {
+            assert_eq!(live_state_route(question), None, "{question:?}");
+        }
     }
 
     /// THE identity regression: asked who it was, the local model answered
@@ -2867,7 +3266,7 @@ mod tests {
 
     #[test]
     fn nonstreaming_chat_returns_reply_and_timing_and_no_intent_routes_exist() {
-        let mut h = harness(&["All monitored systems are nominal."]);
+        let mut h = harness(&["Saturn has rings."]);
         let clock = Rc::clone(&h.clock);
         let mut clk = move || {
             clock.set(clock.get() + 1);
@@ -2877,14 +3276,14 @@ mod tests {
             &mut h.svc,
             "POST",
             "/chat",
-            br#"{"text":"How are your systems doing?"}"#,
+            br#"{"text":"Tell me about Saturn."}"#,
             &mut clk,
             (WarmState::Ready, "gemma3:4b", Some(10)),
         );
         assert_eq!(status, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["ok"], true);
-        assert_eq!(v["reply"], "All monitored systems are nominal.");
+        assert_eq!(v["reply"], "Saturn has rings.");
         assert!(v["timing"]["ttft_ms"].is_u64());
         assert!(v["timing"]["total_ms"].is_u64());
 
