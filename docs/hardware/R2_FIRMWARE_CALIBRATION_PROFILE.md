@@ -39,7 +39,9 @@ wheel_diameter_m  D = 0.066675                       (2 5/8 in, calipers)  ->  w
 wheel_circumf_m   C = pi * D ~= 0.209466
 ticks_per_rev (RL)  = 834.5                          (single 2-turn sample)
 ticks_per_rev (RR)  = 825.6                          (single 5-turn sample)
-m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick
+m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick  (0.2 % above C / 836)
+one-turn hand test  = left 837; right 836, repeat 814  (2026-12-22, lined up by eye)
+counts to use       = 836 on both wheels             (see Table A)
 V_PER_PWM (left)    = 0.0145 (m/s)/PWM, offset -0.069, deadband ~PWM 4.7    (OPEN-LOOP, LEFT only)
 L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per session
 ```
@@ -49,8 +51,8 @@ L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per
 | Field | Value to set | Evidence | Status |
 |---|---|---|---|
 | `wheel_radius_m` | **0.0333375** | measured (calipers) | ✅ fillable now — closes the review's "unused `wheel_radius_m`" / odometry-scale gap. |
-| `left_encoder_counts_per_revolution` | **834** (⚠ true 834.5) | measured, 1 sample | ⚠ fillable, with a granularity caveat — see Gap G1. |
-| `right_encoder_counts_per_revolution` | **826** (true 825.6) | measured, one 5-turn sample (2026-07-17) | ⚠ fillable, 1.07 % below the left wheel; the stock firmware uses 836 for both. |
+| `left_encoder_counts_per_revolution` | **836** | measured 834.5 (2 turns, 2026-07) and 837 (1 turn, 2026-12-22); the stock firmware uses 836 | ⚠ fillable; confirm with a 10-turn hand count. |
+| `right_encoder_counts_per_revolution` | **836** | measured 836 and 814 (1 turn each, 2026-12-22) and 825.6 (5 turns, 2026-07); the stock firmware uses 836 | ⚠ fillable; the low samples fit lining the wheel up by eye, so confirm with a 10-turn hand count. |
 | `wheelbase_m` | 0.229 *(estimate)* | **unverified** | ⚠ provisional — "expected ~0.229, re-confirm" (Phase D). Do not treat as measured. |
 | `rear_track_m` | — | not measured | ❌ only needed if the Ackermann rear differential is chosen over equal-drive v0. |
 | `maximum_steering_angle_rad` (δ_max) | **0.68** (about 39°) | measured, protractor sweep (2026-07-17) | ⚠ fillable; it is the angle at the stock command limit of ±45, so start lower on the bench. |
@@ -88,10 +90,8 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 
 ## Schema gaps this exposes in PR #946 (raised in the #946 review)
 
-- **G1 — integer `counts_per_revolution` can't hold 834.5.** The `uint32` field
-  truncates the measured half-count (0.06% odometry scale error, and it's a single
-  2-turn sample). Consider a higher-resolution encoder-scale representation, or
-  document the rounding + require a multi-sample mean.
+- **G1 — integer `counts_per_revolution`.** Harmless at the whole count of 836. If
+  the 10-turn hand count shows a fractional value, revisit the `uint32` field.
 - **G2 — no PWM↔speed / motor-output scale field.** The bench's real drive
   calibration (`V_PER_PWM ≈ 0.0145 (m/s)/PWM`, offset, deadband, **per wheel**) has
   **no home in `PlatformConfiguration`.** The firmware needs a measured m/s→duty
