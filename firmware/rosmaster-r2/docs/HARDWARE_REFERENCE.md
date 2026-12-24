@@ -222,7 +222,7 @@ are starting points for the bench, not calibration.
 | Zero speed * | all motor inputs high, which brakes | the same at zero duty as candidate; a fault cut leaves them low, so the wheels coast |
 | Left turn * | shorter servo pulse | `servo_left_is_shorter`, must be set for this R2 |
 | Speed loop | 100 Hz, P 0.8, I 0.06, D 0.5 in its own units | own controller, gains not tuned yet |
-| Car type 5 geometry * | 836 counts per turn, wheel circumference 215.2 mm, track 191.1 mm, wheelbase 235.4 mm | not set; bench record says about 834.5 counts and 209.5 mm, wheelbase unmeasured |
+| Car type 5 geometry * | 836 counts per turn, wheel circumference 215.2 mm, track 191.1 mm, wheelbase 235.4 mm | not set; bench record says about 834.5 counts and 209.5 mm, wheelbase about 229 mm by tape (axle centres still to confirm) |
 | Battery stop * | below 9.6 V or from 13.0 V, after 21 checks in a row | below 10.0 V or above 13.0 V, on a 0.3 s average |
 | Lost command | no timeout found: keeps the last speed | stops after at most 100 ms |
 | Watchdog | none found | independent watchdog |

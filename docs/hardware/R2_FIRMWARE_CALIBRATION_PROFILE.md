@@ -53,7 +53,7 @@ L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per
 | `wheel_radius_m` | **0.0333375** | measured (calipers) | ✅ fillable now — closes the review's "unused `wheel_radius_m`" / odometry-scale gap. |
 | `left_encoder_counts_per_revolution` | **836** | measured 834.5 (2 turns, 2026-07) and 837 (1 turn, 2026-12-22); the stock firmware uses 836 | ⚠ fillable; confirm with a 10-turn hand count. |
 | `right_encoder_counts_per_revolution` | **836** | measured 836 and 814 (1 turn each, 2026-12-22) and 825.6 (5 turns, 2026-07); the stock firmware uses 836 | ⚠ fillable; the low samples fit lining the wheel up by eye, so confirm with a 10-turn hand count. |
-| `wheelbase_m` | 0.229 *(estimate)* | **unverified** | ⚠ provisional — "expected ~0.229, re-confirm" (Phase D). Do not treat as measured. |
+| `wheelbase_m` | **0.229** | tape, about 9 in (`robot/install/PLATFORM_R2_PENDING.md`); the stock firmware uses 0.2354 | ⚠ provisional: confirm to the millimetre, front axle centre to rear axle centre. |
 | `rear_track_m` | — | not measured | ❌ only needed if the Ackermann rear differential is chosen over equal-drive v0. |
 | `maximum_steering_angle_rad` (δ_max) | **0.68** (about 39°) | measured, protractor sweep (2026-07-17) | ⚠ fillable; it is the angle at the stock command limit of ±45, so start lower on the bench. |
 | `servo_minimum_us` / `servo_center_us` / `servo_maximum_us` | about 996 / 1490 / 1984 at 0.68 rad | **derived**: 66 command units per radian (measured) times about 11 µs per unit (stock firmware on an emulated MCU) | ⚠ confirm the pulse widths on the raw-PWM bench step. |
@@ -61,7 +61,7 @@ L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per
 | `battery_divider_ratio` | — | **refused** | ❌ `HARDWARE_FINDINGS_R2X3.md` explicitly declined to commit the 4.03 divider as an R2 default. Measure per unit. |
 | `maximum_speed_mps` / `_acceleration_mps2` / `_deceleration_mps2` / `_jerk_mps3` / `_steering_rate_rad_s` | policy envelope | design, not bench | These are the KIRRA envelope (the `r2` contract profile), not a bench measurement. Set from the class contract, not from this data. |
 | `command_timeout_ms` | keep default `100` | design | unchanged. |
-| `calibrated` | **stays `false`** | — | Must remain false until the wheelbase is measured, the servo pulses are confirmed and the wheel gains are tuned. Per the config review, an uncalibrated record must immobilize, not feed these zeros into control. |
+| `calibrated` | **stays `false`** | — | Must remain false until the wheelbase is confirmed, the servo pulses are confirmed and the wheel gains are tuned. Per the config review, an uncalibrated record must immobilize, not feed these zeros into control. |
 
 ## Table B — direction / rear-wheel engagement → HAL/BSP + `board_manifest`
 
