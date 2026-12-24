@@ -24,15 +24,24 @@ real encoders, IMU, battery, stop key, clock and watchdog. It cannot move the ro
 
 It connects to the Jetson over an authenticated session, checks every command for
 replay and age, and reports its safety state, faults, battery, wheel counts and speed
-ten times a second (`../docs/PROTOCOL.md`, Session and ROBOT_STATE). It uses the
+ten times a second, and its motion sensor fifty times a second (`../docs/PROTOCOL.md`,
+Session, ROBOT_STATE and IMU). It uses the
 same key record and boot journal as the bench images, and stays silent without them.
 The core runs at 64 MHz so that checking a frame fits in a control cycle.
 
 On the Jetson, `kirra_motor_consumer.py` in `r2cp` mode drives through this link. It
 needs `KIRRA_R2CP_PROVISION` (the board's provision record, readable by the service
-user) and `KIRRA_R2CP_IMAGE_SHA256`. `robot/snapper_monitor.py` shows the board on Live
-Fleet. Only one of them can hold the port, and the consumer does not publish to Live
-Fleet yet.
+user) and `KIRRA_R2CP_IMAGE_SHA256`. It holds the only connection, so it also passes on
+what the board reports. Each part is off until set:
+
+| Setting | Result |
+|---|---|
+| `KIRRA_R2_ODOM_ENABLED=1`, `KIRRA_R2_M_PER_TICK`, `KIRRA_R2_WHEELBASE_M` | position on `/odom`. **A planner needs it to know it has arrived.** |
+| `KIRRA_R2_IMU_ENABLED=1` | motion sensor on `/imu/data`, in the sensor's own axes |
+| `KIRRA_CONTROLLER_REPORT_DIR`, `KIRRA_ROBOT_ID` | the board on Live Fleet, as `robot/snapper_monitor.py` shows it |
+
+`robot/snapper_monitor.py` shows a board that is not driving. It and the consumer
+cannot run together, nor can two reporters for one robot.
 
 Not covered yet: wheel speed reads zero until the encoder counts per turn are
 calibrated, there is no supply brownout monitor, and the stop key does not cut

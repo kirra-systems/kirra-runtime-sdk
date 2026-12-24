@@ -1,6 +1,7 @@
-//! ROBOT_STATE payload, layout 1 — the host half of `robot_state.hpp`.
+//! ROBOT_STATE and IMU payloads, layout 1 — the host half of `robot_state.hpp`
+//! and `imu_report.hpp`.
 //!
-//! `PROTOCOL.md` §ROBOT_STATE binds the layout. Unknown layouts and states are
+//! `PROTOCOL.md` binds both layouts. Unknown layouts and states are
 //! refused, never guessed: this is what an operator is told about the robot.
 
 use std::fmt::Write as _;
@@ -105,19 +106,63 @@ impl RobotState {
             })
             .collect()
     }
+}
 
+/// One IMU reading, in the sensor's own axes. Acceleration includes gravity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuReading {
+    pub acceleration_mps2: [f32; 3],
+    pub rotation_rad_s: [f32; 3],
+    pub temperature_c: f32,
+}
+
+impl ImuReading {
+    /// `None` for an unknown layout, a sensor without a reading, or a value that
+    /// is not finite.
+    #[must_use]
+    pub fn parse(p: &[u8]) -> Option<Self> {
+        if p.len() != 32 || p[0] != 1 || p[1] & 1 == 0 {
+            return None;
+        }
+        let mut values = [0f32; 7];
+        for (value, bytes) in values.iter_mut().zip(p[4..].chunks_exact(4)) {
+            *value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        let [ax, ay, az, rx, ry, rz, temperature_c] = values;
+        values.iter().all(|v| v.is_finite()).then_some(Self {
+            acceleration_mps2: [ax, ay, az],
+            rotation_rad_s: [rx, ry, rz],
+            temperature_c,
+        })
+    }
+}
+
+/// Everything an operator or a ROS node is told about the board. Times are the
+/// board's own clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoardReport {
+    pub boot: u32,
+    pub attempt: u32,
+    pub state: RobotState,
+    pub state_time_us: u64,
+    pub age_ms: u64,
+    pub imu: Option<(ImuReading, u64)>,
+}
+
+impl BoardReport {
     /// One JSON object with the same field names as the bench host tool. Every
     /// string in it is one of the fixed names above, so nothing needs escaping.
     #[must_use]
-    pub fn to_json(&self, age_ms: u64) -> String {
+    pub fn to_json(&self) -> String {
         fn or_null<T: std::fmt::Display>(v: Option<T>) -> String {
             v.map_or_else(|| "null".to_string(), |v| v.to_string())
         }
-        let speed = self
+        let state = &self.state;
+        let speed = state
             .left_mm_s
-            .zip(self.right_mm_s)
+            .zip(state.right_mm_s)
             .map(|(l, r)| (f64::from(l) + f64::from(r)) / 2000.0);
-        let faults: Vec<String> = self
+        let faults: Vec<String> = state
             .fault_names()
             .iter()
             .map(|f| format!("\"{f}\""))
@@ -127,17 +172,31 @@ impl RobotState {
             out,
             "{{\"state\":\"{}\",\"faults\":[{}],\"actuation_locked\":{},\"counts\":[{},{}],\
              \"speed_mps\":{},\"battery_v\":{},\"steering_rad\":{},\"command_age_ms\":{},\
-             \"age_ms\":{age_ms}}}",
-            self.state_name(),
+             \"age_ms\":{},\"time_us\":{},\"boot\":{},\"attempt\":{},\"imu\":",
+            state.state_name(),
             faults.join(","),
-            self.actuation_locked,
-            self.left_count,
-            self.right_count,
+            state.actuation_locked,
+            state.left_count,
+            state.right_count,
             or_null(speed),
-            or_null(self.battery_mv.map(|v| f64::from(v) / 1000.0)),
-            or_null(self.steering_mrad.map(|v| f64::from(v) / 1000.0)),
-            or_null(self.command_age_ms),
+            or_null(state.battery_mv.map(|v| f64::from(v) / 1000.0)),
+            or_null(state.steering_mrad.map(|v| f64::from(v) / 1000.0)),
+            or_null(state.command_age_ms),
+            self.age_ms,
+            self.state_time_us,
+            self.boot,
+            self.attempt,
         );
+        let _ = match &self.imu {
+            None => write!(out, "null}}"),
+            // Debug of an array of finite f32 is a valid JSON array.
+            Some((imu, time_us)) => write!(
+                out,
+                "{{\"acceleration\":{:?},\"rotation\":{:?},\"temperature_c\":{},\
+                 \"time_us\":{time_us}}}}}",
+                imu.acceleration_mps2, imu.rotation_rad_s, imu.temperature_c,
+            ),
+        };
         out
     }
 }
@@ -166,13 +225,54 @@ mod tests {
     fn reads_values_and_unknowns() {
         let state = RobotState::parse(&payload()).unwrap();
         assert_eq!(state.left_count, -2);
+        let mut report = BoardReport {
+            boot: 7,
+            attempt: 2,
+            state,
+            state_time_us: 90,
+            age_ms: 5,
+            imu: None,
+        };
         assert_eq!(
-            state.to_json(5),
+            report.to_json(),
             "{\"state\":\"fault_latched\",\"faults\":[\"emergency_stop\",\
              \"configuration_invalid\"],\"actuation_locked\":true,\"counts\":[-2,0],\
              \"speed_mps\":0.2,\"battery_v\":11.1,\"steering_rad\":null,\
-             \"command_age_ms\":null,\"age_ms\":5}"
+             \"command_age_ms\":null,\"age_ms\":5,\"time_us\":90,\"boot\":7,\
+             \"attempt\":2,\"imu\":null}"
         );
+        report.imu = ImuReading::parse(&imu_payload()).map(|imu| (imu, 80));
+        assert!(report.to_json().ends_with(
+            "\"imu\":{\"acceleration\":[1.5, 0.0, -9.5],\"rotation\":[0.0, 0.0, 0.25],\
+             \"temperature_c\":30,\"time_us\":80}}"
+        ));
+    }
+
+    fn imu_payload() -> [u8; 32] {
+        let mut p = [0u8; 32];
+        p[..2].copy_from_slice(&[1, 1]);
+        for (i, value) in [1.5f32, 0.0, -9.5, 0.0, 0.0, 0.25, 30.0]
+            .into_iter()
+            .enumerate()
+        {
+            p[4 + 4 * i..8 + 4 * i].copy_from_slice(&value.to_le_bytes());
+        }
+        p
+    }
+
+    #[test]
+    fn refuses_an_imu_reading_it_cannot_use() {
+        let good = imu_payload();
+        assert!(ImuReading::parse(&good).is_some());
+        for (at, value) in [(0, 2), (1, 0)] {
+            let mut p = good;
+            p[at] = value;
+            assert_eq!(ImuReading::parse(&p), None);
+        }
+        let mut p = good;
+        p[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(ImuReading::parse(&p), None);
+        assert_eq!(ImuReading::parse(&good[..31]), None);
     }
 
     #[test]

@@ -169,6 +169,10 @@ fn arms_drives_and_stops_when_commands_stop() {
     let (state, age) = link.robot_state().unwrap();
     assert_eq!((state.safety_state, state.active_faults), (4, 0));
     assert!(age < Duration::from_millis(500));
+    let report = link.board_report().unwrap();
+    assert!(state.left_count > 0 && report.state_time_us > 0);
+    let (imu, _) = report.imu.unwrap();
+    assert!((imu.acceleration_mps2[2] - 9.81).abs() < 1e-3);
     // Silence from this end stops the robot.
     board.reaches(2, false);
 }

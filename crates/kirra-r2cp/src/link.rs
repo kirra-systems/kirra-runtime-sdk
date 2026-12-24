@@ -41,7 +41,7 @@ use nix::sys::termios::{cfmakeraw, cfsetspeed, tcgetattr, tcsetattr, SetArg};
 
 use crate::command_ack::AckResult;
 use crate::handshake::{evaluate_hello_response, HandshakeError, Hello, Peer};
-use crate::robot_state::RobotState;
+use crate::robot_state::{BoardReport, ImuReading, RobotState};
 use crate::secure::{self, Board, Key, Probe, SecureError, Session};
 use crate::sim::{MotionCommand, MODE_HOLD_ZERO, MODE_STOP, MODE_TRACK};
 use crate::{decode, encode, Frame, FrameReader, MessageType, MAX_PAYLOAD};
@@ -185,7 +185,11 @@ pub struct SerialLink {
     /// frames are sent or accepted.
     session: Option<Session>,
     /// The board's latest ROBOT_STATE and when it arrived.
-    robot_state: Option<(RobotState, Instant)>,
+    robot_state: Option<(RobotState, u64, Instant)>,
+    /// The latest IMU report and the board time of it. `None` inside it means the
+    /// sensor has no reading.
+    imu: Option<(ImuReading, u64)>,
+    board: Option<Board>,
     opened: Instant,
 }
 
@@ -230,6 +234,8 @@ impl SerialLink {
             exclusive: false,
             session: None,
             robot_state: None,
+            imu: None,
+            board: None,
             opened: Instant::now(),
         };
 
@@ -377,8 +383,12 @@ impl SerialLink {
         self.consecutive_undecodable = 0;
         if self.session.is_some() && frame.message_type == MessageType::RobotState {
             if let Some(state) = RobotState::parse(&frame.payload) {
-                self.robot_state = Some((state, Instant::now()));
+                self.robot_state = Some((state, frame.source_time_us, Instant::now()));
             }
+            return;
+        }
+        if self.session.is_some() && frame.message_type == MessageType::Imu {
+            self.imu = ImuReading::parse(&frame.payload).map(|imu| (imu, frame.source_time_us));
             return;
         }
         out.frames.push(frame);
@@ -406,7 +416,22 @@ impl SerialLink {
     /// The latest authenticated ROBOT_STATE and its age.
     #[must_use]
     pub fn robot_state(&self) -> Option<(RobotState, Duration)> {
-        self.robot_state.map(|(state, at)| (state, at.elapsed()))
+        self.robot_state.map(|(state, _, at)| (state, at.elapsed()))
+    }
+
+    /// The latest ROBOT_STATE with the latest IMU reading and who sent them.
+    #[must_use]
+    pub fn board_report(&self) -> Option<BoardReport> {
+        let (state, state_time_us, at) = self.robot_state?;
+        let board = self.board?;
+        Some(BoardReport {
+            boot: board.boot,
+            attempt: board.attempt,
+            state,
+            state_time_us,
+            age_ms: u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            imu: self.imu,
+        })
     }
 
     /// Read for up to `timeout_ms`, returning whatever frames completed.
@@ -569,6 +594,8 @@ impl SerialLink {
         self.peer = None;
         self.session = None;
         self.robot_state = None;
+        self.imu = None;
+        self.board = None;
         self.reader = FrameReader::new();
         self.consecutive_undecodable = 0;
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
@@ -591,6 +618,7 @@ impl SerialLink {
         self.port.write_all(&pending.confirmation())?;
 
         let board = pending.board;
+        self.board = Some(board);
         let mut confirmed = false;
         while !confirmed {
             let Some(candidates) = self.read_candidates(deadline)? else {

@@ -84,6 +84,19 @@ class SnapperImage(unittest.TestCase):
         self.assertAlmostEqual(report["battery_v"], 3400 * 3.3 / 4096 * 4.03, delta=0.002)
         self.assertIsNone(report["speed_mps"])
 
+    def test_sends_the_motion_sensor(self):
+        self.connect()
+        times = []
+        for wire in self.board.frames(0.5):
+            got = tool.unpack(wire, self.board.down)
+            if got and got[0] == 34:
+                self.assertEqual((len(got[2]), got[2][:2]), (32, b"\x01\x01"))
+                times.append(struct.unpack_from("<Q", tool.cobs_decode(wire[:-1]), 12)[0])
+        gaps = {b - a for a, b in zip(times, times[1:])}
+        self.assertGreater(len(times), 15)
+        self.assertLess(max(gaps), 25_000)
+        self.assertEqual(self.report()["faults"], ["configuration_invalid"])
+
     def test_reconnecting_does_not_miss_a_deadline(self):
         for attempt in range(1, 4):
             self.assertEqual(self.connect(), (4, attempt))

@@ -595,9 +595,10 @@ def main() -> int:
     # command forward indefinitely. Ackermann dead-reckoning: forward travel from
     # the mean rear-wheel distance, heading from the STEERING angle (never the
     # per-wheel encoder difference — the R2's independent rear motors differ ~34%
-    # at equal PWM and would fabricate phantom yaw). r2 mode only.
+    # at equal PWM and would fabricate phantom yaw). In r2cp mode the counts and
+    # the steering angle come from the board's own reports (snapper_feed.py).
     odom_enabled = (
-        drive_mode == DRIVE_MODE_R2
+        drive_mode in (DRIVE_MODE_R2, DRIVE_MODE_R2CP)
         and (os.environ.get("KIRRA_R2_ODOM_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
     )
     odom_m_per_tick = _req_float("KIRRA_R2_M_PER_TICK") if odom_enabled else 0.0
@@ -620,6 +621,26 @@ def main() -> int:
     if odom_enabled and odom_period_ms <= 0:
         print("FATAL: KIRRA_R2_ODOM_PERIOD_MS must be > 0", file=sys.stderr)
         return 2
+    # What else a Snapper board reports while it drives. All opt-in, r2cp only.
+    board_odom = None
+    imu_enabled = False
+    fleet_folder = fleet_robot_id = ""
+    if drive_mode == DRIVE_MODE_R2CP:
+        import snapper_feed
+
+        imu_enabled = (os.environ.get("KIRRA_R2_IMU_ENABLED") or "").strip().lower() in (
+            "1", "true", "yes", "on"
+        )
+        fleet_folder = (os.environ.get("KIRRA_CONTROLLER_REPORT_DIR") or "").strip()
+        if fleet_folder:
+            fleet_robot_id = _req("KIRRA_ROBOT_ID").strip()
+        if odom_enabled:
+            try:
+                board_odom = snapper_feed.BoardOdometry(
+                    odom_m_per_tick, _req_float("KIRRA_R2_WHEELBASE_M"))
+            except ValueError as e:
+                print(f"FATAL: board odometry: {e}", file=sys.stderr)
+                return 2
 
     topic = os.environ.get("KIRRA_RELEASE_TOPIC", "/kirra/release")
 
@@ -1039,6 +1060,8 @@ def main() -> int:
         _tick_handler = make_tick_handler(consumer, actuate)
     node.create_timer(control_period_ms / 1000.0, _tick_handler)
 
+    fleet = None  # Live Fleet reporter (r2cp mode, opt-in)
+
     # R2 wheel-odometry publisher (opt-in). Reads the rear-wheel encoders each
     # period and publishes an Ackermann dead-reckoning pose so the planner sees
     # the ego advance and stops at the goal. Read-only w.r.t. actuation — never
@@ -1047,6 +1070,31 @@ def main() -> int:
         from nav_msgs.msg import Odometry  # robot-only dep; imported under the gate
 
         odom_pub = node.create_publisher(Odometry, odom_topic, 10)
+
+        def publish_odom(pose, speed_mps: float, turn_rate_rad_s: float) -> None:
+            msg = Odometry()
+            msg.header.stamp = node.get_clock().now().to_msg()
+            msg.header.frame_id = odom_frame
+            msg.child_frame_id = odom_child_frame
+            msg.pose.pose.position.x = pose.x_m
+            msg.pose.pose.position.y = pose.y_m
+            qz, qw = yaw_to_quaternion_zw(pose.yaw_rad)
+            msg.pose.pose.orientation.z = qz
+            msg.pose.pose.orientation.w = qw
+            msg.twist.twist.linear.x = speed_mps
+            msg.twist.twist.angular.z = turn_rate_rad_s
+            # Honest covariance: this is UN-fused wheel dead-reckoning, loosely
+            # trusted. A modest diagonal (x,y,yaw / vx,wz) tells a downstream
+            # estimator not to treat it as ground truth; occy ignores it. The
+            # unset DOF rows stay 0 (planar robot). Indices: 6x6 row-major.
+            msg.pose.covariance[0] = 0.02   # x
+            msg.pose.covariance[7] = 0.02   # y
+            msg.pose.covariance[35] = 0.05  # yaw
+            msg.twist.covariance[0] = 0.05  # vx
+            msg.twist.covariance[35] = 0.10  # wz
+            odom_pub.publish(msg)
+
+    if odom_enabled and drive_mode == DRIVE_MODE_R2:
         odom_state = odom_zero()
         odom_debug = (os.environ.get("KIRRA_R2_ODOM_DEBUG") or "").strip().lower() in (
             "1", "true", "yes", "on"
@@ -1082,27 +1130,7 @@ def main() -> int:
             # Signed forward speed: project the step onto the entry heading.
             forward = dist if (dx * math.cos(prev.yaw_rad) + dy * math.sin(prev.yaw_rad)) >= 0.0 else -dist
             dyaw = _wrap_angle(cur.yaw_rad - prev.yaw_rad)  # correct across the ±pi seam
-            msg = Odometry()
-            msg.header.stamp = node.get_clock().now().to_msg()
-            msg.header.frame_id = odom_frame
-            msg.child_frame_id = odom_child_frame
-            msg.pose.pose.position.x = cur.x_m
-            msg.pose.pose.position.y = cur.y_m
-            qz, qw = yaw_to_quaternion_zw(cur.yaw_rad)
-            msg.pose.pose.orientation.z = qz
-            msg.pose.pose.orientation.w = qw
-            msg.twist.twist.linear.x = forward / dt
-            msg.twist.twist.angular.z = dyaw / dt
-            # Honest covariance: this is UN-fused wheel dead-reckoning, loosely
-            # trusted. A modest diagonal (x,y,yaw / vx,wz) tells a downstream
-            # estimator not to treat it as ground truth; occy ignores it. The
-            # unset DOF rows stay 0 (planar robot). Indices: 6x6 row-major.
-            msg.pose.covariance[0] = 0.02   # x
-            msg.pose.covariance[7] = 0.02   # y
-            msg.pose.covariance[35] = 0.05  # yaw
-            msg.twist.covariance[0] = 0.05  # vx
-            msg.twist.covariance[35] = 0.10  # wz
-            odom_pub.publish(msg)
+            publish_odom(cur, forward / dt, dyaw / dt)
 
         node.create_timer(odom_period_ms / 1000.0, on_odom_timer)
         node.get_logger().info(
@@ -1110,6 +1138,59 @@ def main() -> int:
             f"(m/tick={odom_m_per_tick}, wheelbase={r2_cal.wheelbase_m} m; Ackermann "
             f"dead-reckoning: heading from steering, distance from mean rear encoder)."
         )
+
+    # Pass the board's reports on. This process holds the only connection to the
+    # board, so nothing else can. Read-only w.r.t. actuation, and a fault here is
+    # reported once and skipped: it must never end or delay the drive loop.
+    if drive_mode == DRIVE_MODE_R2CP and (odom_enabled or imu_enabled or fleet_folder):
+        imu_pub = None
+        if imu_enabled:
+            from sensor_msgs.msg import Imu
+
+            imu_pub = node.create_publisher(
+                Imu, os.environ.get("KIRRA_R2_IMU_TOPIC", "/imu/data"), 10)
+        if fleet_folder:
+            try:
+                fleet = snapper_feed.FleetReporter(
+                    fleet_folder, fleet_robot_id, info.firmware_version(), r2cp_image)
+            except (OSError, ValueError) as e:
+                node.get_logger().error(f"not reporting to Live Fleet: {e}")
+        imu_time_us = None
+        feed_failed = False
+
+        def on_board_timer() -> None:
+            nonlocal imu_time_us, feed_failed
+            try:
+                report = r2cp_link.board_report()
+                if fleet is not None:
+                    fleet.update(report)
+                moved = board_odom.update(report) if board_odom is not None else None
+                if moved is not None:
+                    publish_odom(*moved)
+                reading = report["imu"] if report and imu_pub is not None else None
+                if reading and reading["time_us"] != imu_time_us:
+                    imu_time_us = reading["time_us"]
+                    msg = Imu()
+                    msg.header.stamp = node.get_clock().now().to_msg()
+                    # The sensor's own axes. How it is mounted is not measured yet.
+                    msg.header.frame_id = "imu_link"
+                    msg.orientation_covariance[0] = -1.0  # no orientation
+                    a, r = msg.linear_acceleration, msg.angular_velocity
+                    a.x, a.y, a.z = reading["acceleration"]
+                    r.x, r.y, r.z = reading["rotation"]
+                    imu_pub.publish(msg)
+                feed_failed = False
+            except Exception as e:  # noqa: BLE001
+                if not feed_failed:
+                    node.get_logger().error(f"board report not passed on: {e}")
+                feed_failed = True
+
+        # The board sends its state every 100 ms and its motion sensor every 20 ms.
+        node.create_timer(0.02, on_board_timer)
+        node.get_logger().info(
+            f"board reports: odometry {odom_topic if odom_enabled else 'off'}, "
+            f"motion sensor {'on' if imu_enabled else 'off'}, "
+            f"Live Fleet {'on' if fleet is not None else 'off'}")
 
     # Guaranteed stop on any exit path (SIGINT / SIGTERM / exception / normal).
     # Same double-shutdown class as the publisher's hardware finding: shutdown
@@ -1136,6 +1217,8 @@ def main() -> int:
     finally:
         # Belt-and-braces: even a panic/spin-exit stops the wheels.
         safe_stop()
+        if fleet is not None:
+            fleet.close()
         try:
             node.destroy_node()
         except Exception:  # noqa: BLE001

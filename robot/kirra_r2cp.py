@@ -105,6 +105,10 @@ class PeerInfo:
             f"max_frame={self.maximum_frame} semver={self.firmware_semver}"
         )
 
+    def firmware_version(self) -> str:
+        semver = self.firmware_semver
+        return f"{semver >> 16}.{semver >> 8 & 0xFF}.{semver & 0xFF}"
+
 
 @dataclass(frozen=True)
 class Ack:
@@ -246,10 +250,10 @@ class R2cpLink:
     def board_report(self) -> dict | None:
         """The board's latest authenticated report, or None.
 
-        Safety state and faults by name, wheel counts and speed, battery, and
-        `age_ms`. The text is composed in Rust; nothing is interpreted here.
+        Safety state and faults by name, wheel counts and speed, battery, motion
+        sensor, session, board time and `age_ms`. The text is composed in Rust; nothing is interpreted here.
         """
-        out = ctypes.create_string_buffer(1024)
+        out = ctypes.create_string_buffer(2048)
         length = self._lib.kirra_r2cp_board_report(self._handle, out, len(out))
         return json.loads(out.value) if length > 0 else None
 

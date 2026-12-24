@@ -6,7 +6,7 @@
 > portable HMAC-SHA-256 (see `protocol/include/r2/protocol/mac.hpp`); a
 > reviewed, target-benchmarked library is a named phase gate before hardware
 > deployment. The Snapper images also implement §Session, and the driving image
-> implements MOTION_COMMAND, COMMAND_ACK and ROBOT_STATE. The rest is design
+> implements MOTION_COMMAND, COMMAND_ACK, ROBOT_STATE and IMU. The rest is design
 > requirement, not shipped MCU capability.
 
 ## Scope
@@ -268,10 +268,24 @@ Odometry carries x/y/yaw, longitudinal
 speed, yaw rate and upper-triangular 3×3 covariance (six binary32 fields), all
 timestamped at acquisition/integration rather than transmission.
 
-### IMU / BATTERY / DIAGNOSTICS
+### IMU
 
-IMU carries calibrated acceleration/angular velocity/magnetic field,
-temperature, sample sequence and health bits. Battery carries voltage and only
+IMU layout 1, 32 bytes, little-endian. The driving image sends it every 20 ms
+during a session; `source_time_us` is the board clock. Axes are the sensor's own;
+the mounting on the R2 is not measured yet.
+
+| off | type | field |
+|---:|---|---|
+| 0 | u8 | layout, 1. A decoder MUST refuse any other value |
+| 1 | u8 | bit 0: the reading is valid. If clear, there is no reading |
+| 2 | u16 | reserved, 0 |
+| 4 | 3 × binary32 | acceleration x, y, z in m/s², gravity included |
+| 16 | 3 × binary32 | rotation x, y, z in rad/s |
+| 28 | binary32 | sensor temperature, °C |
+
+### BATTERY / DIAGNOSTICS
+
+Battery carries voltage and only
 reports current/temperature when hardware capabilities prove those channels.
 Diagnostics carries reset cause, CPU/stack high-water, loop histogram, deadline
 misses, frame errors/gaps, sensor health and persistent-event cursor.

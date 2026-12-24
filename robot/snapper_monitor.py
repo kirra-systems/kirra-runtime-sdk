@@ -11,7 +11,6 @@ telemetry: firmware version, battery voltage, motion sensor and wheel counts, an
 from the driving firmware also its safety state, faults and speed.
 """
 import argparse
-from collections import deque
 import fcntl
 import json
 from pathlib import Path
@@ -24,47 +23,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "firmware/rosmaster-r2/bench/drive/host"))
 import drive_bench as bench  # noqa: E402
 from report_file import publish  # noqa: E402
+from snapper_feed import Observation  # noqa: E402
 
 SILENT_S = 1.0
 PUBLISH_S = 0.1
 
 
-class Observation:
-    """Turns authenticated telemetry into the Live Fleet report."""
-
-    def __init__(self, board, session):
-        self.session = dict(digest=board.digest.hex(), boot=session[0], attempt=session[1])
-        self.version = board.version
-        self.arrivals = deque(maxlen=100)
-        self.latest = None
-
-    def add(self, telemetry, at):
-        self.arrivals.append(at)
-        self.latest = telemetry
-
-    def report(self, now_ms, last_ms, live=True):
-        capabilities = ["authenticated identity", "authenticated wheel encoder reports"]
-        if self.latest["battery_v"] is not None:
-            capabilities.append("battery voltage")
-        if self.latest["imu"] == "running":
-            capabilities.append("motion sensor")
-        readings = dict(battery_v=self.latest["battery_v"], imu=self.latest["imu"], stop_key=self.latest["stop_key"])
-        if "state" in self.latest:
-            capabilities.append("safety state and faults")
-            readings.update({k: self.latest[k] for k in ("state", "faults", "actuation_locked", "speed_mps")})
-        times = list(self.arrivals)
-        gaps = [1000 * (b - a) for a, b in zip(times, times[1:])]
-        window = dict(reports=len(times), mean_ms=sum(gaps) / len(gaps), max_ms=max(gaps)) if gaps else None
-        return dict(firmware="Snapper", firmware_version=self.version, session=self.session,
-                    capabilities=capabilities, source="live bridge", verified_ms=last_ms, window=window,
-                    readings=readings,
-                    monitoring=live, heartbeat_ms=now_ms if live else None,
-                    last_report_ms=last_ms if live else None)
-
-
 def watch(board, emit):
     """Publish until the board goes silent. Always ends by clearing live health."""
-    seen = Observation(board, board.connect())
+    session = board.connect()
+    seen = Observation(board.version, board.digest.hex(), *session)
     print(f"Connected: Snapper {seen.version}, boot {seen.session['boot']}", flush=True)
     published = -PUBLISH_S
     last_ms = None

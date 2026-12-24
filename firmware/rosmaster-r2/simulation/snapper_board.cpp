@@ -36,6 +36,20 @@ struct SteadyClock final : r2::hal::MonotonicClock {
     }
 };
 
+// A wheel that follows its duty with a 0.1 s lag. Full duty is 2 m/s, which is 64
+// counts a cycle for calibrated_platform().
+struct Wheel {
+    double counts_per_cycle{0.0};
+    double position{0.0};
+    void turn(const std::int16_t duty, std::int64_t& count, std::int32_t& delta) noexcept {
+        counts_per_cycle += 0.1 * (duty * 64.0 / 32'767.0 - counts_per_cycle);
+        position += counts_per_cycle;
+        const auto now = static_cast<std::int64_t>(position);
+        delta = static_cast<std::int32_t>(now - count);
+        count = now;
+    }
+};
+
 struct PtyPort {
     int fd;
     [[nodiscard]] bool read(std::uint8_t& byte, bool& gap) const noexcept {
@@ -112,6 +126,8 @@ int main(const int argc, char** argv) {
         {clock, motors, steering, encoders, imu, battery, stop, watchdog, link}, config};
     app.initialize();
 
+    Wheel left_wheel;
+    Wheel right_wheel;
     r2::application::RunnerState runner;
     auto last_state = r2::safety::SafetyState::boot;
     bool last_driving = false;
@@ -130,6 +146,12 @@ int main(const int argc, char** argv) {
         if (cycle % 10U == 0U) {
             app.send_robot_state();
         }
+        if (cycle % 2U == 1U) {
+            app.send_imu();
+        }
+        left_wheel.turn(motors.left_, encoders.sample_.left_count, encoders.sample_.left_delta);
+        right_wheel.turn(motors.right_, encoders.sample_.right_count,
+                         encoders.sample_.right_delta);
         const bool driving = motors.left_ != 0 || motors.right_ != 0;
         if (app.safety_state() != last_state || driving != last_driving) {
             last_state = app.safety_state();

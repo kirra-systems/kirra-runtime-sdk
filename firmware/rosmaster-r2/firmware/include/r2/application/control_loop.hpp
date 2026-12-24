@@ -152,6 +152,9 @@ public:
     // Send one ROBOT_STATE of the last tick. No effect without a session.
     void send_robot_state() noexcept;
 
+    // Send the last tick's IMU reading. No effect without a session.
+    void send_imu() noexcept;
+
     // Observability accessors (used by the host tests and by a future telemetry
     // path). None of these mutate the loop.
     [[nodiscard]] safety::SafetyState safety_state() const noexcept;
@@ -206,6 +209,7 @@ private:
     hal::EncoderSnapshot encoders_{};
     WheelSpeeds speeds_{};
     hal::BatterySample battery_{};
+    hal::ImuSample imu_{};
     bool battery_seen_{false};
     double steering_angle_rad_{0.0};
     std::uint64_t now_us_{0U};

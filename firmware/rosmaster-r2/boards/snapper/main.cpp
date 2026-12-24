@@ -32,6 +32,7 @@ namespace {
 constexpr std::uint64_t kSettlePollUs = 5'000U;
 constexpr std::uint64_t kCycleUs = 10'000U;  // 100 Hz
 constexpr std::uint32_t kReportCycles = 10U;
+constexpr std::uint32_t kImuCycles = 2U;  // 50 Hz, never in a report's cycle
 constexpr std::uint32_t kBlinkCycles = 50U;
 
 r2::drivers::Mmio g_bus;
@@ -114,6 +115,9 @@ extern "C" int r2_app_main() {
         g_hal.sound_alerts(app);
         if (cycle % kReportCycles == 0U) {
             app.send_robot_state();
+        }
+        if (cycle % kImuCycles == 1U) {
+            app.send_imu();
         }
         r2::application::status_led_write(r2::application::heartbeat_on(cycle, kBlinkCycles));
         next += kCycleUs;

@@ -9,6 +9,7 @@
 #include "r2/drivers/device_store.hpp"
 #include "r2/drivers/uart.hpp"
 #include "r2/protocol/command_ack.hpp"
+#include "r2/protocol/imu_report.hpp"
 #include "r2/protocol/robot_state.hpp"
 
 #include <algorithm>
@@ -445,6 +446,33 @@ void test_robot_state_report() {
           "unknown and saturated speeds");
 }
 
+void test_imu_report() {
+    Session session;
+    session.imu.sample_.acceleration_mps2[2] = -9.5F;
+    session.imu.sample_.angular_velocity_rad_s[0] = 0.25F;
+    session.app->tick(0.01);
+    session.wire.out.clear();
+    session.app->send_imu();
+    r2::protocol::Frame frame{};
+    check(session.wire.out.size() == 1U &&
+              r2::protocol::decode_authenticated(session.wire.out[0].bytes.data(),
+                                                 session.wire.out[0].length, session.down,
+                                                 frame) == r2::protocol::DecodeStatus::ok &&
+              frame.type == r2::protocol::MessageType::imu && frame.payload_length == 32U,
+          "an IMU report is authenticated");
+    float z = 0.0F;
+    float roll = 0.0F;
+    std::memcpy(&z, frame.payload.data() + 12U, 4U);
+    std::memcpy(&roll, frame.payload.data() + 16U, 4U);
+    check(frame.payload[0] == 1U && frame.payload[1] == 1U && z == -9.5F && roll == 0.25F,
+          "with the reading of the last tick");
+
+    r2::protocol::ImuReport bad{};
+    bad.valid = true;
+    bad.rotation_rad_s[1] = NAN;
+    check(r2::protocol::encode_imu_report(bad)[1] == 0U, "a reading that is not finite is absent");
+}
+
 struct FlashBus {
     std::map<std::uintptr_t, std::uint32_t> words;
     bool writable{true};
@@ -572,6 +600,7 @@ int main() {
     test_clock_does_not_wrap();
     test_session_commands();
     test_robot_state_report();
+    test_imu_report();
     test_device_store();
     test_clock_and_uart();
     if (failures == 0) {

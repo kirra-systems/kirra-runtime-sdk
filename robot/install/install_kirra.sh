@@ -170,6 +170,7 @@ sudo install -m 0755 "${REPO}/robot/kirra_motor_consumer.py" \
 #                         reaches anything else
 #   serial_exclusivity.py the #887 Tier-3 boot sentinel, imported in main()
 #   kirra_r2cp.py         the R2CP last hop, imported under that drive mode
+#   snapper_feed.py       the board's reports, same mode; needs report_file.py
 #
 # Every deployed robot survived only because it already carried untracked copies
 # from some earlier manual step, which is why this never surfaced: the machines
@@ -179,7 +180,8 @@ sudo install -m 0755 "${REPO}/robot/kirra_motor_consumer.py" \
 # copies exactly what these lines install into an EMPTY directory and imports the
 # consumer there — an untracked leftover in /opt/kirra cannot satisfy it.
 for f in kirra_ffi.py kirra_release_publisher.py r2_drive.py motor_authority.py \
-         serial_exclusivity.py clock_step_guard.py kirra_r2cp.py; do
+         serial_exclusivity.py clock_step_guard.py kirra_r2cp.py \
+         snapper_feed.py report_file.py; do
   sudo install -m 0644 "${REPO}/robot/${f}" "${OPT}/robot/${f}"
 done
 

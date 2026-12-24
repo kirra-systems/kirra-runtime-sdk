@@ -76,6 +76,9 @@ R2CP_REQUIRED = (
 
 # Only when the corresponding feature is switched on.
 ODOM_REQUIRED = ("KIRRA_R2_M_PER_TICK",)
+# The board steers by its own calibration; odometry still needs the wheelbase here.
+R2CP_ODOM_REQUIRED = ODOM_REQUIRED + ("KIRRA_R2_WHEELBASE_M",)
+FLEET_REPORT_KEY = "KIRRA_CONTROLLER_REPORT_DIR"
 CLOSED_LOOP_REQUIRED = ("KIRRA_R2_V_PER_PWM_RIGHT",)
 
 # Needed to load the verify core at all; its absence was one of the restart-loop
@@ -110,6 +113,10 @@ def required_keys(env) -> list[str]:
         # vendor car-type handshake and no measured calibration: the MCU holds
         # its own.
         keys += [k for k in R2CP_REQUIRED if k not in ALWAYS_REQUIRED]
+        if odom_enabled(env):
+            keys += list(R2CP_ODOM_REQUIRED)
+        if (env.get(FLEET_REPORT_KEY) or "").strip():
+            keys.append("KIRRA_ROBOT_ID")
     elif mode == MODE_R2:
         keys += list(R2_REQUIRED)
         if odom_enabled(env):
@@ -126,14 +133,16 @@ def inapplicable_keys(env) -> list[str]:
     as a warning, never a failure — a leftover value is untidy, not unsafe."""
     mode = drive_mode(env)
     if mode == MODE_R2CP:
-        # Everything physical belongs to the MCU in this mode.
-        return (
+        # Everything physical belongs to the MCU in this mode, except what the
+        # host's own odometry needs.
+        other = (
             list(X3_ONLY)
             + list(R2_REQUIRED)
             + list(ODOM_REQUIRED)
             + list(CLOSED_LOOP_REQUIRED)
             + ["KIRRA_R2_DRIVE_DEADBAND_PWM"]
         )
+        return [k for k in other if not (odom_enabled(env) and k in R2CP_ODOM_REQUIRED)]
     if mode == MODE_R2:
         out = list(X3_ONLY)
         if not odom_enabled(env):

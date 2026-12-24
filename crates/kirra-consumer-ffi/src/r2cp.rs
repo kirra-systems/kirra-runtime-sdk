@@ -354,7 +354,8 @@ fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// Write the board's latest report to `buffer` as NUL-terminated JSON: safety
-/// state, faults by name, wheel counts and speed, battery, and `age_ms`.
+/// state, faults by name, wheel counts and speed, battery, motion sensor, session,
+/// and `age_ms`.
 ///
 /// Takes in reports that already arrived, without waiting. Returns the length
 /// without the NUL, 0 if there is no report (always so on a link that is not
@@ -374,10 +375,10 @@ pub unsafe extern "C" fn kirra_r2cp_board_report(
     if link.link.drain().is_err() {
         return 0;
     }
-    let Some((state, age)) = link.link.robot_state() else {
+    let Some(report) = link.link.board_report() else {
         return 0;
     };
-    let text = state.to_json(u64::try_from(age.as_millis()).unwrap_or(u64::MAX));
+    let text = report.to_json();
     if text.len() >= length {
         return -1;
     }

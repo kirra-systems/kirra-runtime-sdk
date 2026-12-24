@@ -5,6 +5,7 @@
 #include "r2/hal/interfaces.hpp"
 #include "r2/kinematics/ackermann.hpp"
 #include "r2/protocol/command_ack.hpp"
+#include "r2/protocol/imu_report.hpp"
 #include "r2/protocol/robot_state.hpp"
 #include "r2/protocol/session.hpp"
 #include "r2/protocol/wire.hpp"
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 namespace r2::application {
@@ -275,6 +277,20 @@ void Application::send_robot_state() noexcept {
     send(frame);
 }
 
+void Application::send_imu() noexcept {
+    protocol::ImuReport report{};
+    std::copy_n(std::begin(imu_.acceleration_mps2), 3U, report.acceleration_mps2.begin());
+    std::copy_n(std::begin(imu_.angular_velocity_rad_s), 3U, report.rotation_rad_s.begin());
+    report.temperature_c = imu_.temperature_c;
+    report.valid = imu_.valid;
+    const auto payload = protocol::encode_imu_report(report);
+    protocol::Frame frame{};
+    frame.type = protocol::MessageType::imu;
+    frame.payload_length = static_cast<std::uint16_t>(payload.size());
+    std::copy(payload.begin(), payload.end(), frame.payload.begin());
+    send(frame);
+}
+
 // Outside a session there is no shared clock, so only reception time counts.
 bool Application::recent(const protocol::Frame& frame,
                          const std::uint64_t limit_us) const noexcept {
@@ -360,6 +376,7 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     const double right_mps = speeds.right_mps;
     const hal::BatterySample battery = averaged_battery();
     const hal::ImuSample imu = hal_.imu.sample();
+    imu_ = imu;
 
     const bool battery_voltage_safe =
         battery.voltage_valid && std::isfinite(battery.voltage_v) &&
