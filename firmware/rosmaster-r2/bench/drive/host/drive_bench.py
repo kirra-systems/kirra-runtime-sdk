@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pulse one R2 motor or servo through the drive bench image, wheels up.
+"""Read the board, or pulse one R2 motor or servo through the drive bench image, wheels up.
 
     python3 drive_bench.py identify     --sha256 DIGEST --provision FILE
     python3 drive_bench.py motor M1 440 --sha256 DIGEST --provision FILE --ms 300
@@ -23,7 +23,8 @@ import time
 
 HELLO, CAPABILITIES, MOTION, ACK, DIAGNOSTICS = 1, 2, 16, 17, 36
 AUTH, RESPONSE = 4, 2
-RESULTS = {0: "accepted", 1: "malformed", 2: "out of limits", 3: "busy, try again"}
+RESULTS = {0: "accepted", 1: "malformed", 2: "out of limits", 3: "busy, try again", 4: "stop key pressed, reset the board"}
+IMU_STATES = ("starting", "waking", "running", "absent", "misconfigured", "frozen")
 TARGETS = {"M1": 1, "M4": 2, "S1": 3, "S2": 4, "S3": 5, "S4": 6}
 
 
@@ -134,6 +135,7 @@ class Board:
         self.buffer = bytearray()
         self.up = self.down = None
         self.sequence = 2
+        self.version = self.latest = None
 
     def frames(self, seconds):
         until = time.monotonic() + seconds
@@ -165,6 +167,7 @@ class Board:
             raise BenchError("board nonce does not verify")
         if caps[52:84] != self.digest:
             raise BenchError(f"wrong image on the board: {caps[52:84].hex()}")
+        self.version = f"{caps[50]}.{caps[49]}.{caps[48]}"
         prk = mac(caps[4:36], self.root)
         self.up = mac(prk, b"R2CP-SBC-TO-MCU-V1\x01")
         self.down = mac(prk, b"R2CP-MCU-TO-SBC-V1\x01")
@@ -182,17 +185,35 @@ class Board:
         self.port.write(pack(MOTION, self.sequence, body, self.up))
         return self.sequence
 
+    def telemetry(self, wire):
+        """The readings in an authentic report, or None for any other frame."""
+        got = unpack(wire, self.down)
+        if not got or got[0] != DIAGNOSTICS or got[2][:4] != b"SNT1" or len(got[2]) != 36:
+            return None
+        body = got[2]
+        left, right, active, imu, remaining, millivolts, who, valid = struct.unpack("<iiBBHHBB", body[4:20])
+        axes = struct.unpack("<7h", body[20:34])
+        return dict(
+            counts=(left, right), active=active, remaining_ms=remaining,
+            stop_key=bool(body[34]),
+            battery_v=None if millivolts == 0xFFFF else millivolts / 1000,
+            imu=IMU_STATES[imu] if imu < len(IMU_STATES) else "unknown", imu_who_am_i=who,
+            acceleration=tuple(a / 100 for a in axes[:3]) if valid else None,
+            rotation=tuple(a / 1000 for a in axes[3:6]) if valid else None,
+            temperature_c=axes[6] / 100 if valid else None)
+
     def watch(self, seconds, sequence=None):
         """Wheel counts before and after, and the reply to sequence."""
         first = last = result = None
         for wire in self.frames(seconds):
-            got = unpack(wire, self.down)
-            if not got:
-                continue
-            if got[0] == DIAGNOSTICS and got[2][:4] == b"ENC2":
-                last = struct.unpack("<ii", got[2][4:12])
+            report = self.telemetry(wire)
+            if report:
+                self.latest = report
+                last = report["counts"]
                 first = first or last
-            elif got[0] == ACK and struct.unpack("<I", got[2][4:8])[0] == sequence:
+                continue
+            got = unpack(wire, self.down)
+            if got and got[0] == ACK and struct.unpack("<I", got[2][4:8])[0] == sequence:
                 result = got[2][8]
         return first, last, result
 
@@ -216,6 +237,26 @@ def run(board, target, value, duration):
     return result
 
 
+def require_consumer_stopped():
+    state = subprocess.run(["systemctl", "is-active", "kirra-consumer.service"],
+                           capture_output=True, text=True).stdout.strip()
+    if state not in ("inactive", "failed"):
+        raise BenchError(f"kirra-consumer.service is {state or 'unknown'}; stop it first")
+
+
+def describe(report):
+    lines = [f"Wheel counts: M1, M4 = {report['counts']}"]
+    volts = report["battery_v"]
+    lines.append("Battery: no reading" if volts is None else f"Battery: {volts:.2f} V (compare with a multimeter)")
+    lines.append(f"Motion sensor: {report['imu']}, chip id {report['imu_who_am_i']:#04x} (expected 0xea)")
+    lines.append(f"Stop key: {'pressed, reset the board to continue' if report['stop_key'] else 'not pressed'}")
+    if report["acceleration"]:
+        lines.append("  acceleration m/s2 x {:.2f}  y {:.2f}  z {:.2f}".format(*report["acceleration"]))
+        lines.append("  rotation rad/s    x {:.3f}  y {:.3f}  z {:.3f}".format(*report["rotation"]))
+        lines.append(f"  temperature {report['temperature_c']:.1f} C")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -229,10 +270,7 @@ def main():
         one.add_argument("--sha256", required=True, help="SHA-256 of the image you flashed")
         one.add_argument("--provision", required=True, help="this board's provision record")
     args = parser.parse_args()
-    state = subprocess.run(["systemctl", "is-active", "kirra-consumer.service"],
-                           capture_output=True, text=True).stdout.strip()
-    if state not in ("inactive", "failed"):
-        raise BenchError(f"kirra-consumer.service is {state or 'unknown'}; stop it first")
+    require_consumer_stopped()
     digest = bytes.fromhex(args.sha256)
     if args.action != "identify" and input("Wheels off the ground and clear? Type WHEELS UP: ") != "WHEELS UP":
         raise BenchError("cancelled")
@@ -240,12 +278,14 @@ def main():
     try:
         board = Board(port, load_key(args.provision), digest)
         boot, attempt = board.connect()
-        print(f"Connected: drive bench image, boot {boot}, attempt {attempt}")
+        print(f"Connected: Snapper {board.version} drive bench image, boot {boot}, attempt {attempt}")
         if args.action != "identify":
             return run(board, TARGETS[args.target], args.value, args.ms)
         _, counts, _ = board.watch(0.5)
-        print(f"Wheel counts: M1, M4 = {counts}")
-        return 0 if counts else 1
+        if counts is None:
+            raise BenchError("no reports from the board")
+        print(describe(board.latest))
+        return 0
     finally:
         port.close()
 

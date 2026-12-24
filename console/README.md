@@ -232,6 +232,24 @@ The panel polls twice a second while configured. These times describe operator
 telemetry; the panel cannot authorize motion. Stock Doctor observations can
 supply identity and capabilities; this observer monitors live cadence for LAB3.
 
+### Snapper on Live Fleet
+
+A board running the Snapper drive bench image is reported by its own monitor, which
+replaces `controller_report.py --watch` while it runs. Stop `kirra-consumer.service`
+first: the monitor holds the motor port, and never sends a motion command.
+
+```bash
+python3 robot/snapper_monitor.py --output-dir "$dir" --robot-id r2-bench \
+  --mcu STM32F103 --sha256 "$image_sha256" --provision "$provision_record"
+```
+
+The board proves its identity with its key and names the image it runs. The monitor
+refuses any image other than `--sha256`. The panel shows the firmware version, boot,
+image digest, report health, battery voltage and motion sensor state. Readings
+disappear when reports stop. The battery scale is not yet checked against a
+multimeter. Kirra Doctor's `controller` module reports the same session. The provision
+record is a secret: keep it out of the report directory.
+
 ### Live Fleet compute
 
 Set `KIRRA_COMPUTE_REPORT_DIR` on the console to an absolute, readable directory

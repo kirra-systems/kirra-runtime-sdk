@@ -10,6 +10,7 @@
 
 #include "pulse_control.hpp"
 
+#include "r2/hal/interfaces.hpp"
 #include "r2/protocol/mac.hpp"
 #include "r2/protocol/wire.hpp"
 
@@ -29,7 +30,32 @@ struct Identity {
     Key device_key{};
     Key image_digest{};
     std::uint32_t boot{0U};
+    std::uint32_t version{0U};  // major << 16 | minor << 8 | patch
 };
+
+// One periodic report. Sent as SNT1, 36 bytes, little-endian.
+struct Telemetry {
+    std::int64_t left{0};
+    std::int64_t right{0};
+    Target active{Target::none};
+    std::uint16_t remaining_ms{0U};
+    bool stop_key{false};
+    std::uint8_t imu_state{0U};  // r2::drivers::ImuState
+    std::uint8_t imu_who_am_i{0U};
+    r2::hal::BatterySample battery{};
+    r2::hal::ImuSample imu{};
+};
+
+inline void put16(std::uint8_t* out, const std::uint16_t value) noexcept {
+    out[0] = static_cast<std::uint8_t>(value);
+    out[1] = static_cast<std::uint8_t>(value >> 8U);
+}
+
+// Scaled and saturated to a signed 16-bit field.
+inline void put_scaled(std::uint8_t* out, const float value, const float scale) noexcept {
+    const float bounded = std::clamp(value * scale, -32'768.0F, 32'767.0F);
+    put16(out, static_cast<std::uint16_t>(static_cast<std::int16_t>(bounded)));
+}
 
 inline void put32(std::uint8_t* out, const std::uint32_t value) noexcept {
     for (unsigned i = 0U; i < 4U; ++i) {
@@ -88,22 +114,35 @@ public:
         }
     }
 
-    // Queue a wheel report. Only when ready and idle.
-    void report(const std::int64_t left, const std::int64_t right, const Target active,
-                const std::uint16_t remaining_ms) noexcept {
+    // Queue a report. Only when ready and idle.
+    void report(const Telemetry& now) noexcept {
         if (state_ != State::ready || transmitting()) {
             return;
         }
         protocol::Frame frame{};
         frame.type = protocol::MessageType::diagnostics;
-        frame.payload_length = 16U;
+        frame.payload_length = 36U;
         auto* const out = frame.payload.data();
-        std::memcpy(out, "ENC2", 4U);
-        put32(out + 4U, static_cast<std::uint32_t>(left));
-        put32(out + 8U, static_cast<std::uint32_t>(right));
-        out[12] = static_cast<std::uint8_t>(active);
-        out[14] = static_cast<std::uint8_t>(remaining_ms);
-        out[15] = static_cast<std::uint8_t>(remaining_ms >> 8U);
+        std::memcpy(out, "SNT1", 4U);
+        put32(out + 4U, static_cast<std::uint32_t>(now.left));
+        put32(out + 8U, static_cast<std::uint32_t>(now.right));
+        out[12] = static_cast<std::uint8_t>(now.active);
+        out[13] = now.imu_state;
+        put16(out + 14U, now.remaining_ms);
+        // Millivolts, or 0xFFFF when there is no valid reading.
+        put16(out + 16U, now.battery.voltage_valid
+                             ? static_cast<std::uint16_t>(now.battery.voltage_v * 1'000.0F)
+                             : std::uint16_t{0xFFFFU});
+        out[18] = now.imu_who_am_i;
+        out[19] = now.imu.valid ? 1U : 0U;
+        if (now.imu.valid) {
+            for (std::size_t axis = 0U; axis < 3U; ++axis) {
+                put_scaled(out + 20U + 2U * axis, now.imu.acceleration_mps2[axis], 100.0F);
+                put_scaled(out + 26U + 2U * axis, now.imu.angular_velocity_rad_s[axis], 1'000.0F);
+            }
+            put_scaled(out + 32U, now.imu.temperature_c, 100.0F);
+        }
+        out[34] = now.stop_key ? 1U : 0U;
         send(frame);
     }
 
@@ -190,6 +229,7 @@ private:
         put32(out + 36U, identity_.boot);
         put32(out + 40U, attempt_);
         put32(out + 44U, 3U);  // features: timed motor pulse, timed servo pulse
+        put32(out + 48U, identity_.version);
         std::copy(identity_.image_digest.begin(), identity_.image_digest.end(), out + 52);
         // A reply may replace a report that is still being sent. The host reads
         // the broken frame as noise and retries.

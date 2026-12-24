@@ -53,6 +53,9 @@ class Emulator:
         self.watchdog = False
         self.pulses, self.rise = [], None
         self.drive_log = set()
+        self.imu, self.imu_bank, self.spi, self.spi_reply = {(0, 0): 0xEA}, 0, None, 0
+        self.imu[0, 0x31] = 0x08  # 1 g on z
+        self.adc, self.key_down = 3400, False
         sp, self.pc = struct.unpack("<II", image[:8])
         cpu.reg_write(arm.UC_ARM_REG_SP, sp)
 
@@ -66,13 +69,45 @@ class Emulator:
             return self.incoming.pop(0)
         if address == 0x4002200C:
             return 0x20 if self.regs.get(0x40022010) in (0, 1) else 0
+        if address == 0x40003808:
+            return 3
+        if address == 0x4000380C:
+            return self.spi_reply
+        if address == 0x40012400:
+            return 2
+        if address == 0x40012408:
+            return self.regs.get(address, 0) & ~0xC
+        if address == 0x4001244C:
+            assert self.regs[0x40012434] == 14, "battery is on ADC channel 14"
+            return self.adc
+        if address == 0x40011408:
+            return 0 if self.key_down else 4
         return self.regs.get(address, 0)
+
+    def spi_transfer(self, value):
+        """ICM-20948 registers on SPI2, chip select PB12."""
+        assert not self.regs.get(GPIOB + 0x0C, 0) & 0x1000, "SPI used without chip select"
+        if self.spi is None:
+            self.spi = value
+            return
+        at = self.imu_bank, self.spi & 0x7F
+        if self.spi & 0x80:
+            self.spi_reply = self.imu.get(at, 0)
+            if at == (0, 0x2E):
+                self.imu[at] = (self.spi_reply + 1) & 7  # sensor noise
+        elif at[1] == 0x7F:
+            self.imu_bank = value >> 4
+        else:
+            self.imu[at] = value
+        self.spi += 1
 
     def write(self, _cpu, offset, size, value, base):
         address = base + offset
         self.regs[address] = value
         if address == 0x40013804:
             self.outgoing.append(value & 0xFF)
+        elif address == 0x4000380C:
+            self.spi_transfer(value & 0xFF)
         elif address == 0x40022004:
             if (self.flash_key, value) == (0x45670123, 0xCDEF89AB):
                 self.regs[0x40022010] = 0
@@ -87,6 +122,8 @@ class Emulator:
             output = self.regs.get(port + 0x0C, 0)
             on = address - port == 0x10
             self.regs[port + 0x0C] = output | value if on else output & ~value
+            if port == GPIOB and value & 0x1000:
+                self.spi = None
             if port == GPIOC and value & 0xF:
                 if on:
                     self.rise = (value, self.next_tim7_origin)
@@ -250,6 +287,29 @@ class DriveBenchImage(unittest.TestCase):
         self.board.sequence = 2
         self.assertEqual(self.board.connect(), (4, 2))
         self.assertEqual(self.emulator.duties(), (0, 0, 0, 0))
+
+    def test_reports_sensors_and_version(self):
+        self.connect()
+        self.assertRegex(self.board.version, r"^\d+\.\d+\.\d+$")
+        self.board.watch(0.3)
+        report = self.board.latest
+        self.assertAlmostEqual(report["battery_v"], 3400 * 3.3 / 4096 * 4.03, delta=0.002)
+        self.assertEqual((report["imu"], report["imu_who_am_i"]), ("running", 0xEA))
+        self.assertAlmostEqual(report["acceleration"][2], 9.8, delta=0.02)
+        self.assertFalse(report["stop_key"])
+
+    def test_stop_key_ends_the_pulse_and_locks(self):
+        self.connect()
+        self.board.pulse(1, 100, 1000)
+        self.emulator.advance(800_000)
+        self.assertEqual(self.emulator.duties(), (39, 0, 0, 0))
+        self.emulator.key_down = True
+        self.emulator.advance(40_000)
+        self.emulator.key_down = False
+        self.assertEqual(self.emulator.duties(), (0, 0, 0, 0))
+        self.assertEqual(self.pulse("M4", 100, 100), 4)
+        self.assertEqual(self.emulator.drive_log, {(0, 0, 0, 0)})
+        self.assertTrue(self.board.latest["stop_key"])
 
     def test_wrong_image_is_refused(self):
         self.board.digest = bytes(32)

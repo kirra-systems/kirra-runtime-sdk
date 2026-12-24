@@ -72,7 +72,7 @@ The machine-readable copy is `hal/include/r2/hal/board_manifest.hpp`.
 |---|---|---|---|
 | Status LED | PC13, active-low GPIO | Official board | Verify color/polarity |
 | Active buzzer | PC5 GPIO | Official board | Verify polarity |
-| User key | PD2 GPIO | Official board | Verify pull-up/debounce |
+| User key | PD2 GPIO | Official board | Snapper's stop key. Verify that it closes to ground |
 | UART | PA9/PA10 USART1 | Official board | Scope voltage and maximum baud |
 | Servo S1–S4 | PC3/PC2/PC1/PC0, TIM7 software PWM in lessons | Official board | Identify R2 steering connector |
 | RGB | PB5, SPI3 MOSI/DMA, WS2812 encoding | Official board revision-dependent | Inspect revision |
@@ -182,7 +182,7 @@ isolated Linux adapter, never in the real-time MCU core.
 ## Stock firmware observations (`STOCK-365-EMU`)
 
 The stock image was sent its own serial commands on an emulated MCU, with no
-motion sensor, battery or encoder signal attached. Pins, timers and pulses were
+encoder signal attached. Pins, timers and pulses were
 recorded; no vendor code was copied. Each row still needs the bench check.
 
 | Item | Observation |
@@ -193,12 +193,18 @@ recorded; no vendor code was copied. Each row still needs the bench check.
 | Duty | 44.4 % + 0.556 % per command unit, so `+20` is 55.6 % and `+100` is full on |
 | Steering (`0x31`) | moves only S1 (PC3), at 50 Hz |
 | Steering pulse | 988 µs at -45 (left), about 1490 µs at 0, 1980 µs at +45, so about 11 µs per unit |
-| Battery | the ADC reads channel 14 (PC4), not the tutorial's PA5 |
-| Motion sensor | tries an ICM20948 on SPI2 and halts if it is missing |
+| Battery | the ADC reads channel 14 (PC4), not the tutorial's PA5. Reported voltage matches a 4.03 divider and a 3.3 V reference at four input levels |
+| Motion sensor | needs an ICM20948 on SPI2 (chip id `0xEA`): with one emulated it boots, without one it halts |
 
 Together with the bench record, where positive turned both wheels forward, this
 makes forward "input B" on M1 and "input A" on M4. The bench deadband, about 5
 command units, is about 47 % duty.
+
+This R2 has run V3.6.5, which halts without an ICM20948, so its motion sensor is an
+ICM20948 and not the MPU9250 variant. The bench image reads the chip id to confirm.
+
+A photo of the unit (2026-12-24) shows board `YB-ERF01-V3.0` and a motor plugged into
+M1, with M2 and M3 empty. It does not show the steering plug or M4 clearly.
 
 In car type 5 the stock motion command (`0x12`) drives M2 and M4. This R2 has its
 left motor on M1, which explains why that command moved only one wheel
@@ -220,13 +226,13 @@ Never import X3 assumptions:
 
 | Unknown | Method | Motion gate |
 |---|---|---|
-| PCB revision/MCU marking | Photograph and BOM record | Blocks flash |
+| PCB revision/MCU marking | Revision photographed: `YB-ERF01-V3.0`. MCU marking still open | Blocks flash |
 | R2 motor channels/polarity | Continuity, then elevated low-duty pulse | Blocks PWM |
 | Bridge safe state/enable | Scope reset and fault paths | Blocks floor test |
 | Encoder channels/sign/PPR | Hand rotation and counter capture | Blocks closed loop |
 | Steering connector/pulse/endpoints | Continuity and protractor fixture | Blocks steering |
 | IMU variant/orientation | Chip marking, WHO_AM_I, six-face test | Blocks fused odometry |
 | Battery divider/reference | Continuity and calibrated supply sweep | Blocks battery policy |
-| E-stop electrical authority | Schematic/continuity and oscilloscope | Blocks any motion |
+| E-stop electrical authority | Owner chose the onboard user key (2026-12-24): a software stop with no electrical cutoff. Confirm on the bench | Blocks any motion |
 | High-speed UART | BER and latency under load | Blocks <2 ms claim |
 | Oscillator/watchdogs/brownout | Clock measurement and reset-cause injection | Blocks production |

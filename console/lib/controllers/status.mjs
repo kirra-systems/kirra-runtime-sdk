@@ -2,6 +2,7 @@ import { readReports } from '../fleet/read-reports.mjs'
 
 const timestamp = t => Number.isSafeInteger(t) && t > 0
 const shortText = s => typeof s === 'string' && s.length > 0 && s.length <= 100
+const IMU = ['starting', 'waking', 'running', 'absent', 'misconfigured', 'frozen', 'unknown']
 const metric = n => Number.isFinite(n) && n >= 0
 
 // The response is an explicit projection of the report. Extra disk fields are private.
@@ -13,7 +14,7 @@ export function summarize(raw, id, now) {
       !Array.isArray(raw.capabilities) || raw.capabilities.length > 12 ||
       !raw.capabilities.every(shortText)) return null
   let session = null
-  if (raw.firmware === 'LAB3') {
+  if (['LAB3', 'Snapper'].includes(raw.firmware)) {
     const s = raw.session
     if (!s || typeof s.digest !== 'string' || !/^[0-9a-f]{64}$/.test(s.digest) ||
         !timestamp(s.boot) || !timestamp(s.attempt)) return null
@@ -29,8 +30,14 @@ export function summarize(raw, id, now) {
   const monitored = raw.monitoring === true && raw.source === 'live bridge' && session && window &&
     timestamp(raw.heartbeat_ms) && raw.heartbeat_ms <= now && now - raw.heartbeat_ms < 1000 &&
     timestamp(raw.last_report_ms) && raw.last_report_ms <= raw.heartbeat_ms
+  // Snapper sends its own version and sensor readings. Readings are live values only.
+  const version = raw.firmware === 'Snapper' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(raw.firmware_version)
+    ? raw.firmware_version : null
+  const { battery_v, imu } = raw.readings ?? {}
+  const readings = monitored && raw.firmware === 'Snapper' && IMU.includes(imu)
+    ? { battery_v: metric(battery_v) && battery_v < 100 ? battery_v : null, imu } : null
   const age_ms = monitored ? now - raw.last_report_ms : null
-  return { robot_id: id, firmware: raw.firmware, mcu: raw.mcu, session, window,
+  return { robot_id: id, firmware: raw.firmware, firmware_version: version, readings, mcu: raw.mcu, session, window,
     capabilities: raw.capabilities, source: raw.source, verified_ms: raw.verified_ms, age_ms,
     health: age_ms === null ? 'Unobserved' : age_ms >= 250 ? 'Stale' : 'Receiving',
     remaining_ms: monitored ? 1000 - (now - raw.heartbeat_ms) : 0 }

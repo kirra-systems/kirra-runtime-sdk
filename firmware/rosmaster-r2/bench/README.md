@@ -11,7 +11,7 @@ run the `Application` control loop or the `SafetyManager`.
 | Target | Reports itself as | What it does |
 |---|---|---|
 | `snapper_bench_encoder` | `LAB3` | Authenticated handshake and encoder reports. No motor or servo code; motion commands are ignored. |
-| `snapper_bench_drive` | `SNPR` | The same handshake, plus one timed motor or servo pulse at a time. |
+| `snapper_bench_drive` | `SNPR` | The same handshake, one timed motor or servo pulse at a time, and reports of version, wheel counts, battery, motion sensor and stop key. |
 
 Both use the standalone linker script, which keeps the last two 2 KB flash pages
 free for the board's key record (`0x0803F000`) and boot journal (`0x0803F800`).
@@ -38,10 +38,12 @@ The board enforces these limits itself, whatever the host sends:
 - commands only under the key of the current session, with an increasing sequence
   number, so a replayed command does nothing;
 - a malformed or out-of-limit request, or a new connection, stops everything;
+- pressing the stop key (the small user key on the board) ends the pulse, and nothing
+  runs again until the board is reset;
 - a watchdog of about 250 ms resets the board if the main loop stops.
 
-There is no current sensing, E-stop input or battery reading in this image. The
-hand on the power switch is the E-stop.
+There is no current sensing. The stop key works through the firmware and does not
+cut motor power, so keep a hand on the power switch.
 
 Status: host-tested, and the linked image has been run on an emulated Cortex-M3.
 It has **not** run on a board. The emulator cannot show that the pins are right.
@@ -68,7 +70,8 @@ python3 drive_bench.py motor M1 200 --ms 1000 --sha256 DIGEST --provision RECORD
 
 | Step | Connected | Command | Write down |
 |---|---|---|---|
-| 1 | nothing | `identify` | Boot number. Turn each rear wheel forward by hand: which count moves, and its sign. |
+| 1 | nothing | `identify` | Boot number. Turn each rear wheel forward by hand: which count moves, and its sign. Battery voltage next to a multimeter reading. Motion sensor `running`, and which axis reads about 9.8 with the robot level. |
+| 1b | nothing | press the stop key, then `identify` | Stop key reads `pressed`. Press RESET: it reads `not pressed` again. |
 | 2 | nothing | `motor M1 200`, `motor M1 -200`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
 | 3 | M1 only | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
 | 4 | M4 only | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
@@ -86,6 +89,14 @@ connector shows voltage, the PB0/PB1 pin assignment is wrong: stop there.
 Those results fill the open entries in `docs/HARDWARE_REFERENCE.md`. After that
 the drivers can be wired into the `Application`, which also still needs an IMU,
 battery and E-stop driver before it will arm.
+
+## Live Fleet
+
+`robot/snapper_monitor.py` holds the serial port, checks the board's identity and
+image, and publishes its version, battery, motion sensor and wheel report health to
+the Live Fleet page. It never sends a motion command. Setup is in
+`console/README.md`. Stop it before using `drive_bench.py`, because only one program
+can hold the port.
 
 ## Tests
 

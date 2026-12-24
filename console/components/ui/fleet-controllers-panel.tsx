@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 import { Panel } from './primitives'
 
 type Controller = {
-  robot_id: string; mcu: string | null; firmware: string; capabilities: string[]
+  robot_id: string; mcu: string | null; firmware: string; firmware_version?: string | null
+  readings?: { battery_v: number | null; imu: string } | null; capabilities: string[]
   source: string; verified_ms: number; health: 'Receiving' | 'Stale' | 'Unobserved'
   age_ms: number | null; remaining_ms: number
   session: { digest: string; boot: number; attempt: number } | null
@@ -62,11 +63,15 @@ export function FleetControllersPanel({ robotIds }: { robotIds: string[] }) {
           <strong className="font-mono text-ink">{id}</strong>
           <span className={health === 'Receiving' ? 'text-safe' : health === 'Stale' ? 'text-warn' : 'text-muted'}>{health}</span>
         </div>
-        <p>MCU {row.mcu ? row.mcu + ' (commissioned)' : 'unknown'} · Firmware {row.firmware}</p>
+        <p>MCU {row.mcu ? row.mcu + ' (commissioned)' : 'unknown'} · Firmware {row.firmware}{row.firmware_version && ` ${row.firmware_version}`}</p>
         {row.session && <p className="break-all font-mono text-xs text-muted">Boot {row.session.boot} · Attempt {row.session.attempt} · SHA-256 {row.session.digest}</p>}
         <p>Verified capabilities · {row.capabilities.join(', ') || 'None observed'}</p>
         <p>Motor actuation and steering · Untested</p>
         {health !== 'Unobserved' && <p>Report age at observation · {row.age_ms} ms</p>}
+        {health === 'Receiving' && row.readings && <p>
+          Battery · {row.readings.battery_v === null ? 'No reading' : `${row.readings.battery_v.toFixed(1)} V`}
+          {' · '}Motion sensor · {row.readings.imu === 'running' ? 'OK' : row.readings.imu}
+        </p>}
         {row.window && <p>Last measured window · {row.window.reports} reports · Mean {row.window.mean_ms.toFixed(2)} ms · Longest gap {row.window.max_ms.toFixed(2)} ms</p>}
         <p className="text-xs text-muted">Last verified {new Date(row.verified_ms).toISOString()} · {row.source}</p>
       </section>

@@ -9,9 +9,12 @@
 
 #include "../encoder/handshake.hpp"  // key page, boot journal, image digest, UART
 
+#include "r2/drivers/battery.hpp"
 #include "r2/drivers/encoders.hpp"
+#include "r2/drivers/imu_icm20948.hpp"
 #include "r2/drivers/motor_bridge.hpp"
 #include "r2/drivers/servo.hpp"
+#include "r2/drivers/stop_key.hpp"
 
 #include <cstdint>
 
@@ -19,6 +22,7 @@ namespace {
 
 constexpr std::uint32_t kClockHz = 8'000'000U;  // HSI, not the PLL
 constexpr std::uint32_t kReportMs = 50U;
+constexpr std::uint32_t kSensorMs = 5U;
 
 r2::drivers::Mmio g_bus;
 volatile std::uint32_t g_milliseconds;
@@ -49,6 +53,7 @@ struct Actions {
 
 Servo* g_servo;
 Control* g_control;
+r2::drivers::StopKeyStm32<r2::drivers::Mmio> g_stop_key{g_bus};
 
 void start_tick() {
     g_bus.write(0xE000'E014U, kClockHz / 1'000U - 1U);
@@ -80,7 +85,11 @@ bool start_watchdog() {
 
 extern "C" void SysTick_Handler() {
     g_milliseconds = g_milliseconds + 1U;
+    g_stop_key.on_millisecond();
     if (g_control != nullptr) {
+        if (g_stop_key.asserted()) {
+            g_control->lock();
+        }
         g_control->on_millisecond();
     }
 }
@@ -98,6 +107,7 @@ extern "C" int r2_app_main() {
         halt();
     }
     static drive_bench::Identity identity;
+    identity.version = (LAB_VERSION_MAJOR << 16U) | (LAB_VERSION_MINOR << 8U) | LAB_VERSION_PATCH;
     if (handshake::read_device_key(identity.device_key)) {
         identity.image_digest = handshake::firmware_digest();
         identity.boot = handshake::reserve_boot(uart);  // 0 disables the peer
@@ -108,12 +118,17 @@ extern "C" int r2_app_main() {
                         static_cast<std::uint16_t>(drive_bench::kMaximumServoUs)}};
     g_servo = &servo;
     servo.initialize();
+    g_stop_key.initialize();
     static Control control{motors, servo};
     g_control = &control;
 
     static const TickClock clock;
     static r2::drivers::EncoderBankStm32<r2::drivers::Mmio> encoders{g_bus, clock};
     encoders.initialize();
+    static r2::drivers::BatteryMonitorStm32<r2::drivers::Mmio> battery{g_bus, clock, kClockHz};
+    (void)battery.initialize();  // a failure is reported as an invalid reading
+    static r2::drivers::ImuIcm20948<r2::drivers::Mmio> imu{g_bus, clock, kClockHz};
+    imu.initialize();
 
     static Actions actions{control};
     static drive_bench::Peer<Actions> peer{identity, actions};
@@ -124,8 +139,18 @@ extern "C" int r2_app_main() {
     }
 
     std::uint32_t reported = 0U;
+    std::uint32_t sensed = 0U;
+    drive_bench::Telemetry telemetry;
     for (;;) {
         g_bus.write(r2::drivers::reg::kIwdg, 0xAAAAU);
+        const std::uint32_t now = g_milliseconds;
+        if (now - sensed >= kSensorMs) {
+            sensed = now;
+            telemetry.battery = battery.sample();
+            telemetry.imu = imu.sample();
+            telemetry.imu_state = static_cast<std::uint8_t>(imu.state());
+            telemetry.imu_who_am_i = imu.who_am_i();
+        }
         if (peer.transmitting()) {
             if (uart_bench::try_write(uart, peer.next_byte())) {
                 peer.byte_sent();
@@ -137,12 +162,15 @@ extern "C" int r2_app_main() {
             peer.receive(static_cast<std::uint8_t>(entry), (entry & uart_irq::gap_before) != 0U);
             continue;
         }
-        const std::uint32_t now = g_milliseconds;
         if (now - reported >= kReportMs) {
             reported = now;
             const auto wheels = encoders.snapshot();
-            peer.report(wheels.left_count, wheels.right_count, control.active(),
-                        control.remaining_ms());
+            telemetry.left = wheels.left_count;
+            telemetry.right = wheels.right_count;
+            telemetry.stop_key = g_stop_key.asserted();
+            telemetry.active = control.active();
+            telemetry.remaining_ms = control.remaining_ms();
+            peer.report(telemetry);
         }
     }
 }

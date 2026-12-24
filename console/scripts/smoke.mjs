@@ -196,13 +196,24 @@ for (const route of ROUTES) {
     verified_ms: Date.UTC(2026, 0, 2), health, remaining_ms: health === 'Unobserved' ? 0 : 900,
     age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated READY'],
     session: { boot: 3, attempt: 3, digest: 'e4'.repeat(32) }, window: { reports: 101, mean_ms: 40.85, max_ms: 41.03 },
+  }, {
+    robot_id: 'snapper-test', mcu: 'STM32F103', firmware: 'Snapper', firmware_version: '0.1.0', source: 'live bridge',
+    verified_ms: Date.UTC(2026, 0, 2), health, remaining_ms: health === 'Unobserved' ? 0 : 900,
+    age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated identity'],
+    readings: health === 'Unobserved' ? null : { battery_v: 11.5, imu: 'running' },
+    session: { boot: 5, attempt: 1, digest: 'ab'.repeat(32) }, window: null,
   }] } }))
   try {
     await page.goto(`http://127.0.0.1:${PORT}/live`, { waitUntil: 'domcontentloaded' })
     const row = page.locator('section').filter({ has: page.getByText('controller-test', { exact: true }) }).last()
+    const snapper = page.locator('section').filter({ has: page.getByText('snapper-test', { exact: true }) }).last()
     for (const state of ['Receiving', 'Stale', 'Unobserved']) {
       health = state
       await row.getByText(state, { exact:true }).waitFor({ timeout:5000 })
+      await snapper.getByText(state, { exact:true }).waitFor({ timeout:5000 })
+      await snapper.getByText(/Firmware Snapper 0\.1\.0/).waitFor()
+      if (await snapper.getByText(/Battery · 11\.5 V · Motion sensor · OK/).count() !== (state === 'Receiving' ? 1 : 0))
+        throw Error(`Snapper readings wrong while ${state}`)
     }
     await row.getByText(/STM32F103.*commissioned/).waitFor()
     await row.getByText(/101 reports.*40.85 ms.*41.03 ms/).waitFor()

@@ -26,6 +26,21 @@ test('250 ms stale boundary, observer expiry, disconnect, clock skew and saved s
   assert.equal(summarize({...sample, key:'private'}, 'r2-bench', 1250).key, undefined)
 })
 
+test('Snapper shows its version, and readings only while live', () => {
+  const snapper = { ...sample, firmware: 'Snapper', firmware_version: '0.1.0',
+    readings: { battery_v: 11.5, imu: 'running' } }
+  const read = (extra = {}, now = 1249) => summarize({ ...snapper, ...extra }, 'r2-bench', now)
+  assert.equal(read().firmware_version, '0.1.0')
+  assert.deepEqual(read().readings, { battery_v: 11.5, imu: 'running' })
+  assert.equal(read({ monitoring: false }).readings, null)
+  assert.equal(read({}, 2200).readings, null)
+  assert.equal(read({ readings: { battery_v: 'x', imu: 'running' } }).readings.battery_v, null)
+  assert.equal(read({ readings: { battery_v: 11.5, imu: '<b>' } }).readings, null)
+  assert.equal(read({ firmware_version: '1; drop' }).firmware_version, null)
+  assert.equal(read({ session: null }), null)
+  assert.equal(summarize(sample, 'r2-bench', 1249).readings, null)
+})
+
 test('imported Doctor observation and matching physical trace reach the read-only route', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'controller-test-'))
   t.after(() => rm(dir, {recursive:true, force:true}))

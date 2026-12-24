@@ -23,7 +23,7 @@ inline constexpr std::uint16_t kMinimumDurationMs = 20U;
 inline constexpr std::uint16_t kMaximumDurationMs = 1'000U;
 
 enum class Target : std::uint8_t { none = 0U, m1 = 1U, m4 = 2U, s1 = 3U, s2 = 4U, s3 = 5U, s4 = 6U };
-enum class Result : std::uint8_t { accepted = 0U, malformed = 1U, out_of_limits = 2U, busy = 3U };
+enum class Result : std::uint8_t { accepted = 0U, malformed = 1U, out_of_limits = 2U, busy = 3U, locked = 4U };
 
 struct Pulse {
     Target target{Target::none};
@@ -57,6 +57,9 @@ public:
         if (pulse.target == Target::none) {
             stop();
             return Result::accepted;
+        }
+        if (locked_) {
+            return Result::locked;
         }
         const bool motor = pulse.target == Target::m1 || pulse.target == Target::m4;
         const std::int32_t value = pulse.value;
@@ -98,6 +101,14 @@ public:
         remaining_ms_ = 0U;
     }
 
+    // The stop key was pressed: nothing runs again until the board is reset.
+    void lock() noexcept {
+        if (!locked_) {
+            locked_ = true;
+            stop();
+        }
+    }
+
     void on_millisecond() noexcept {
         if (active_ != Target::none && --remaining_ms_ == 0U) {
             stop();
@@ -112,6 +123,7 @@ private:
     Servo& servo_;
     Target active_{Target::none};
     std::uint16_t remaining_ms_{0U};
+    bool locked_{false};
 };
 
 }  // namespace drive_bench

@@ -4,8 +4,8 @@ No STM32 register implementation is wired into the `Application` until the targe
 board revision and R2 harness are physically verified. Portable code depends only
 on the HAL interfaces.
 
-`include/r2/drivers/` holds first versions of the motor bridge, servo and encoder
-drivers. Only the wheels-up bench image uses them (`../bench/README.md`), to
+`include/r2/drivers/` holds first versions of the motor bridge, servo, encoder,
+IMU (ICM20948), battery and stop key drivers. Only the wheels-up bench image uses them (`../bench/README.md`), to
 collect the evidence below. None of them has run on a board yet, and the M4 pins,
 motor polarity and steering connector still need the bench check. The stock
 firmware agrees with all three (`../docs/HARDWARE_REFERENCE.md`).
@@ -20,7 +20,7 @@ Required drivers:
 | Steering | timer-assisted/DMA GPIO scheduling on documented S1–S4, or require PCB reroute to true timer PWM | pulse jitter/endpoints |
 | IMU | separate ICM20948 SPI and MPU9250 I²C implementations | board option + six-face test |
 | Battery ADC | timer-triggered ADC + DMA + calibrated reference | supply sweep |
-| E-stop | hardware cut/break plus diagnostic GPIO | electrical <10 ms measurement |
+| E-stop | onboard user key first (software only); hardware cut/break plus diagnostic GPIO still required for a production claim | electrical <10 ms measurement |
 | UART | USART1 circular RX DMA + idle-line spans, DMA TX | BER/latency/flood test |
 | Watchdogs | IWDG plus software alive supervision | stuck-task/reset injection |
 | Flash | page-aligned A/B records, readback, power-loss safe | reset-at-every-boundary test |
