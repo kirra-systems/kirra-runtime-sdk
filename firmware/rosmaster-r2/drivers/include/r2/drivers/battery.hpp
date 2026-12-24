@@ -47,6 +47,8 @@ public:
         return ready_;
     }
 
+    void set_divider_ratio(const float ratio) noexcept { ratio_ = ratio; }
+
     // Never waits: returns the newest finished conversion and starts the next.
     [[nodiscard]] hal::BatterySample sample() noexcept override {
         const std::uint64_t now = clock_.now_us();

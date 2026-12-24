@@ -43,7 +43,7 @@ class Emulator:
         cpu.mmio_map(0x40000000, 0x23000, self.read, 0x40000000, self.write, 0x40000000)
         cpu.mmio_map(0xE000E000, 0x1000, self.read, 0xE000E000, self.write, 0xE000E000)
         cpu.hook_add(UC_HOOK_INTR, self.exception)
-        self.mhz = 8
+        self.mhz, self.crystal = 8, True
         self.clock = 0
         self.now = 0.0
         self.incoming, self.outgoing = bytearray(), bytearray()
@@ -63,9 +63,9 @@ class Emulator:
     # Peripherals -----------------------------------------------------------
     def read(self, _cpu, offset, size, base):
         address = base + offset
-        if address == 0x40021000:  # the PLL is ready at once
+        if address == 0x40021000:  # crystal and PLL are ready at once
             on = self.regs.get(address, 0)
-            return on | (on & 1 << 24) << 1
+            return on | (on & (1 << 24 | self.crystal << 16)) << 1
         if address == 0x40013800:
             return 0x80 | (0x20 if self.rx_ready else 0)
         if address == 0x40013804:
@@ -111,7 +111,8 @@ class Emulator:
         if address == 0x40013804:
             self.outgoing.append(value & 0xFF)
         elif address == 0x40021004 and value & 3 == 2:
-            assert value & 0x3F3FF0 == 0x3C0400 and self.regs[0x40022000] == 0x12, "64 MHz setup"
+            wanted = 0x190400 if self.crystal else 0x3C0400
+            assert value & 0x3F3FF0 == wanted and self.regs[0x40022000] == 0x12, "64 MHz setup"
             self.regs[address] = value | 8
             self.mhz = 64
         elif address == 0x4000380C:

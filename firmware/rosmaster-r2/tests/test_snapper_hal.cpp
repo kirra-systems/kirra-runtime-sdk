@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
@@ -256,6 +257,34 @@ void test_loop_feeds_the_watchdog_and_checks_its_pace() {
     check(!hal.initialize() && !stuck.actuated, "no watchdog, no start");
 }
 
+void test_buzzer() {
+    r2::drivers::Alerts alerts;
+    std::string pattern;
+    for (int cycle = 0; cycle < 80; ++cycle) {
+        const bool on = alerts.update(1U, false);
+        if (cycle % 10 == 5) {
+            pattern += on ? '#' : '.';
+        }
+    }
+    check(pattern == "#.#.#...", "a new fault beeps three times, then stays quiet");
+    int cycles_on = 0;
+    for (int cycle = 0; cycle < 1'000; ++cycle) {
+        cycles_on += alerts.update(1U, true) ? 1 : 0;
+    }
+    check(cycles_on == 60, "a low battery beeps every five seconds");
+
+    Rig rig;
+    (void)rig.boot(false);
+    constexpr auto kOn = reg::kGpioC + reg::kBsrr;
+    rig.cycle();
+    rig.hal.sound_alerts(*rig.app);
+    check(rig.board.words[kOn] == 0U, "a board without calibration is silent");
+    rig.board.key_down = true;
+    rig.cycle();
+    rig.hal.sound_alerts(*rig.app);
+    check(rig.board.words[kOn] == 0x20U && !rig.board.actuated, "the stop key beeps");
+}
+
 void test_clock_does_not_wrap() {
     Board board;
     r2::drivers::TickClockStm32<Board> clock{board, 0xFFFF'FFFFU};
@@ -480,6 +509,14 @@ void test_device_store() {
 void test_clock_and_uart() {
     Board board;
     check(!r2::drivers::start_core_clock(board), "a PLL that never locks is reported");
+    check((board.words[reg::kRccControl] & 0x0009'0000U) == 0U &&
+              (board.words[reg::kRccConfig] & 0x003F'0000U) == 0x003C'0000U,
+          "a dead crystal falls back to the internal oscillator");
+    board.words[reg::kRccControl] = 0x0202'0000U;  // crystal and PLL ready
+    (void)r2::drivers::start_core_clock(board);
+    check((board.words[reg::kRccControl] & 0x0109'0000U) == 0x0109'0000U &&
+              (board.words[reg::kRccConfig] & 0x003F'0000U) == 0x0019'0000U,
+          "a running crystal is used and monitored");
 
     r2::drivers::UartStm32<Board> uart{board};
     uart.initialize(64'000'000U);
@@ -531,6 +568,7 @@ int main() {
     test_locked_even_when_active();
     test_sensors_reach_the_safety_manager();
     test_loop_feeds_the_watchdog_and_checks_its_pace();
+    test_buzzer();
     test_clock_does_not_wrap();
     test_session_commands();
     test_robot_state_report();

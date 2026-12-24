@@ -143,6 +143,9 @@ public:
     platform.left_encoder_counts_per_revolution = 1'000U;
     platform.right_encoder_counts_per_revolution = 1'000U;
     platform.command_timeout_ms = 100U;
+    // Simple proportional + feed-forward wheel gains so a nonzero body command
+    // yields a nonzero duty in the happy-path assertion.
+    platform.wheel_gains.left = platform.wheel_gains.right = {1.0, 0.0, 0.0, 1.0, 0.0};
     return platform;
 }
 
@@ -153,11 +156,6 @@ public:
     config.platform = platform;
     config.thresholds = r2::application::default_thresholds();
     config.link_key = key;
-    // Simple proportional + feed-forward wheel gains so a nonzero body command
-    // yields a nonzero duty in the happy-path assertion.
-    const r2::control::PidGains gains{1.0, 0.0, 0.0, 1.0, 0.0};
-    config.wheel_gains.left = gains;
-    config.wheel_gains.right = gains;
     return config;
 }
 

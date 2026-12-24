@@ -107,6 +107,8 @@ r2::application::PlatformConfiguration calibrated_configuration() {
     configuration.servo_maximum_us = 2'000U;
     configuration.left_encoder_counts_per_revolution = 835U;
     configuration.right_encoder_counts_per_revolution = 835U;
+    configuration.wheel_gains.left = {0.5, 1.0, 0.0, 0.25, 2.0};
+    configuration.wheel_gains.right = {0.75, 1.0, 0.0, 0.25, 2.0};
     return configuration;
 }
 
@@ -485,6 +487,13 @@ void test_configuration_rollback() {
     CHECK(loaded.generation == 1U);
     CHECK(loaded.calibrated);
     CHECK(loaded.servo_left_is_shorter);
+    CHECK(loaded.wheel_gains.left.anti_windup == 2.0);
+    CHECK(loaded.wheel_gains.right.proportional == 0.75);
+    auto unusable = configuration;
+    unusable.wheel_gains.right = {};
+    CHECK(!r2::application::valid_configuration(unusable));
+    unusable.wheel_gains.right = {NAN, 1.0, 0.0, 0.0, 0.0};
+    CHECK(!r2::application::valid_configuration(unusable));
     CHECK(near(loaded.wheelbase_m, configuration.wheelbase_m, 1.0e-6));
 
     configuration.maximum_speed_mps = 1.2F;
@@ -521,9 +530,10 @@ void test_configuration_rollback() {
             static_cast<std::uint8_t>(speed_bits >> (index * 8U));
     }
     const auto crc = r2::protocol::crc32c(
-        conflicting_flash.bytes.data() + 2'048U, 76U);
+        conflicting_flash.bytes.data() + 2'048U,
+        r2::application::kConfigurationImageBytes - 4U);
     for (std::size_t index = 0U; index < 4U; ++index) {
-        conflicting_flash.bytes[2'048U + 76U + index] =
+        conflicting_flash.bytes[2'048U + r2::application::kConfigurationImageBytes - 4U + index] =
             static_cast<std::uint8_t>(crc >> (index * 8U));
     }
     CHECK(!conflicting_store.load(loaded));

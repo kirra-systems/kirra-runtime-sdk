@@ -14,6 +14,7 @@ namespace r2::application {
 namespace {
 
 constexpr std::uint32_t kConfigurationMagic = 0x3243'3252U;
+constexpr std::size_t kGainsOffset = 68U;
 constexpr std::uint32_t kCalibratedFlag = 1U;
 constexpr std::uint32_t kServoReversedFlag = 2U;
 constexpr std::size_t kCrcOffset = kConfigurationImageBytes - sizeof(std::uint32_t);
@@ -82,6 +83,14 @@ void put_float(std::uint8_t* output, const float value) noexcept {
     put_u32(&image[58], configuration.left_encoder_counts_per_revolution);
     put_u32(&image[62], configuration.right_encoder_counts_per_revolution);
     put_u16(&image[66], configuration.command_timeout_ms);
+    std::size_t offset = kGainsOffset;
+    for (const auto* gains : {&configuration.wheel_gains.left, &configuration.wheel_gains.right}) {
+        for (const double value : {gains->proportional, gains->integral, gains->derivative,
+                                   gains->feedforward, gains->anti_windup}) {
+            put_float(&image[offset], static_cast<float>(value));
+            offset += sizeof(float);
+        }
+    }
     put_u32(&image[kCrcOffset], protocol::crc32c(image.data(), kCrcOffset));
     return image;
 }
@@ -115,6 +124,14 @@ void put_float(std::uint8_t* output, const float value) noexcept {
     candidate.left_encoder_counts_per_revolution = get_u32(&image[58]);
     candidate.right_encoder_counts_per_revolution = get_u32(&image[62]);
     candidate.command_timeout_ms = get_u16(&image[66]);
+    std::size_t offset = kGainsOffset;
+    for (auto* gains : {&candidate.wheel_gains.left, &candidate.wheel_gains.right}) {
+        for (double* value : {&gains->proportional, &gains->integral, &gains->derivative,
+                              &gains->feedforward, &gains->anti_windup}) {
+            *value = static_cast<double>(get_float(&image[offset]));
+            offset += sizeof(float);
+        }
+    }
     if (!valid_configuration(candidate)) {
         return false;
     }
@@ -126,6 +143,16 @@ void put_float(std::uint8_t* output, const float value) noexcept {
                             const float minimum,
                             const float maximum) noexcept {
     return std::isfinite(value) && value >= minimum && value <= maximum;
+}
+
+// Gains that are finite and can move the wheel at all.
+[[nodiscard]] bool usable_gains(const control::PidGains& gains) noexcept {
+    const auto usable = [](const double value) {
+        return std::isfinite(value) && value >= 0.0 && value <= 10'000.0;
+    };
+    return usable(gains.proportional) && usable(gains.integral) && usable(gains.derivative) &&
+           usable(gains.feedforward) && usable(gains.anti_windup) &&
+           (gains.proportional > 0.0 || gains.integral > 0.0 || gains.feedforward > 0.0);
 }
 
 [[nodiscard]] bool generation_is_newer(const std::uint32_t candidate,
@@ -164,7 +191,9 @@ bool valid_configuration(const PlatformConfiguration& configuration) noexcept {
            configuration.servo_center_us < configuration.servo_maximum_us &&
            configuration.servo_maximum_us <= 2'500U &&
            configuration.left_encoder_counts_per_revolution > 0U &&
-           configuration.right_encoder_counts_per_revolution > 0U;
+           configuration.right_encoder_counts_per_revolution > 0U &&
+           usable_gains(configuration.wheel_gains.left) &&
+           usable_gains(configuration.wheel_gains.right);
 }
 
 ConfigurationStore::ConfigurationStore(hal::PersistentStorage& storage,

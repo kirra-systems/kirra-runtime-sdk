@@ -1,10 +1,14 @@
 #pragma once
 
-// The board's private flash pages, in the format the bench images and the flash
+// The board's private flash pages. In the format the bench images and the flash
 // kit use: a key record at 0x0803F000 and a journal of used boot numbers at
 // 0x0803F800, one half-word per boot. The linker script keeps both free.
+//
+// The calibration is two copies of a ConfigurationStore record, at 0x0803A000 and
+// 0x0803A800, far above the image.
 
 #include "r2/drivers/stm32f103_registers.hpp"
+#include "r2/hal/interfaces.hpp"
 #include "r2/protocol/mac.hpp"
 
 #include <algorithm>
@@ -18,6 +22,36 @@ namespace r2::drivers {
 inline constexpr std::uintptr_t kKeyRecord = 0x0803'F000U;
 inline constexpr std::uintptr_t kBootJournal = 0x0803'F800U;
 inline constexpr std::uint32_t kBootSlots = 1'024U;
+inline constexpr std::uint32_t kCalibrationA = 0x0803'A000U;
+inline constexpr std::uint32_t kCalibrationB = 0x0803'A800U;
+
+// Flash as the firmware sees it: readable only. The calibration is written with
+// the flashing tool, so nothing on the serial link can change it.
+template <class Bus>
+class ReadOnlyFlash final : public hal::PersistentStorage {
+public:
+    explicit ReadOnlyFlash(Bus& bus) noexcept : bus_(bus) {}
+
+    [[nodiscard]] std::size_t erase_block_size() const noexcept override { return 2'048U; }
+    [[nodiscard]] bool read(const std::uint32_t address, std::uint8_t* destination,
+                            const std::size_t length) const noexcept override {
+        if (address % 4U != 0U || length % 4U != 0U) {
+            return false;
+        }
+        for (std::size_t i = 0U; i < length; i += 4U) {
+            const std::uint32_t word = bus_.read(address + i);
+            std::memcpy(destination + i, &word, 4U);
+        }
+        return true;
+    }
+    [[nodiscard]] bool erase(std::uint32_t, std::size_t) noexcept override { return false; }
+    [[nodiscard]] bool write(std::uint32_t, const std::uint8_t*, std::size_t) noexcept override {
+        return false;
+    }
+
+private:
+    Bus& bus_;
+};
 
 // False for a missing, damaged or blank key.
 template <class Bus>

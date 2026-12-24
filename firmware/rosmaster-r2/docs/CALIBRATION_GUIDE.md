@@ -14,6 +14,11 @@ elevated with an independent E-stop and current-limited supply.
 6. reboot, verify generation and repeat measurements;
 7. authorize floor use only after acceptance criteria pass.
 
+Snapper has no write path on the serial link yet. `boards/snapper/calibration.py`
+turns the measurements into a flash page, which replaces steps 4 and 5: write it to
+the older of the two copies (`0x0803A000`, `0x0803A800`) with the flashing tool. The
+flash kit does not do this yet.
+
 An interrupted or invalid write retains the previous valid generation.
 
 ## Sequence

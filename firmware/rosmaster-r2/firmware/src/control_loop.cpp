@@ -126,7 +126,7 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
       link_key_(config.link_key),
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
-                  config.wheel_gains),
+                  config.platform.wheel_gains),
       actuation_locked_(config.actuation_locked) {}
 
 void Application::initialize() noexcept {

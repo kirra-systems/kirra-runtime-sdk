@@ -10,6 +10,7 @@
 #include "r2/application/control_loop.hpp"
 #include "r2/application/safe_hal.hpp"
 #include "r2/drivers/battery.hpp"
+#include "r2/drivers/buzzer.hpp"
 #include "r2/drivers/encoders.hpp"
 #include "r2/drivers/imu_icm20948.hpp"
 #include "r2/drivers/motor_bridge.hpp"
@@ -45,13 +46,26 @@ public:
           encoders_(bus, clock_, clock_hz),
           imu_(bus, clock_, apb1_hz),
           battery_(bus, clock_, clock_hz),
-          stop_key_(bus) {}
+          stop_key_(bus),
+          buzzer_(bus),
+          bus_(bus) {}
 
-    // Hold the motor inputs low. Call first after reset.
-    void hold_motors_off() noexcept { bridge_.initialize(); }
+    // Hold the inputs of all four motor outputs low. Call first after reset.
+    void hold_motors_off() noexcept {
+        bridge_.initialize();
+        namespace reg = r2::drivers::reg;
+        // This R2 has nothing on M2 (PC8, PC9) and M3 (PA8, PA11).
+        r2::drivers::modify(bus_, reg::kApb2Enable, 0U, 0x0014U);  // GPIOA, GPIOC
+        (void)bus_.read(reg::kApb2Enable);
+        bus_.write(reg::kGpioC + reg::kBrr, 0x0300U);
+        bus_.write(reg::kGpioA + reg::kBrr, 0x0900U);
+        r2::drivers::modify(bus_, reg::kGpioC + reg::kCrh, 0x0000'00FFU, 0x0000'0022U);
+        r2::drivers::modify(bus_, reg::kGpioA + reg::kCrh, 0x0000'F00FU, 0x0000'2002U);
+        buzzer_.initialize();
+    }
 
-    // False if the watchdog
-    // did not start; a sensor that fails here reads as invalid instead.
+    // False if the watchdog did not start; a sensor that fails here reads as
+    // invalid instead.
     [[nodiscard]] bool initialize() noexcept {
         hold_motors_off();
         encoders_.initialize();
@@ -66,6 +80,22 @@ public:
     void on_millisecond() noexcept {
         clock_.on_millisecond();
         stop_key_.on_millisecond();
+    }
+
+    // Only for a valid, calibrated configuration.
+    void set_battery_divider(const float ratio) noexcept { battery_.set_divider_ratio(ratio); }
+
+    // Call once per control cycle, after it.
+    void sound_alerts(const r2::application::Application& app) noexcept {
+        using r2::safety::Fault;
+        // A board without calibration is not news, and a stopped command stream is
+        // how the host normally ends a drive.
+        const std::uint64_t quiet = r2::safety::bit(Fault::configuration_invalid) |
+                                    r2::safety::bit(Fault::command_timeout);
+        const std::uint64_t faults = app.active_faults() | app.latched_faults();
+        buzzer_.write(alerts_.update(
+            faults & ~quiet,
+            (faults & r2::safety::bit(Fault::battery_undervoltage)) != 0U));
     }
 
     // Call every few milliseconds before the first control cycle, until true.
@@ -97,6 +127,9 @@ private:
     r2::drivers::ImuIcm20948<Bus> imu_;
     r2::drivers::BatteryMonitorStm32<Bus> battery_;
     r2::drivers::StopKeyStm32<Bus> stop_key_;
+    r2::drivers::BuzzerStm32<Bus> buzzer_;
+    r2::drivers::Alerts alerts_;
+    Bus& bus_;
     r2::application::SafeMotorBridge locked_motors_;
     r2::application::SafeSteeringActuator locked_steering_;
 };

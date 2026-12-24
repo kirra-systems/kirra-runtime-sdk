@@ -11,7 +11,20 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench/drive/host"))
+import calibration  # noqa: E402
 import drive_bench as tool  # noqa: E402
+CALIBRATION = {
+    "generation": 1, "wheelbase_m": 0.23, "rear_track_m": 0.19, "wheel_radius_m": 0.0333,
+    "maximum_steering_angle_rad": 0.5, "maximum_speed_mps": 0.5,
+    "maximum_acceleration_mps2": 0.5, "maximum_deceleration_mps2": 1.0,
+    "maximum_jerk_mps3": 5.0, "maximum_steering_rate_rad_s": 2.0,
+    "battery_divider_ratio": 4.0, "servo_minimum_us": 1200, "servo_center_us": 1490,
+    "servo_maximum_us": 1780, "servo_left_is_shorter": True,
+    "left_encoder_counts_per_revolution": 835, "right_encoder_counts_per_revolution": 835,
+    "command_timeout_ms": 100,
+    **{f"{side}_{gain}": 0.5 for side in ("left", "right") for gain in calibration.GAINS},
+}
+
 from test_drive_bench import KEY, Emulator, GPIOB, GPIOC, Port, TIM1, TIM8, Uc  # noqa: E402
 
 IMAGE = os.environ.get("R2_SNAPPER_IMAGE")
@@ -35,12 +48,15 @@ class SnapperImage(unittest.TestCase):
         self.assertEqual((regs[GPIOC] >> 24, regs[GPIOB] & 0xFF), (0x22, 0x22))
         self.assertEqual((regs[GPIOC + 0x0C] & 0xCF, regs[GPIOB + 0x0C] & 3), (0, 0))
         self.assertEqual((regs[TIM1 + 0x44], regs[TIM8 + 0x44]), (0, 0))
+        # Nor did the unused outputs M2 (PC8, PC9) and M3 (PA8, PA11).
+        self.assertEqual((regs[GPIOC + 4] & 0xFF, regs[0x40010804] & 0xF00F), (0x22, 0x2002))
+        self.assertEqual((regs[GPIOC + 0x0C] & 0x300, regs.get(0x4001080C, 0) & 0x900), (0, 0))
 
     def monotonic(self):
         return self.emulator.clock / self.emulator.mhz / 1_000_000
 
     def connect(self):
-        self.emulator.advance(400_000 * 8)  # the core speeds up on the way
+        self.emulator.advance(600_000 * 8)  # past the image digest, to where the port listens
         return self.board.connect()
 
     def report(self, seconds=0.25):
@@ -86,12 +102,45 @@ class SnapperImage(unittest.TestCase):
         self.emulator.adc = 2900
         # The board acts on a 0.3 s average.
         self.assertIn("battery_undervoltage", self.report(0.6)["faults"])
+        self.emulator.advance(1_000_000 * 64)
+        self.assertEqual(self.buzzer(), 0)
         self.emulator.key_down = True
-        self.emulator.advance(30_000 * 64)
+        self.emulator.advance(50_000 * 64)
+        self.assertEqual(self.buzzer(), 1)
         self.emulator.key_down = False
         report = self.report()
         self.assertTrue(report["stop_key"])
         self.assertIn("emergency_stop", report["faults"])
+
+    def test_stored_calibration(self):
+        flash = self.emulator.cpu
+        flash.mem_write(0x0803A000, calibration.build(CALIBRATION))
+        newer = dict(CALIBRATION, generation=2, battery_divider_ratio=4.03)
+        flash.mem_write(0x0803A800, calibration.build(newer))
+        self.connect()
+        report = self.report()
+        self.assertEqual((report["state"], report["faults"]), ("standby", []))
+        self.assertAlmostEqual(report["battery_v"], 3400 * 3.3 / 4096 * 4.03, delta=0.002)
+        self.assertTrue(report["actuation_locked"])
+        self.assertEqual(self.buzzer(), 0)
+
+    def test_damaged_calibration_copy_falls_back(self):
+        damaged = bytearray(calibration.build(dict(CALIBRATION, generation=2)))
+        damaged[20] ^= 1
+        self.emulator.cpu.mem_write(0x0803A000, bytes(damaged))
+        self.emulator.cpu.mem_write(0x0803A800, calibration.build(CALIBRATION))
+        self.connect()
+        report = self.report()
+        self.assertEqual(report["faults"], [])
+        self.assertAlmostEqual(report["battery_v"], 3400 * 3.3 / 4096 * 4.0, delta=0.002)
+
+    def test_runs_without_the_crystal(self):
+        self.emulator.crystal = False
+        self.assertEqual(self.connect(), (4, 1))
+        self.assertEqual(self.report()["faults"], ["configuration_invalid"])
+
+    def buzzer(self):
+        return self.emulator.regs[GPIOC + 0x0C] >> 5 & 1
 
     def test_missing_motion_sensor(self):
         self.emulator.imu[0, 0] = 0

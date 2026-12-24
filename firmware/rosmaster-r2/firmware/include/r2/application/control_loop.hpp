@@ -117,11 +117,10 @@ struct HalBundle {
 };
 
 // Boot-time configuration for the Application. PlatformConfiguration carries the
-// kinematics/envelope; wheel_gains and thresholds are calibration; link_key is
+// kinematics, envelope and wheel gains; thresholds are calibration; link_key is
 // the per-link HMAC-SHA-256 key that authenticates every inbound command.
 struct ApplicationConfig {
     PlatformConfiguration platform{};
-    control::WheelPidGains wheel_gains{};
     SafetyThresholds thresholds{};
     std::array<std::uint8_t, protocol::kMacKeySize> link_key{};
     // Reported to the host. Set when the HAL's actuators are locked.

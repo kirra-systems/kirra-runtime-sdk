@@ -2,8 +2,9 @@
 // authenticated link on real sensors, with motors and steering locked (see
 // snapper_hal.hpp).
 //
-// The configuration is the uncalibrated factory default, so the safety manager
-// also latches configuration_invalid and refuses to arm.
+// The calibration comes from its flash pages (calibration.py writes them). Without
+// a valid record the safety manager latches configuration_invalid and refuses to
+// arm.
 
 #include "link.hpp"
 #include "snapper_hal.hpp"
@@ -93,7 +94,12 @@ extern "C" int r2_app_main() {
 
     static snapper::Link<r2::drivers::UartStm32<r2::drivers::Mmio>> link{g_uart, identity};
     static r2::application::ApplicationConfig config;
-    config.platform = r2::application::factory_defaults();
+    r2::drivers::ReadOnlyFlash<r2::drivers::Mmio> flash{g_bus};
+    const r2::application::ConfigurationStore store{
+        flash, {r2::drivers::kCalibrationA, r2::drivers::kCalibrationB}};
+    if (store.load(config.platform) && config.platform.calibrated) {
+        g_hal.set_battery_divider(config.platform.battery_divider_ratio);
+    }
     config.thresholds = r2::application::default_thresholds();
     config.actuation_locked = !r2::hal::kSnapperHarness.actuation_enabled;
     static r2::application::Application app{g_hal.bundle(link), config};
@@ -105,6 +111,7 @@ extern "C" int r2_app_main() {
         link.poll(app);
         r2::application::run_cycle(app, g_hal.clock(), runner,
                                    static_cast<double>(kCycleUs) / 1'000'000.0);
+        g_hal.sound_alerts(app);
         if (cycle % kReportCycles == 0U) {
             app.send_robot_state();
         }

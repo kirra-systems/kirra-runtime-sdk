@@ -217,7 +217,7 @@ are starting points for the bench, not calibration.
 
 | Item | V3.6.5 | Snapper |
 |---|---|---|
-| Clock | 72 MHz from the 8 MHz crystal | 64 MHz from the internal oscillator, up to 1 % off |
+| Clock | 72 MHz from the 8 MHz crystal | 64 MHz from the same crystal; the internal oscillator, up to 1 % off, if it does not start |
 | Smallest motor output * | adds 44.4 % duty to every nonzero request | same start point, scaled to the cap (`MotorCalibration`), 14 563 as candidate |
 | Zero speed * | all motor inputs high, which brakes | the same at zero duty as candidate; a fault cut leaves them low, so the wheels coast |
 | Left turn * | shorter servo pulse | `servo_left_is_shorter`, must be set for this R2 |
@@ -229,7 +229,10 @@ are starting points for the bench, not calibration.
 | Command checks | checksum only | authenticated session |
 | User key | long press restores factory settings | emergency stop |
 
-Not carried over because driving does not need them: buzzer, OLED, RGB lights, SBUS
+The buzzer (PC5, active high) beeps three times for a new fault and every five
+seconds on a low battery.
+
+Not carried over because driving does not need them: OLED, RGB lights, SBUS
 receiver, bus servos and CAN.
 
 ## R2-specific exclusions
