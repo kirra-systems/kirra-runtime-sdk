@@ -20,11 +20,12 @@ drives the motors and servo directly. Therefore:
 - **Physical / chassis facts transfer** (tyre diameter, encoder ticks/rev, which
   motor channel is which wheel, forward polarity, wheelbase) — properties of the
   robot, not of any firmware.
-- **Yahboom-protocol facts do NOT transfer** and must be **re-measured against raw
-  PWM** for PR #946: the steering command range `[-45,+45]` and centre default are
+- **Yahboom-protocol facts do NOT transfer directly** and must be **confirmed
+  against raw PWM** for PR #946: the steering command range `[-45,+45]` and centre default are
   `Rosmaster_Lib` command units about the AKM servo, **not** microseconds. PR #946
   drives the servo as raw TIM7 software PWM, so `servo_*_us` needs a fresh raw-PWM
-  sweep — the existing data cannot fill it.
+  check. The stock firmware on an emulated MCU gives the unit-to-pulse conversion used
+  in Table A.
 - All values are **single-unit, mostly single-sample.** Keep them behind the
   `board_manifest` continuity gate and the `PlatformConfiguration.calibrated` flag.
 
@@ -36,10 +37,11 @@ primitives (`wheel_diameter_m`, `ticks_per_rev`) before use.
 ```
 wheel_diameter_m  D = 0.066675                       (2 5/8 in, calipers)  ->  wheel_radius_m = D/2 = 0.0333375
 wheel_circumf_m   C = pi * D ~= 0.209466
-ticks_per_rev (RL)  = 834.5                          (single 2-turn sample, LEFT only)
+ticks_per_rev (RL)  = 834.5                          (single 2-turn sample)
+ticks_per_rev (RR)  = 825.6                          (single 5-turn sample)
 m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick
 V_PER_PWM (left)    = 0.0145 (m/s)/PWM, offset -0.069, deadband ~PWM 4.7    (OPEN-LOOP, LEFT only)
-L/R tick imbalance  = ~28% at equal PWM (RL reads fewer) — UNRESOLVED: real drift vs encoder-scale
+L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per session
 ```
 
 ## Table A — `PlatformConfiguration` (`firmware/.../application/configuration.hpp`)
@@ -48,15 +50,16 @@ L/R tick imbalance  = ~28% at equal PWM (RL reads fewer) — UNRESOLVED: real dr
 |---|---|---|---|
 | `wheel_radius_m` | **0.0333375** | measured (calipers) | ✅ fillable now — closes the review's "unused `wheel_radius_m`" / odometry-scale gap. |
 | `left_encoder_counts_per_revolution` | **834** (⚠ true 834.5) | measured, 1 sample | ⚠ fillable, with a granularity caveat — see Gap G1. |
-| `right_encoder_counts_per_revolution` | — | **not measured** | ❌ blocking — RR ticks/rev never captured (Phase B RR). |
+| `right_encoder_counts_per_revolution` | **826** (true 825.6) | measured, one 5-turn sample (2026-07-17) | ⚠ fillable, 1.07 % below the left wheel; the stock firmware uses 836 for both. |
 | `wheelbase_m` | 0.229 *(estimate)* | **unverified** | ⚠ provisional — "expected ~0.229, re-confirm" (Phase D). Do not treat as measured. |
 | `rear_track_m` | — | not measured | ❌ only needed if the Ackermann rear differential is chosen over equal-drive v0. |
-| `maximum_steering_angle_rad` (δ_max) | — | **not measured** | ❌ blocking for turns — protractor sweep pending (Phase C). |
-| `servo_minimum_us` / `servo_center_us` / `servo_maximum_us` | — | **not measured in µs** | ❌ blocking — bench used `Rosmaster_Lib` command units, not raw PWM. Needs a fresh raw-PWM servo sweep for PR #946's direct TIM7 path. |
+| `maximum_steering_angle_rad` (δ_max) | **0.68** (about 39°) | measured, protractor sweep (2026-07-17) | ⚠ fillable; it is the angle at the stock command limit of ±45, so start lower on the bench. |
+| `servo_minimum_us` / `servo_center_us` / `servo_maximum_us` | about 996 / 1490 / 1984 at 0.68 rad | **derived**: 66 command units per radian (measured) times about 11 µs per unit (stock firmware on an emulated MCU) | ⚠ confirm the pulse widths on the raw-PWM bench step. |
+| `servo_left_is_shorter` | **true** | measured: a negative command steers left; the stock firmware sends a shorter pulse for it | ⚠ confirm on the raw-PWM bench step. |
 | `battery_divider_ratio` | — | **refused** | ❌ `HARDWARE_FINDINGS_R2X3.md` explicitly declined to commit the 4.03 divider as an R2 default. Measure per unit. |
 | `maximum_speed_mps` / `_acceleration_mps2` / `_deceleration_mps2` / `_jerk_mps3` / `_steering_rate_rad_s` | policy envelope | design, not bench | These are the KIRRA envelope (the `r2` contract profile), not a bench measurement. Set from the class contract, not from this data. |
 | `command_timeout_ms` | keep default `100` | design | unchanged. |
-| `calibrated` | **stays `false`** | — | Must remain false until RR ticks/rev + δ_max + servo-µs land. Per the config review, an uncalibrated record must immobilize, not feed these zeros into control. |
+| `calibrated` | **stays `false`** | — | Must remain false until the wheelbase is measured, the servo pulses are confirmed and the wheel gains are tuned. Per the config review, an uncalibrated record must immobilize, not feed these zeros into control. |
 
 ## Table B — direction / rear-wheel engagement → HAL/BSP + `board_manifest`
 
@@ -71,7 +74,7 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 | M2/M3 **unpopulated** on this unit | manifest lists them as shared-board candidates | ✅ consistent (they're expansion-board capability, not R2 harness). |
 | Encoders: `encoder_m1 = TIM2 (PA15/PB3)`, `encoder_m4 = TIM3 (PA6/PA7)` | manifest (Evidence: `official_shared_board`) | ✅ — but **encoder counting SIGN** (which way is forward) is a BSP calibration, unmeasured for the raw path. |
 | Steering servo on the **AKM path**, candidate `servo_s1 = PC3 = TIM7 software PWM` | `kUnresolvedR2Harness.steering_connector = "UNKNOWN"` | ❌ physical connector unresolved; bench drove it through `Rosmaster_Lib`, never resolved to a `servo_sN` pin. |
-| `continuity_verified` / `actuation_enabled` | `kUnresolvedR2Harness{... false, false}` | ✅ **stays false** — single-unit, RR/δ_max/connector unresolved. |
+| `continuity_verified` / `actuation_enabled` | `kUnresolvedR2Harness{... false, false}` | ✅ **stays false** — single-unit, connector and raw-PWM checks unresolved. |
 
 ## Steering-sign cross-check (a verification item, not a value)
 
@@ -99,18 +102,16 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 - **G3 — no motor-direction / encoder-sign field** in `board_manifest`. The "both
   forward = +" and per-encoder counting sign are load-bearing HAL facts with
   nowhere provenance-ranked to live.
-- **G4 — the ~28% equal-PWM L/R imbalance is unresolved** (real drift vs
-  encoder-scale). It bears directly on "equal command ⇒ straight" and on odometry
-  covariance. One capture (RR ticks/rev) closes it; until then, naive equal-drive
-  is not guaranteed straight.
+- **G4 — the L/R speed difference at equal PWM is real drift**, not encoder scale: the
+  two encoders agree within 1.07 %. It varies between sessions, so a fixed trim will
+  not hold and the wheel loops must be closed.
 
 ## Remaining floor-blocking captures (unchanged from the Path-B plan)
 
-1. **Phase B on the RIGHT wheel** (+ its diameter): fills
-   `right_encoder_counts_per_revolution`, and resolves G4 (real drift vs scale).
-2. **Phase C protractor sweep, raw-PWM path**: `maximum_steering_angle_rad`
-   (δ_max), the road-wheel-angle→`servo_us` map (`servo_min/center/max_us`), and
-   the **left/right sign check**.
+1. ~~Phase B on the RIGHT wheel~~: done 2026-07-17, 825.6 ticks/rev. It resolves G4:
+   the left/right gap is real drift, not encoder scale.
+2. **Phase C on the raw-PWM path**: confirm the derived servo pulses and the
+   **left/right sign**. The protractor sweep itself is done.
 3. **Phase D**: tape-measured `wheelbase_m` (and `rear_track_m` iff the rear
    differential is chosen).
 
