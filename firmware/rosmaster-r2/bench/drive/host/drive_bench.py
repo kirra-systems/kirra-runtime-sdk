@@ -2,10 +2,10 @@
 """Pulse one R2 motor or servo through the drive bench image, wheels up.
 
     python3 drive_bench.py identify     --sha256 DIGEST --provision FILE
-    python3 drive_bench.py motor M1  80 --sha256 DIGEST --provision FILE --ms 300
+    python3 drive_bench.py motor M1 440 --sha256 DIGEST --provision FILE --ms 300
     python3 drive_bench.py servo S1 1500 --sha256 DIGEST --provision FILE --ms 500
 
-Motor values are permille of full duty (-250..250). Servo values are
+Motor values are permille of full duty (-550..550). Servo values are
 microseconds (1200..1800). The board enforces both limits and a one second
 maximum by itself. See bench/README.md for the procedure.
 """

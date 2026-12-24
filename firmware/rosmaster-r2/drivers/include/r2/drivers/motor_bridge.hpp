@@ -5,7 +5,8 @@
 //
 // "Left" is M1 and "right" is M4, matching kUnresolvedR2Harness. The M4 pins
 // and both electrical polarities are bench facts still to be confirmed, so a
-// positive duty means "drive input A", not "forward".
+// positive duty means "drive input A", not "forward". The stock firmware drives
+// forward with input B on M1 and input A on M4.
 //
 // Off means all four inputs are held low by plain GPIO, independent of the
 // timers. set_duty_q15() is the only call that hands them to the timers.

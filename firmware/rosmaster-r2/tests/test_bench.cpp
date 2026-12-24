@@ -141,7 +141,7 @@ void test_pulse_limits() {
     check(!rig.motors.output_enabled() && pins_held_low(rig.bus), "and stops at its deadline");
 
     for (const drive_bench::Pulse& bad :
-         {drive_bench::Pulse{Target::m1, 251, 200U}, drive_bench::Pulse{Target::m4, -251, 200U},
+         {drive_bench::Pulse{Target::m1, 551, 200U}, drive_bench::Pulse{Target::m4, -551, 200U},
           drive_bench::Pulse{Target::m1, 100, 1'001U}, drive_bench::Pulse{Target::m1, 100, 0U},
           drive_bench::Pulse{Target::s1, 1'199, 200U}, drive_bench::Pulse{Target::s4, 1'801, 200U}}) {
         check(rig.start({Target::m1, 100, 200U}) == Result::accepted, "setup pulse");

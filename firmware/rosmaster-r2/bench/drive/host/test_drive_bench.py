@@ -213,14 +213,14 @@ class DriveBenchImage(unittest.TestCase):
         self.connect()
         off = (0, 0, 0, 0)
         for target, value, expected in (("M1", 100, (39, 0, 0, 0)), ("M1", -100, (0, 39, 0, 0)),
-                                        ("M4", 100, (0, 0, 39, 0)), ("M4", -250, (0, 0, 0, 99))):
+                                        ("M4", 100, (0, 0, 39, 0)), ("M4", -550, (0, 0, 0, 219))):
             self.assertEqual(self.pulse(target, value, 100), 0)
             self.assertEqual(self.emulator.drive_log, {off, expected})
             self.assertEqual(self.emulator.duties(), off)
 
     def test_limits(self):
         self.connect()
-        self.assertEqual(self.pulse("M1", 251, 100), 2)
+        self.assertEqual(self.pulse("M1", 551, 100), 2)
         self.assertEqual(self.pulse("S1", 1900, 100), 2)
         self.assertEqual(self.emulator.drive_log, {(0, 0, 0, 0)})
         self.assertEqual(self.emulator.pulses, [])

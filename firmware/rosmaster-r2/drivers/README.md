@@ -7,7 +7,8 @@ on the HAL interfaces.
 `include/r2/drivers/` holds first versions of the motor bridge, servo and encoder
 drivers. Only the wheels-up bench image uses them (`../bench/README.md`), to
 collect the evidence below. None of them has run on a board yet, and the M4 pins,
-motor polarity and steering connector are still unconfirmed.
+motor polarity and steering connector still need the bench check. The stock
+firmware agrees with all three (`../docs/HARDWARE_REFERENCE.md`).
 
 Required drivers:
 

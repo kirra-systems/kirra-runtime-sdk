@@ -34,7 +34,7 @@ which bridge input is forward, which connector steers, and what each encoder doe
 The board enforces these limits itself, whatever the host sends:
 
 - one actuator at a time, for 20 to 1000 ms, then off without another message;
-- motor duty of at most 25 %, and servo pulses of 1200 to 1800 µs;
+- motor duty of at most 55 %, and servo pulses of 1200 to 1800 µs;
 - commands only under the key of the current session, with an increasing sequence
   number, so a replayed command does nothing;
 - a malformed or out-of-limit request, or a new connection, stops everything;
@@ -63,17 +63,21 @@ Run these on the Jetson from `bench/drive/host`. `DIGEST` is the SHA-256 of the
 
 ```bash
 python3 drive_bench.py identify --sha256 DIGEST --provision RECORD
-python3 drive_bench.py motor M1 60 --ms 1000 --sha256 DIGEST --provision RECORD
+python3 drive_bench.py motor M1 200 --ms 1000 --sha256 DIGEST --provision RECORD
 ```
 
 | Step | Connected | Command | Write down |
 |---|---|---|---|
 | 1 | nothing | `identify` | Boot number. Turn each rear wheel forward by hand: which count moves, and its sign. |
-| 2 | nothing | `motor M1 60`, `motor M1 -60`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
-| 3 | M1 only | `motor M1 60`, then up in steps of 20 until it turns | Direction, and the value where it starts to move. |
-| 4 | M4 only | the same with `motor M4` | Direction, and the value where it starts to move. |
-| 5 | servo signal, horn or linkage off | `servo S1 1500`, then S2, S3, S4 | Which connector moves it. |
+| 2 | nothing | `motor M1 200`, `motor M1 -200`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
+| 3 | M1 only | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
+| 4 | M4 only | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
+| 5 | servo signal, horn or linkage off | `servo S1 1500`, then `servo S1 1600` | That S1 moves it. If it does not, try S2, S3 and S4. |
 | 6 | servo with linkage | 1500, then steps of 25 µs either way | Which way is left, and the pulse where the linkage nears its stop. |
+
+The expected directions, and S1 for steering, come from running the stock
+firmware on an emulator (`docs/HARDWARE_REFERENCE.md`). At 55 % duty a wheel
+runs at roughly 0.2 to 0.3 m/s, so keep hands and cables clear.
 
 Cut the power at once if a motor runs past its time, the wrong wheel turns, or
 the servo buzzes against a stop. In step 2, if M4 shows nothing or another

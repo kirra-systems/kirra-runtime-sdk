@@ -14,7 +14,9 @@
 
 namespace drive_bench {
 
-inline constexpr std::int32_t kMaximumMotorPermille = 250;
+// The stock firmware never drives below 444 permille, and on the stand the R2
+// started turning at about 470. This leaves a little room above that.
+inline constexpr std::int32_t kMaximumMotorPermille = 550;
 inline constexpr std::int32_t kMinimumServoUs = 1'200;
 inline constexpr std::int32_t kMaximumServoUs = 1'800;
 inline constexpr std::uint16_t kMinimumDurationMs = 20U;

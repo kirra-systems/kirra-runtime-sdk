@@ -36,6 +36,7 @@ Manifest `source_id` values resolve here:
 | `YB-ENCODER` | [official encoder lesson](https://www.yahboom.net/public/upload/upload-html/1689907268/13.%20Timer%20Capture%20Encoder%20Data.html), R2 PDF blob `e45111f…` | Shared timer capability |
 | `YB-SERVO` | [official PWM-servo lesson](https://www.yahboom.net/public/upload/upload-html/1689906624/9.%20Timer%20interrupt%20control%20PWM%20servos.html) | Shared outputs; R2 connector unknown |
 | `YB-R2-IMU` | [official ICM20948 lesson](http://www.yahboom.net/public/upload/upload-html/1703065902/11.%20Nine-axis%20attitude%20sensor%20to%20obtain%20data-ICM20948.html), R2 PDF blob `8eb4e05…`; conflicting shared-board README above says MPU9250 | Mutually exclusive candidates; disabled until inspection |
+| `STOCK-365-EMU` | Yahboom R2 stock image V3.6.5 (SHA-256 `86a43670…`), run on an emulated STM32F103 on 2026-12-24 and observed only at its pins and registers. The image is not in this repository. | What this firmware does. Not proof of how a given board is wired |
 | `KIRRA-BENCH-R2` | `docs/hardware/HARDWARE_FINDINGS_R2X3.md` and `docs/hardware/R2_PATH_B_ACKERMANN_DRIVE.md` | Existing physical unit, not a lot-wide netlist |
 
 Ellipsized PDF blob prefixes are discovery aids; the pinned repository path and
@@ -177,6 +178,31 @@ Header, length, checksum, payload scaling, complete command identifiers, retry,
 resynchronization and boot protocol are not publicly established. The new
 protocol is intentionally not byte-compatible; compatibility belongs in an
 isolated Linux adapter, never in the real-time MCU core.
+
+## Stock firmware observations (`STOCK-365-EMU`)
+
+The stock image was sent its own serial commands on an emulated MCU, with no
+motion sensor, battery or encoder signal attached. Pins, timers and pulses were
+recorded; no vendor code was copied. Each row still needs the bench check.
+
+| Item | Observation |
+|---|---|
+| Motor PWM | 20 kHz on TIM1 and TIM8, same pins as the table above, including M4 on PB0/PB1 |
+| M1 positive (`0x10`) | drives PC7 (input B), PC6 stays low |
+| M4 positive (`0x10`) | drives PB0 (input A), PB1 stays low |
+| Duty | 44.4 % + 0.556 % per command unit, so `+20` is 55.6 % and `+100` is full on |
+| Steering (`0x31`) | moves only S1 (PC3), at 50 Hz |
+| Steering pulse | 988 µs at -45 (left), about 1490 µs at 0, 1980 µs at +45, so about 11 µs per unit |
+| Battery | the ADC reads channel 14 (PC4), not the tutorial's PA5 |
+| Motion sensor | tries an ICM20948 on SPI2 and halts if it is missing |
+
+Together with the bench record, where positive turned both wheels forward, this
+makes forward "input B" on M1 and "input A" on M4. The bench deadband, about 5
+command units, is about 47 % duty.
+
+In car type 5 the stock motion command (`0x12`) drives M2 and M4. This R2 has its
+left motor on M1, which explains why that command moved only one wheel
+(`docs/hardware/HARDWARE_FINDINGS_R2X3.md`).
 
 ## R2-specific exclusions
 
