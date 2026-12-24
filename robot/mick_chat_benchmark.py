@@ -100,7 +100,7 @@ def ollama_chat_stream(base: str, model: str, prompt: str,
                        keep_alive) -> tuple[float, float, int] | None:
     """One streaming /api/chat run → (ttft_ms, total_ms, tokens)."""
     body = json.dumps({
-        "model": model, "stream": True, "keep_alive": keep_alive,
+        "model": model, "stream": True, "think": False, "keep_alive": keep_alive,
         "options": {"num_predict": 48, "temperature": 0.2},
         "messages": [{"role": "system", "content": COMPACT_SYSTEM},
                      {"role": "user", "content": prompt}],

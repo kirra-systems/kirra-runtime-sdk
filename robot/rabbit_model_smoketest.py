@@ -129,7 +129,7 @@ def chat(model, utterance):
     ]
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=60.0,
-                          json={"model": model, "stream": False, "messages": messages,
+                          json={"model": model, "stream": False, "think": False, "messages": messages,
                                 "keep_alive": KEEP_ALIVE,       # mirror production residency
                                 "options": ROUTER_LLM_OPTIONS})  # mirror production sampling
         if r.status_code != 200:
@@ -290,7 +290,7 @@ def assist_chat(model, utterance, *, seed, temperature, show_raw=False):
         options["seed"] = int(seed)
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=90.0,
-                          json={"model": model, "stream": False, "messages": messages,
+                          json={"model": model, "stream": False, "think": False, "messages": messages,
                                 "keep_alive": KEEP_ALIVE, "options": options})
         if r.status_code != 200:
             return None
