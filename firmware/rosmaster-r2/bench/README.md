@@ -50,13 +50,14 @@ It has **not** run on a board. The emulator cannot show that the pins are right.
 
 ### Before the first pulse
 
-1. Finish the encoder image update and confirm that it reconnects.
-2. Flash this image with a method that leaves the last two pages alone and reads
-   the whole chip back. That update kit is pinned to the encoder image and will
-   refuse this one. Do not follow `docs/MCU_BRINGUP_DRILL.md` here: it is written
+1. Unplug the motors and servo.
+2. Flash this image with its own update kit, which leaves the last two pages alone
+   and reads the whole chip back. The kit accepts a board that runs either encoder
+   image and is kept outside this repository. The encoder image's kit refuses this
+   image. Do not follow `docs/MCU_BRINGUP_DRILL.md` here: it is written
    for blank boards.
 3. Put the R2 on a stand with all wheels clear. Stop `kirra-consumer.service`.
-4. Start with the motors and servo **unplugged**.
+4. Keep the motors and servo **unplugged** until a step says to connect one.
 
 ### Steps
 
@@ -87,8 +88,8 @@ the servo buzzes against a stop. In step 2, if M4 shows nothing or another
 connector shows voltage, the PB0/PB1 pin assignment is wrong: stop there.
 
 Those results fill the open entries in `docs/HARDWARE_REFERENCE.md`. After that
-the drivers can be wired into the `Application`, which also still needs an IMU,
-battery and E-stop driver before it will arm.
+the motor, servo, encoder, motion sensor, battery and stop key drivers can be wired
+into the `Application`.
 
 ## Live Fleet
 
