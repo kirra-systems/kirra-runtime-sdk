@@ -57,7 +57,8 @@ It has **not** run on a board. The emulator cannot show that the pins are right.
    image. Do not follow `docs/MCU_BRINGUP_DRILL.md` here: it is written
    for blank boards.
 3. Put the R2 on a stand with all wheels clear. Stop `kirra-consumer.service`.
-4. Keep the motors and servo **unplugged** until a step says to connect one.
+4. Keep the motors and servo **unplugged** until a step says to connect them, and
+   switch the robot off before plugging anything in.
 
 ### Steps
 
@@ -71,13 +72,14 @@ python3 drive_bench.py motor M1 200 --ms 1000 --sha256 DIGEST --provision RECORD
 
 | Step | Connected | Command | Write down |
 |---|---|---|---|
-| 1 | nothing | `identify` | Boot number. Turn each rear wheel forward by hand: which count moves, and its sign. Battery voltage next to a multimeter reading. Motion sensor `running`, and which axis reads about 9.8 with the robot level. |
+| 1 | nothing | `identify` | Boot number. Battery voltage next to a multimeter reading. Motion sensor `running`, and which axis reads about 9.8 with the robot level. |
 | 1b | nothing | press the stop key, then `identify` | Stop key reads `pressed`. Press RESET: it reads `not pressed` again. |
 | 2 | nothing | `motor M1 200`, `motor M1 -200`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
-| 3 | M1 only | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
-| 4 | M4 only | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
-| 5 | servo signal, horn or linkage off | `servo S1 1500`, then `servo S1 1600` | That S1 moves it. If it does not, try S2, S3 and S4. |
-| 6 | servo with linkage | 1500, then steps of 25 µs either way | Which way is left, and the pulse where the linkage nears its stop. |
+| 2b | M1, M4 and steering | `identify`, 10 forward turns of the left wheel by hand, `identify`, the same for the right, `identify` | Which count moves, its sign, and the difference (about 8,360 expected). The wheel sensors are expected to share the motor plugs, so this cannot be done unplugged. |
+| 3 | as in 2b | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
+| 4 | as in 2b | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
+| 5 | as in 2b | `servo S1 1500`, then `servo S1 1600` | That S1 moves it, and which way. The stock firmware's center is about 1490. If nothing moves, stop: the plug is not on S1. |
+| 6 | as in 2b | 1500, then steps of 25 µs either way | The pulse where the linkage nears its stop, on each side. |
 
 The expected directions, and S1 for steering, come from running the stock
 firmware on an emulator (`docs/HARDWARE_REFERENCE.md`). At 55 % duty a wheel
