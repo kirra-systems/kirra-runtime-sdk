@@ -51,7 +51,15 @@ void DebugMon_Handler() __attribute__((weak, alias("Default_Handler")));
 void PendSV_Handler() __attribute__((weak, alias("Default_Handler")));
 void SysTick_Handler() __attribute__((weak, alias("Default_Handler")));
 
-// Cortex-M3 core vector table as an array of 32-bit words: word 0 is the initial
+// Peripheral interrupts used by the bench images. Images that define no handler
+// keep the spinning default, and none of these is enabled out of reset.
+void USART1_IRQHandler() __attribute__((weak, alias("Default_Handler")));
+void TIM7_IRQHandler() __attribute__((weak, alias("Default_Handler")));
+
+// 16 core vectors plus the 60 STM32F103 high-density device interrupts.
+constexpr unsigned kVectorCount = 76U;
+
+// Cortex-M3 vector table as an array of 32-bit words: word 0 is the initial
 // stack pointer, words 1.. are exception-entry addresses. It is an integer-word
 // table (not a function-pointer array) so the initial-SP entry is a well-defined
 // object-pointer-to-integer cast, rather than an object-pointer-to-function-
@@ -59,7 +67,7 @@ void SysTick_Handler() __attribute__((weak, alias("Default_Handler")));
 // hardware reads raw words, so the handler-address entries are identical bytes.
 // Placed first in FLASH by the linker script; Reset_Handler points VTOR at it.
 __attribute__((section(".isr_vector"), used))
-const std::uintptr_t g_vector_table[16] = {
+const std::uintptr_t g_vector_table[kVectorCount] = {
     reinterpret_cast<std::uintptr_t>(&_estack),
     reinterpret_cast<std::uintptr_t>(&Reset_Handler),
     reinterpret_cast<std::uintptr_t>(&NMI_Handler),
@@ -76,6 +84,66 @@ const std::uintptr_t g_vector_table[16] = {
     0U,  // reserved
     reinterpret_cast<std::uintptr_t>(&PendSV_Handler),
     reinterpret_cast<std::uintptr_t>(&SysTick_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&USART1_IRQHandler),  // IRQ 37
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&TIM7_IRQHandler),  // IRQ 55
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
+    reinterpret_cast<std::uintptr_t>(&Default_Handler),
 };
 
 // SCB->VTOR (vector table offset register).

@@ -184,8 +184,8 @@ sha256_finalize(Sha256Ctx& ctx) noexcept {
 // (≤ SHA-256 block size of 64 bytes, so no key hashing is needed).
 // ---------------------------------------------------------------------------
 
-[[nodiscard]] inline std::array<std::uint8_t, 16U>
-hmac_sha256_truncated(const std::array<std::uint8_t, 32U>& key,
+[[nodiscard]] inline std::array<std::uint8_t, 32U>
+bench_hmac_full(const std::array<std::uint8_t, 32U>& key,
                       const std::uint8_t* message,
                       const std::size_t message_len) noexcept {
     constexpr std::size_t kBlockSize = 64U;
@@ -217,7 +217,12 @@ hmac_sha256_truncated(const std::array<std::uint8_t, 32U>& key,
     sha256_init(outer);
     sha256_update(outer, opad_key.data(), kBlockSize);
     sha256_update(outer, inner_hash.data(), inner_hash.size());
-    const auto full_tag = sha256_finalize(outer);
+    return sha256_finalize(outer);
+}
+[[nodiscard]] inline std::array<std::uint8_t,16U>
+hmac_sha256_truncated(const std::array<std::uint8_t,32U>& key,
+                      const std::uint8_t* message, std::size_t message_len) noexcept {
+    const auto full_tag = bench_hmac_full(key,message,message_len);
 
     // Truncate to 128 bits (first 16 bytes)
     std::array<std::uint8_t, 16U> tag{};
