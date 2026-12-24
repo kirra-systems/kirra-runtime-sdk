@@ -626,6 +626,7 @@ def main() -> int:
             led.set(True)
             ring = b""
             last_stt = 0.0
+            pending = False  # energy heard since the last STT run
             last_state_poll = 0.0
             hit = None
             supp = _SuppressionLogger(playback_cooldown_ms)
@@ -645,6 +646,7 @@ def main() -> int:
                     if voice_playback.playback_active(playback_state_path):
                         supp.update(True)
                         ring = b""
+                        pending = False
                         continue
                     if supp.engaged:
                         supp.update(False)
@@ -661,14 +663,19 @@ def main() -> int:
                             _log("nap/mute engaged — releasing the mic")
                             break
 
-                    # Energy pre-gate: a quiet hop runs no inference at all.
-                    if rms(chunk) < rms_floor:
+                    # Energy pre-gate: a silent room runs no inference at all.
+                    # Speech stays pending until an STT run has covered it: the
+                    # rate limit below usually spends its first run on the start
+                    # of a phrase, and the phrase is over before the next one.
+                    pending = pending or rms(chunk) >= rms_floor
+                    if not pending:
                         continue
                     # Rate-limit STT to at most one run per second of audio-with-
                     # energy (the window slides; adjacent runs see the phrase).
                     if now - last_stt < 1.0 or len(ring) < window_bytes:
                         continue
                     last_stt = now
+                    pending = False
                     text = _transcribe(stt_cmd, ring, tmp_dir)
                     hit = wake_hit(transcript_tokens(text), phrases)
                     if hit:
