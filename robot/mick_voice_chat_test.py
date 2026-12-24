@@ -181,6 +181,21 @@ def test_timing_logs_never_carry_transcript_text() -> None:
         srv.shutdown()
 
 
+def test_markdown_is_not_spoken() -> None:
+    for raw, spoken in [
+            ("The sky is blue due to **Rayleigh scattering**.",
+             "The sky is blue due to Rayleigh scattering."),
+            ("It is \u745e\u5229 (Rayleigh) scattering.", "It is (Rayleigh) scattering."),
+            ("2.", ""),
+            ("1. Sunlight has all colors.", "Sunlight has all colors."),
+            ("- Blue light scatters more.", "Blue light scatters more."),
+            ("## Tides", "Tides"),
+            ("It is 3.5 meters, or 2 - 3 steps.", "It is 3.5 meters, or 2 - 3 steps."),
+            ("-5 degrees.", "-5 degrees."),
+            ("Saturn has 146 moons.", "Saturn has 146 moons.")]:
+        assert mick_voice_chat.speakable(raw) == spoken, raw
+
+
 def test_client_writes_no_files_and_references_no_motion_endpoint() -> None:
     src = Path(mick_voice_chat.__file__).read_text()
     code = "\n".join(line.split("#")[0] for line in src.splitlines())

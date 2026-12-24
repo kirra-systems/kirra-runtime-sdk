@@ -192,7 +192,7 @@ def test_shared_latch_dates_intent_after_slow_inference(built_mick):
         with sidecar('mick_service', 'KIRRA_MICK_ADDR', env) as mick:
             worker = threading.Thread(target=model.handle_request, daemon=True)
             worker.start()
-            response = requests.post(mick+'/intent', json={'text': 'drive forward two meters'}, timeout=10)
+            response = requests.post(mick+'/intent', json={'text': 'ease on up two meters'}, timeout=10)
             response.raise_for_status()
             worker.join(timeout=1)
             wire = requests.get(mick+'/motion/last', timeout=2).json()

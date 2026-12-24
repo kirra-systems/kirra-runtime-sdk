@@ -16,6 +16,8 @@
 //!                                        read-only question; no model call, no
 //!                                        intent, latch and seq UNCHANGED)
 //!     → 422 {"ok":false,"error":"MICK_JSON_PARSE_ERROR"}   (fail-closed: no intent latched)
+//!     → 422 {"ok":false,"error":"MICK_UNSTATED_POINT"}     (chauffeur: the model made up a
+//!                                        point the text never stated; not latched)
 //!     → 429 {"ok":false,"error":"MICK_RATE_LIMITED"}
 //!   GET  /intent/last     → {"intent":{...},"seq":n,"at_ms":t} | {"intent":null}
 //!   POST /destination     {"destination":{"kind":"named_place","query":"kitchen"},
@@ -237,6 +239,9 @@ fn main() {
         "courier" => LlmBrain::courier(client),
         _ => LlmBrain::new(client),
     });
+    if persona != "courier" {
+        svc.enable_stated_distances();
+    }
     if std::env::var("KIRRA_SIM_LITERAL_STOP").as_deref() == Ok("1") {
         svc.enable_simulator_stop();
     }

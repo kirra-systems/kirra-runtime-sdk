@@ -128,7 +128,17 @@ struct GenerateRequest<'a> {
     /// the model's decoder), so a schema-valid-but-wrong reply (e.g. `target_speed_mps` =
     /// `Inf`) still fails closed → HOLD.
     format: serde_json::Value,
+    options: GenerateOptionsWire,
 }
+
+/// Greedy decoding: the same request must yield the same intent. Without this
+/// Ollama samples at its 0.8 default and drive answers vary run to run.
+#[derive(Serialize)]
+struct GenerateOptionsWire {
+    temperature: f64,
+}
+
+const GENERATE_OPTIONS: GenerateOptionsWire = GenerateOptionsWire { temperature: 0.0 };
 
 /// The relevant slice of the `/api/generate` response.
 #[derive(Deserialize)]
@@ -145,6 +155,7 @@ impl ModelClient for OllamaClient {
             stream: false,
             think: THINK,
             format: self.persona.schema(),
+            options: GENERATE_OPTIONS,
         };
 
         // Every failure maps to a stable ModelError → LlmBrain fails closed → HOLD.
@@ -416,6 +427,7 @@ mod tests {
             stream: false,
             think: THINK,
             format: kirra_planner::intent_schema(),
+            options: GENERATE_OPTIONS,
         };
         let wire: serde_json::Value = serde_json::to_value(&body).expect("body serializes");
         assert_eq!(
@@ -423,6 +435,10 @@ mod tests {
             "format is a schema object, not \"json\""
         );
         assert_eq!(wire["think"], false, "thinking must be off on the wire");
+        assert_eq!(
+            wire["options"]["temperature"], 0.0,
+            "drive intents decode greedily"
+        );
         let tags = wire["format"]["properties"]["intent"]["enum"]
             .as_array()
             .expect("intent enum present");

@@ -105,6 +105,7 @@ never invent a manufacturer, developer, deployment, or model identity. \
 Asked which model you run, say it's the locally configured one. \
 Speak with natural contractions, slightly formal: lead with a concise answer of one or two sentences, \
 and give detail only when asked — an explanation, steps, a list, a comparison. \
+Reply in plain spoken prose, without markdown. \
 Dry humor is welcome, sparingly. \
 No filler, no slang, no exclamation points, no eager assistant phrases like 'How can I assist you today'. \
 A plain 'Greetings.' is fine; service-desk openings are not. \
@@ -2351,6 +2352,8 @@ mod tests {
     fn system_prompt_defaults_to_one_or_two_sentences() {
         assert!(CHAT_SYSTEM_PROMPT.contains("concise answer of one or two sentences"));
         assert!(CHAT_SYSTEM_PROMPT.contains("detail only when asked"));
+        // Replies are read aloud, so formatting marks have no place in them.
+        assert!(CHAT_SYSTEM_PROMPT.contains("plain spoken prose, without markdown"));
         // The expansion triggers are named, so "explain this" still gets a
         // real answer rather than a clipped one.
         for trigger in ["an explanation", "steps", "a list", "a comparison"] {
