@@ -107,6 +107,7 @@ bool decode_motion_command(const protocol::Frame& frame, MotionCommand& out) noe
 SafetyThresholds default_thresholds() noexcept {
     SafetyThresholds thresholds{};
     thresholds.minimum_battery_voltage_v = 10.0F;
+    thresholds.maximum_battery_voltage_v = 13.0F;  // a full 3S pack is 12.6 V
     thresholds.maximum_battery_current_a = 20.0F;
     thresholds.maximum_temperature_c = 70.0F;
     thresholds.maximum_angular_rate_rad_s = 20.0F;
@@ -335,18 +336,35 @@ protocol::AckResult Application::handle_frame(const protocol::Frame& frame) noex
     return AckResult::invalid;
 }
 
+// Motors starting up pull the pack down briefly. Averaging over about 0.3 s keeps
+// such a dip from stopping the vehicle; an invalid sample is passed on at once.
+hal::BatterySample Application::averaged_battery() noexcept {
+    constexpr float kSampleWeight = 1.0F / 32.0F;  // at 100 Hz
+    hal::BatterySample sample = hal_.battery.sample();
+    if (!sample.voltage_valid || !std::isfinite(sample.voltage_v)) {
+        battery_seen_ = false;
+    } else if (!battery_seen_) {
+        battery_seen_ = true;
+    } else {
+        sample.voltage_v =
+            battery_.voltage_v + (sample.voltage_v - battery_.voltage_v) * kSampleWeight;
+    }
+    battery_ = sample;
+    return sample;
+}
+
 safety::SafetyInputs Application::build_inputs(const double dt_s,
                                               const WheelSpeeds& speeds,
                                               const bool link_corrupt) noexcept {
     const double left_mps = speeds.left_mps;
     const double right_mps = speeds.right_mps;
-    const hal::BatterySample battery = hal_.battery.sample();
-    battery_ = battery;
+    const hal::BatterySample battery = averaged_battery();
     const hal::ImuSample imu = hal_.imu.sample();
 
     const bool battery_voltage_safe =
         battery.voltage_valid && std::isfinite(battery.voltage_v) &&
-        battery.voltage_v >= thresholds_.minimum_battery_voltage_v;
+        battery.voltage_v >= thresholds_.minimum_battery_voltage_v &&
+        battery.voltage_v <= thresholds_.maximum_battery_voltage_v;
     // An absent current channel cannot indict the battery (the SBC only reports
     // current where the hardware proves that channel).
     const bool battery_current_safe =
@@ -426,8 +444,8 @@ void Application::actuate(const WheelSpeeds& speeds, const double dt_s) noexcept
     }
     // Every other reachable state (armed hold, controlled-stop deceleration,
     // STOP/HOLD_ZERO, or a stale command) drives the requested body command to
-    // zero so the jerk-limited controller decelerates to rest with the bridge
-    // still braking.
+    // zero so the jerk-limited controller decelerates to rest under speed
+    // control, on the steering angle it had.
     const control::MotionOutput output =
         controller_.update(requested, speeds.left_mps, speeds.right_mps, dt_s);
     apply_output(output);
@@ -480,7 +498,8 @@ std::uint16_t Application::steering_pulse_us(const double angle_rad) const noexc
         return platform_.servo_center_us;
     }
     const double bounded = std::clamp(angle_rad, -max_angle, max_angle);
-    const double fraction = bounded / max_angle;
+    const double fraction =
+        (platform_.servo_left_is_shorter ? -bounded : bounded) / max_angle;
     const double half_span = fraction >= 0.0 ? (maximum - center) : (center - minimum);
     const double pulse = std::clamp(center + fraction * half_span, minimum, maximum);
     return static_cast<std::uint16_t>(std::lround(pulse));

@@ -84,7 +84,8 @@ class SnapperImage(unittest.TestCase):
     def test_sensor_faults_are_reported(self):
         self.connect()
         self.emulator.adc = 2900
-        self.assertIn("battery_undervoltage", self.report()["faults"])
+        # The board acts on a 0.3 s average.
+        self.assertIn("battery_undervoltage", self.report(0.6)["faults"])
         self.emulator.key_down = True
         self.emulator.advance(30_000 * 64)
         self.emulator.key_down = False

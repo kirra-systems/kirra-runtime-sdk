@@ -28,6 +28,11 @@ namespace snapper {
 static_assert(!r2::hal::kSnapperHarness.actuation_enabled,
               "wire the bench-verified motor and steering drivers before enabling actuation");
 
+// From the stock firmware on an emulated MCU, to be confirmed by the wheels-up
+// test: forward is input B on M1 and input A on M4, the PWM starts at 44.4 %, and
+// both inputs are high at standstill.
+inline constexpr r2::drivers::MotorCalibration kMotorCandidate{true, false, 14'563, true};
+
 template <class Bus>
 class Hal {
 public:
@@ -36,7 +41,7 @@ public:
         : clock_hz_(clock_hz),
           clock_(bus),
           watchdog_(bus),
-          bridge_(bus, clock_hz, 0),
+          bridge_(bus, clock_hz, 0, kMotorCandidate),
           encoders_(bus, clock_, clock_hz),
           imu_(bus, clock_, apb1_hz),
           battery_(bus, clock_, clock_hz),

@@ -4,12 +4,13 @@
 // CH2N/CH3N (PB0/PB1, partial remap).
 //
 // "Left" is M1 and "right" is M4, matching kUnresolvedR2Harness. The M4 pins
-// and both electrical polarities are bench facts still to be confirmed, so a
-// positive duty means "drive input A", not "forward". The stock firmware drives
-// forward with input B on M1 and input A on M4.
+// and both electrical polarities are bench facts still to be confirmed. With the
+// default MotorCalibration a positive duty means "drive input A", not "forward",
+// and maps straight to the PWM. The bench image uses that.
 //
 // Off means all four inputs are held low by plain GPIO, independent of the
-// timers. set_duty_q15() is the only call that hands them to the timers.
+// timers. set_duty_q15() is the only call that hands them to the timers. Off lets
+// the wheels coast.
 
 #include "r2/drivers/stm32f103_registers.hpp"
 #include "r2/hal/interfaces.hpp"
@@ -19,15 +20,28 @@
 
 namespace r2::drivers {
 
+struct MotorCalibration {
+    bool left_forward_is_input_b{false};
+    bool right_forward_is_input_b{false};
+    // Duty at which the wheels start to turn. Every nonzero request is scaled
+    // into the range from here to the cap.
+    std::int16_t deadband_q15{0};
+    // Drive both inputs high at zero duty, which shorts the motor.
+    bool brake_at_zero{false};
+};
+
 template <class Bus>
 class MotorBridgeStm32 final : public hal::MotorBridge {
 public:
     // maximum_duty_q15 is an absolute cap applied to every request.
     MotorBridgeStm32(Bus& bus, const std::uint32_t timer_clock_hz,
-                     const std::int16_t maximum_duty_q15) noexcept
+                     const std::int16_t maximum_duty_q15,
+                     const MotorCalibration& calibration = {}) noexcept
         : bus_(bus),
           period_(timer_clock_hz / kPwmHz),
-          maximum_(std::max<std::int32_t>(maximum_duty_q15, 0)) {}
+          maximum_(std::max<std::int32_t>(maximum_duty_q15, 0)),
+          deadband_(std::clamp<std::int32_t>(calibration.deadband_q15, 0, maximum_)),
+          calibration_(calibration) {}
 
     void initialize() noexcept {
         // AFIO, GPIOB, GPIOC, TIM1, TIM8.
@@ -50,12 +64,12 @@ public:
     }
 
     void set_duty_q15(const std::int16_t left, const std::int16_t right) noexcept override {
-        const auto left_ticks = ticks(left);
-        const auto right_ticks = ticks(right);
-        bus_.write(reg::kTim8 + reg::kCcr1, left > 0 ? left_ticks : 0U);
-        bus_.write(reg::kTim8 + reg::kCcr2, left < 0 ? left_ticks : 0U);
-        bus_.write(reg::kTim1 + reg::kCcr2, right > 0 ? right_ticks : 0U);
-        bus_.write(reg::kTim1 + reg::kCcr3, right < 0 ? right_ticks : 0U);
+        const auto m1 = inputs(left, calibration_.left_forward_is_input_b);
+        const auto m4 = inputs(right, calibration_.right_forward_is_input_b);
+        bus_.write(reg::kTim8 + reg::kCcr1, m1.a);
+        bus_.write(reg::kTim8 + reg::kCcr2, m1.b);
+        bus_.write(reg::kTim1 + reg::kCcr2, m4.a);
+        bus_.write(reg::kTim1 + reg::kCcr3, m4.b);
         if (enabled_) {
             return;
         }
@@ -103,15 +117,35 @@ private:
         modify(bus_, reg::kGpioB + reg::kCrl, 0x0000'00FFU, 0x0000'0022U);
     }
 
+    struct Inputs {
+        std::uint32_t a;
+        std::uint32_t b;
+    };
+
+    [[nodiscard]] Inputs inputs(const std::int16_t duty,
+                                const bool forward_is_b) const noexcept {
+        if (duty == 0) {
+            const auto level = calibration_.brake_at_zero ? period_ : 0U;
+            return {level, level};
+        }
+        const auto on = ticks(duty);
+        return (duty > 0) == forward_is_b ? Inputs{0U, on} : Inputs{on, 0U};
+    }
+
     [[nodiscard]] std::uint32_t ticks(const std::int16_t duty) const noexcept {
         const std::int32_t wide = duty;
-        const auto magnitude = std::min(wide < 0 ? -wide : wide, maximum_);
-        return static_cast<std::uint32_t>(magnitude) * period_ / 32'768U;
+        auto magnitude = wide < 0 ? -wide : wide;
+        if (deadband_ > 0) {
+            magnitude = deadband_ + magnitude * (maximum_ - deadband_) / 32'767;
+        }
+        return static_cast<std::uint32_t>(std::min(magnitude, maximum_)) * period_ / 32'768U;
     }
 
     Bus& bus_;
     std::uint32_t period_;
     std::int32_t maximum_;
+    std::int32_t deadband_;
+    MotorCalibration calibration_;
     bool enabled_{false};
 };
 

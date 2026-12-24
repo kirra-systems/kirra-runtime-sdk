@@ -78,6 +78,35 @@ void test_motor_bridge() {
     check(pins_held_low(bus) && !bridge.output_enabled(), "disable holds every input low");
 }
 
+void test_motor_calibration() {
+    FakeBus bus;
+    // 400 ticks a period; the wheels start to turn at 25 %, the cap is 50 %.
+    r2::drivers::MotorBridgeStm32<FakeBus> bridge{
+        bus, 8'000'000U, 16'384, {true, false, 8'192, true}};
+    bridge.initialize();
+    const auto compares = [&](const std::uint32_t m1a, const std::uint32_t m1b,
+                              const std::uint32_t m4a, const std::uint32_t m4b) {
+        return bus.words[reg::kTim8 + reg::kCcr1] == m1a &&
+               bus.words[reg::kTim8 + reg::kCcr2] == m1b &&
+               bus.words[reg::kTim1 + reg::kCcr2] == m4a &&
+               bus.words[reg::kTim1 + reg::kCcr3] == m4b;
+    };
+    bridge.set_duty_q15(1, 1);
+    check(compares(0U, 100U, 100U, 0U), "the smallest forward request starts at the deadband");
+    bridge.set_duty_q15(-16'384, 32'767);
+    check(compares(150U, 0U, 200U, 0U), "requests scale from the deadband to the cap");
+    bridge.set_duty_q15(0, 0);
+    check(compares(400U, 400U, 400U, 400U), "zero duty brakes with both inputs high");
+    bridge.disable();
+    check(pins_held_low(bus), "disable still holds every input low");
+
+    r2::drivers::MotorBridgeStm32<FakeBus> locked{
+        bus, 8'000'000U, 0, {true, false, 8'192, false}};
+    locked.initialize();
+    locked.set_duty_q15(32'767, 32'767);
+    check(compares(0U, 0U, 0U, 0U), "a deadband never exceeds the cap");
+}
+
 void test_servo() {
     FakeBus bus;
     bus.words[reg::kGpioC] = 0x4444'4444U;
@@ -510,6 +539,7 @@ void test_peer() {
 
 int main() {
     test_motor_bridge();
+    test_motor_calibration();
     test_servo();
     test_encoders();
     test_battery();

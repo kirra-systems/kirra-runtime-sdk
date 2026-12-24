@@ -210,6 +210,28 @@ In car type 5 the stock motion command (`0x12`) drives M2 and M4. This R2 has it
 left motor on M1, which explains why that command moved only one wheel
 (`docs/hardware/HARDWARE_FINDINGS_R2X3.md`).
 
+### Behavior read from the V3.6.5 image (2026-12-24)
+
+Read from the disassembly, with the starred rows also run on an emulated MCU. These
+are starting points for the bench, not calibration.
+
+| Item | V3.6.5 | Snapper |
+|---|---|---|
+| Clock | 72 MHz from the 8 MHz crystal | 64 MHz from the internal oscillator, up to 1 % off |
+| Smallest motor output * | adds 44.4 % duty to every nonzero request | same start point, scaled to the cap (`MotorCalibration`), 14 563 as candidate |
+| Zero speed * | all motor inputs high, which brakes | the same at zero duty as candidate; a fault cut leaves them low, so the wheels coast |
+| Left turn * | shorter servo pulse | `servo_left_is_shorter`, must be set for this R2 |
+| Speed loop | 100 Hz, P 0.8, I 0.06, D 0.5 in its own units | own controller, gains not tuned yet |
+| Car type 5 geometry * | 836 counts per turn, wheel circumference 215.2 mm, track 191.1 mm, wheelbase 235.4 mm | not set; bench record says about 834.5 counts and 209.5 mm, wheelbase unmeasured |
+| Battery stop * | below 9.6 V or from 13.0 V, after 21 checks in a row | below 10.0 V or above 13.0 V, on a 0.3 s average |
+| Lost command | no timeout found: keeps the last speed | stops after at most 100 ms |
+| Watchdog | none found | independent watchdog |
+| Command checks | checksum only | authenticated session |
+| User key | long press restores factory settings | emergency stop |
+
+Not carried over because driving does not need them: buzzer, OLED, RGB lights, SBUS
+receiver, bus servos and CAN.
+
 ## R2-specific exclusions
 
 Never import X3 assumptions:

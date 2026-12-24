@@ -279,6 +279,31 @@ void test_motion_controller_composition() {
     CHECK(output.status == r2::kinematics::KinematicsStatus::non_finite_input);
 }
 
+void test_stop_in_a_curve() {
+    constexpr r2::kinematics::VehicleGeometry geometry{0.23, 0.19, 0.033, 0.5};
+    constexpr r2::control::MotionLimits limits{1.5, 2.0, 2.0, 20.0, 5.0};
+    constexpr r2::control::PidGains gains{0.5, 1.0, 0.0, 0.4, 4.0};
+    r2::control::MotionController controller{geometry, limits, {gains, gains}};
+    r2::control::MotionOutput output{};
+    // Tighter than the vehicle can turn, so the steering sits on its limit.
+    for (std::size_t index = 0U; index < 200U; ++index) {
+        output = controller.update({1.0, 2.0}, 0.0, 0.0, 0.01);
+    }
+    const double angle = output.steering_angle_rad;
+    CHECK(angle > 0.4);
+    for (std::size_t index = 0U; index < 30U; ++index) {
+        output = controller.update({0.0, 0.0}, 0.3, 0.3, 0.01);
+        CHECK(output.status == r2::kinematics::KinematicsStatus::ok);
+        CHECK(near(output.steering_angle_rad, angle, 1.0e-6));
+    }
+    for (std::size_t index = 0U; index < 200U; ++index) {
+        output = controller.update({0.0, 0.0}, 0.0, 0.0, 0.01);
+    }
+    CHECK(output.steering_angle_rad == 0.0);
+    CHECK(output.left_motor_command == 0.0);
+    CHECK(output.right_motor_command == 0.0);
+}
+
 void test_safety() {
     r2::safety::SafetyManager manager{};
     CHECK(manager.bridge_must_be_disabled());
@@ -454,10 +479,12 @@ void test_configuration_rollback() {
     CHECK(r2::application::valid_configuration(loaded));
 
     auto configuration = calibrated_configuration();
+    configuration.servo_left_is_shorter = true;
     CHECK(store.commit(configuration));
     CHECK(store.load(loaded));
     CHECK(loaded.generation == 1U);
     CHECK(loaded.calibrated);
+    CHECK(loaded.servo_left_is_shorter);
     CHECK(near(loaded.wheelbase_m, configuration.wheelbase_m, 1.0e-6));
 
     configuration.maximum_speed_mps = 1.2F;
@@ -1129,6 +1156,75 @@ void test_control_loop_gating() {
     }
 }
 
+// Arms, starts driving a left curve, then feeds the given battery voltage.
+struct DriveRig {
+    static constexpr std::uint64_t kTickUs = 10'000U;
+
+    explicit DriveRig(const r2::application::PlatformConfiguration& platform)
+        : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
+              app_test::make_config(platform, key)} {
+        battery.sample_ = app_test::healthy_battery();
+        imu.sample_ = app_test::healthy_imu();
+        app.initialize();
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.tick(0.01);
+        clock.advance(kTickUs);
+        transport.clear();
+        transport.push(
+            app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
+        drive();
+    }
+
+    void drive() {
+        transport.push(app_test::make_motion_frame(key, sequence++, 0.5F, 1.0F, 1U, true));
+        app.tick(0.01);
+        clock.advance(kTickUs);
+        transport.clear();
+    }
+
+    std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U, 2U, 3U}};
+    std::uint32_t sequence{3U};
+    app_test::TestClock clock{};
+    app_test::TestMotors motors{};
+    app_test::TestSteering steering{};
+    app_test::TestEncoders encoders{};
+    app_test::TestImu imu{};
+    app_test::TestBattery battery{};
+    app_test::TestEstop estop{};
+    app_test::TestWatchdog watchdog{};
+    app_test::TestTransport transport{};
+    r2::application::Application app;
+};
+
+void test_steering_direction() {
+    auto platform = app_test::calibrated_platform();
+    for (const bool left_is_shorter : {false, true}) {
+        platform.servo_left_is_shorter = left_is_shorter;
+        DriveRig rig{platform};
+        for (int cycle = 0; cycle < 20; ++cycle) {
+            rig.drive();
+        }
+        CHECK(rig.app.safety_state() == r2::safety::SafetyState::active);
+        CHECK((rig.app.last_steering_pulse_us() < 1'500U) == left_is_shorter);
+        CHECK(rig.app.last_steering_pulse_us() != 1'500U);
+    }
+}
+
+void test_battery_limits() {
+    const auto state_after = [](const float voltage, const int cycles) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.battery.sample_.voltage_v = voltage;
+        for (int cycle = 0; cycle < cycles; ++cycle) {
+            rig.drive();
+        }
+        return rig.app.safety_state();
+    };
+    CHECK(state_after(9.0F, 10) == r2::safety::SafetyState::active);  // motor start dip
+    CHECK(state_after(9.0F, 200) != r2::safety::SafetyState::active);
+    CHECK(state_after(12.6F, 200) == r2::safety::SafetyState::active);
+    CHECK(state_after(14.0F, 200) != r2::safety::SafetyState::active);
+}
+
 // ── Application runner (#968) ───────────────────────────────────────────────
 // run_cycle() derives dt from the monotonic clock and drives one Application
 // tick. Driven end-to-end it reproduces the happy path (arm → activate → motion
@@ -1238,6 +1334,7 @@ int main() {
     test_kinematics();
     test_control();
     test_motion_controller_composition();
+    test_stop_in_a_curve();
     test_safety();
     test_safety_configuration_invalid();
     test_fault_latch_debounce();
@@ -1249,6 +1346,8 @@ int main() {
     test_decode_fuzz();
     test_control_loop_decode();
     test_control_loop_gating();
+    test_steering_direction();
+    test_battery_limits();
     test_application_runner();
     test_safe_hal_immobilized();
     test_heartbeat();

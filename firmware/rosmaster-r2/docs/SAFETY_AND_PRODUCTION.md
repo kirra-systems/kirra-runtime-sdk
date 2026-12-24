@@ -56,8 +56,10 @@ pipeline:
    servo before any drive decision; motion is issued only while
    `motion_permitted()` AND a fresh TRACK command is held; every other reachable
    state drives the body command to zero so the jerk-limited controller
-   decelerates to rest with the bridge still braking. The steering angle maps to
-   the servo pulse through the calibrated `servo_minimum/center/maximum_us`.
+   decelerates to rest under speed control, holding its steering angle until the
+   ramp reaches zero. A hard cut lets the wheels coast. The steering angle maps to
+   the servo pulse through the calibrated `servo_minimum/center/maximum_us` and
+   `servo_left_is_shorter`.
 
 Consequently an uncalibrated or invalid configuration raises
 `configuration_invalid` and immobilizes the platform (arming is refused, the

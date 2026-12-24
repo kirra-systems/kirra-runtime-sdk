@@ -28,6 +28,8 @@ struct PlatformConfiguration {
     std::uint16_t servo_minimum_us{0U};
     std::uint16_t servo_center_us{0U};
     std::uint16_t servo_maximum_us{0U};
+    // A positive (left) steering angle needs a pulse shorter than the center.
+    bool servo_left_is_shorter{false};
     std::uint32_t left_encoder_counts_per_revolution{0U};
     std::uint32_t right_encoder_counts_per_revolution{0U};
     std::uint16_t command_timeout_ms{100U};

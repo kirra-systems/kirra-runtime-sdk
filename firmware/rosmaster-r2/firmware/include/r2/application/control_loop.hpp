@@ -72,6 +72,7 @@ inline constexpr std::size_t kMotionCommandPayloadBytes = 28U;
 // factor/epsilon/budget fields participate in the double-precision speed math.
 struct SafetyThresholds {
     float minimum_battery_voltage_v{0.0F};
+    float maximum_battery_voltage_v{0.0F};
     float maximum_battery_current_a{0.0F};
     float maximum_temperature_c{0.0F};
     float maximum_angular_rate_rad_s{0.0F};
@@ -179,6 +180,7 @@ private:
     [[nodiscard]] safety::SafetyInputs build_inputs(double dt_s,
                                                     const WheelSpeeds& speeds,
                                                     bool link_corrupt) noexcept;
+    [[nodiscard]] hal::BatterySample averaged_battery() noexcept;
     void actuate(const WheelSpeeds& speeds, double dt_s) noexcept;
     void disable_actuators() noexcept;
     void apply_output(const control::MotionOutput& output) noexcept;
@@ -205,6 +207,7 @@ private:
     hal::EncoderSnapshot encoders_{};
     WheelSpeeds speeds_{};
     hal::BatterySample battery_{};
+    bool battery_seen_{false};
     double steering_angle_rad_{0.0};
     std::uint64_t now_us_{0U};
     std::int16_t last_left_duty_q15_{0};

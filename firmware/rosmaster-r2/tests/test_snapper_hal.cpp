@@ -388,8 +388,11 @@ void test_session_commands() {
 
 void test_robot_state_report() {
     Session session;
-    session.wire.out.clear();
     session.battery.sample_.voltage_v = 11.1F;
+    for (int tick = 0; tick < 500; ++tick) {
+        session.app->tick(0.01);  // the reported voltage is an average
+    }
+    session.wire.out.clear();
     session.encoders.sample_.left_count = -2;
     session.stop.asserted_ = true;
     session.app->tick(0.01);

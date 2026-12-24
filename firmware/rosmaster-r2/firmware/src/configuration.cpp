@@ -14,6 +14,8 @@ namespace r2::application {
 namespace {
 
 constexpr std::uint32_t kConfigurationMagic = 0x3243'3252U;
+constexpr std::uint32_t kCalibratedFlag = 1U;
+constexpr std::uint32_t kServoReversedFlag = 2U;
 constexpr std::size_t kCrcOffset = kConfigurationImageBytes - sizeof(std::uint32_t);
 
 void put_u16(std::uint8_t* output, const std::uint16_t value) noexcept {
@@ -60,7 +62,9 @@ void put_float(std::uint8_t* output, const float value) noexcept {
     std::array<std::uint8_t, kConfigurationImageBytes> image{};
     put_u32(&image[0], kConfigurationMagic);
     put_u16(&image[4], configuration.schema);
-    put_u16(&image[6], configuration.calibrated ? 1U : 0U);
+    put_u16(&image[6], static_cast<std::uint16_t>(
+                           (configuration.calibrated ? kCalibratedFlag : 0U) |
+                           (configuration.servo_left_is_shorter ? kServoReversedFlag : 0U)));
     put_u32(&image[8], configuration.generation);
     put_float(&image[12], configuration.wheelbase_m);
     put_float(&image[16], configuration.rear_track_m);
@@ -91,7 +95,9 @@ void put_float(std::uint8_t* output, const float value) noexcept {
     }
     PlatformConfiguration candidate{};
     candidate.schema = get_u16(&image[4]);
-    candidate.calibrated = (get_u16(&image[6]) & 1U) != 0U;
+    const std::uint32_t flags = get_u16(&image[6]);
+    candidate.calibrated = (flags & kCalibratedFlag) != 0U;
+    candidate.servo_left_is_shorter = (flags & kServoReversedFlag) != 0U;
     candidate.generation = get_u32(&image[8]);
     candidate.wheelbase_m = get_float(&image[12]);
     candidate.rear_track_m = get_float(&image[16]);
