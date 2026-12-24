@@ -5,11 +5,30 @@ import { Panel } from './primitives'
 
 type Controller = {
   robot_id: string; mcu: string | null; firmware: string; firmware_version?: string | null
-  readings?: { battery_v: number | null; imu: string; stop_key: boolean | null } | null; capabilities: string[]
+  readings?: {
+    battery_v: number | null; imu: string; stop_key: boolean | null
+    state?: string; faults?: string[]; actuation_locked?: boolean; speed_mps?: number | null
+  } | null
+  capabilities: string[]
   source: string; verified_ms: number; health: 'Receiving' | 'Stale' | 'Unobserved'
   age_ms: number | null; remaining_ms: number
   session: { digest: string; boot: number; attempt: number } | null
   window: { mean_ms: number; max_ms: number; reports: number } | null
+}
+const STATES: Record<string, string> = {
+  boot: 'Starting', self_test: 'Checking itself', standby: 'Standing by', armed: 'Armed, not driving',
+  active: 'Driving enabled', controlled_stop: 'Stopping', fault_latched: 'Stopped by a fault',
+  firmware_update: 'Updating firmware',
+}
+const FAULTS: Record<string, string> = {
+  emergency_stop: 'Stop key pressed', command_timeout: 'Drive commands stopped arriving',
+  brownout: 'Supply voltage dipped', battery_undervoltage: 'Battery too low',
+  battery_overcurrent: 'Battery current too high', motor_overtemperature: 'Motor too hot',
+  control_deadline_missed: 'Control loop ran late', encoder_implausible: 'Wheel sensor reading impossible',
+  motor_runaway: 'Wheels moving without a command', steering_implausible: 'Steering reading impossible',
+  imu_invalid: 'Motion sensor not working', communication_corrupt: 'Link to the computer is unreliable',
+  configuration_invalid: 'Not calibrated yet', watchdog_precursor: 'Control loop nearly stopped',
+  self_test_failed: 'Self-test failed',
 }
 const demo = process.env.NEXT_PUBLIC_KIRRA_STATIC_DEMO === '1'
 
@@ -65,12 +84,18 @@ export function FleetControllersPanel({ robotIds }: { robotIds: string[] }) {
         </div>
         <p>MCU {row.mcu ? row.mcu + ' (commissioned)' : 'unknown'} · Firmware {row.firmware}{row.firmware_version && ` ${row.firmware_version}`}</p>
         {health === 'Receiving' && row.readings && <>
+          {row.readings.state && <>
+            <p className={row.readings.state === 'fault_latched' ? 'text-warn' : undefined}>State · {STATES[row.readings.state]}</p>
+            {row.readings.faults?.map(fault => <p key={fault} className="text-warn">Fault · {FAULTS[fault] ?? fault}</p>)}
+            <p>Speed · {row.readings.speed_mps == null ? 'Not calibrated yet' : `${row.readings.speed_mps.toFixed(2)} m/s`}</p>
+          </>}
           <p>Battery · {row.readings.battery_v === null ? 'No reading' : `${row.readings.battery_v.toFixed(1)} V`}</p>
           <p>Motion sensor · {row.readings.imu === 'running' ? 'OK' : row.readings.imu}</p>
           <p className={row.readings.stop_key ? 'text-warn' : undefined}>Stop key · {
             row.readings.stop_key === null ? 'No reading' : row.readings.stop_key ? 'Pressed, reset the board to continue' : 'Not pressed'}</p>
         </>}
-        <p>Motor actuation and steering · Untested</p>
+        <p>Motor actuation and steering · {
+          health === 'Receiving' && row.readings?.actuation_locked ? 'Locked in this firmware' : 'Untested'}</p>
         <p className="text-xs text-muted">Last verified {new Date(row.verified_ms).toISOString()} · {row.source}</p>
         <details className="text-xs text-muted"><summary>Details</summary>
           {row.session && <p className="break-all font-mono">Boot {row.session.boot} · Attempt {row.session.attempt} · SHA-256 {row.session.digest}</p>}

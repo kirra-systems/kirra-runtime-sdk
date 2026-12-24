@@ -545,6 +545,10 @@ def main() -> int:
     r2cp_command_timeout_ms = (
         _req_int("KIRRA_R2CP_COMMAND_TIMEOUT_MS") if drive_mode == DRIVE_MODE_R2CP else 0
     )
+    # Which board, and which firmware on it. No unauthenticated fallback: with
+    # either unset the consumer refuses to start.
+    r2cp_provision = _req("KIRRA_R2CP_PROVISION") if drive_mode == DRIVE_MODE_R2CP else ""
+    r2cp_image = _req("KIRRA_R2CP_IMAGE_SHA256") if drive_mode == DRIVE_MODE_R2CP else ""
     r2_cal = None
     r2_matcher = None  # closed-loop speed matcher (r2 mode + KIRRA_R2_CLOSED_LOOP)
     if drive_mode == DRIVE_MODE_R2:
@@ -683,7 +687,8 @@ def main() -> int:
         # Same .so the verify core already loaded — one dlopen, one library.
         r2cp_lib = r2cp_mod.bind(consumer.lib)
         try:
-            r2cp_link = r2cp_mod.open(r2cp_lib, motor_port, r2cp_handshake_timeout_ms)
+            r2cp_link = r2cp_mod.open_secure(
+                r2cp_lib, motor_port, r2cp_handshake_timeout_ms, r2cp_provision, r2cp_image)
         except r2cp_mod.R2cpError as e:
             # Exit CLASS matters: kirra-consumer.service carries
             # RestartPreventExitStatus=2, so returning 2 here for a peer that
@@ -709,6 +714,7 @@ def main() -> int:
             r2cp_link.activate(r2cp_command_timeout_ms)
         except r2cp_mod.R2cpError as e:
             print(f"FATAL: R2CP peer would not arm: {e}", file=sys.stderr)
+            print(f"board report: {r2cp_link.board_report()}", file=sys.stderr)
             print("motion output remains unavailable", file=sys.stderr)
             r2cp_link.send_stop(1_000_000, 0)
             r2cp_link.close()

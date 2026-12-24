@@ -234,7 +234,7 @@ supply identity and capabilities; this observer monitors live cadence for LAB3.
 
 ### Snapper on Live Fleet
 
-A board running the Snapper drive bench image is reported by its own monitor, which
+A board running the Snapper drive bench or driving firmware is reported by its own monitor, which
 replaces `controller_report.py --watch` while it runs. Stop `kirra-consumer.service`
 first: the monitor holds the motor port, and never sends a motion command.
 
@@ -250,7 +250,8 @@ python3 robot/snapper_monitor.py --output-dir "$dir" --robot-id r2-bench \
 The board proves its identity with its key and names the image it runs. The monitor
 refuses any image other than `--sha256`. The panel shows the firmware version, boot,
 image digest, report health, battery voltage, motion sensor state and stop key. Boot,
-digest and timing are under Details, for LAB3 boards too. Readings
+digest and timing are under Details, for LAB3 boards too. The driving firmware adds its
+state, each fault in plain words, its speed and whether its motors are locked. Readings
 disappear when reports stop. The battery scale is not yet checked against a
 multimeter. Kirra Doctor's `controller` module reports the same session. The provision
 record is a secret: keep it out of the report directory.

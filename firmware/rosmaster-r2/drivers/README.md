@@ -11,7 +11,7 @@ image uses the first six to collect the evidence below (`../bench/README.md`). N
 motor polarity and steering connector still need the bench check. The stock
 firmware agrees with all three (`../docs/HARDWARE_REFERENCE.md`).
 
-## Snapper driving firmware, first stage
+## Snapper driving firmware
 
 `../boards/snapper` builds `snapper_firmware`: the `Application` at 100 Hz on the
 real encoders, IMU, battery, stop key, clock and watchdog. It cannot move the robot:
@@ -20,17 +20,38 @@ real encoders, IMU, battery, stop key, clock and watchdog. It cannot move the ro
   configured, whatever the control loop asks for;
 - `kSnapperHarness` in `board_manifest.hpp` has actuation off, and turning it on
   does not compile until real actuators replace the locked ones;
-- the configuration is the uncalibrated factory default, so arming is refused;
-- the serial link is silent. It takes no commands and sends no reports.
+- the configuration is the uncalibrated factory default, so arming is refused.
+
+It connects to the Jetson over an authenticated session, checks every command for
+replay and age, and reports its safety state, faults, battery, wheel counts and speed
+ten times a second (`../docs/PROTOCOL.md`, Session and ROBOT_STATE). It uses the
+same key record and boot journal as the bench images, and stays silent without them.
+The core runs at 64 MHz so that checking a frame fits in a control cycle.
+
+On the Jetson, `kirra_motor_consumer.py` in `r2cp` mode drives through this link. It
+needs `KIRRA_R2CP_PROVISION` (the board's provision record, readable by the service
+user) and `KIRRA_R2CP_IMAGE_SHA256`. `robot/snapper_monitor.py` shows the board on Live
+Fleet. Only one of them can hold the port, and the consumer does not publish to Live
+Fleet yet.
 
 Not covered yet: wheel speed reads zero until the encoder counts per turn are
 calibrated, there is no supply brownout monitor, and the stop key does not cut
-motor power. The image has run only on an emulated Cortex-M3.
+motor power. After a fault clears, the consumer must be restarted to arm again. The
+authentication code is a reference implementation that has had no outside review. The image has run only on an emulated Cortex-M3.
 
 ```bash
 ctest --test-dir BUILD -R snapper_hal_tests
 cd boards/snapper
 R2_SNAPPER_IMAGE=TARGET_BUILD/snapper_firmware.bin python3 -m unittest -v test_image
+```
+
+`../simulation/snapper_board.cpp` runs the same link and control loop on a Linux
+pseudo-terminal, calibrated and with healthy simulated sensors, for the Jetson-side
+tests:
+
+```bash
+cargo test -p kirra-r2cp --test secure_board
+cargo build -p kirra-consumer-ffi && python3 robot/snapper_link_test.py
 ```
 
 ## Required drivers

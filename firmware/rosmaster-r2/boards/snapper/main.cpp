@@ -1,9 +1,11 @@
-// Snapper driving firmware, first stage: the control loop and safety manager on
-// real sensors, with motors and steering locked (see snapper_hal.hpp).
+// Snapper driving firmware, first stage: the control loop, safety manager and
+// authenticated link on real sensors, with motors and steering locked (see
+// snapper_hal.hpp).
 //
 // The configuration is the uncalibrated factory default, so the safety manager
 // also latches configuration_invalid and refuses to arm.
 
+#include "link.hpp"
 #include "snapper_hal.hpp"
 
 #include "r2/application/configuration.hpp"
@@ -11,29 +13,45 @@
 #include "r2/application/heartbeat.hpp"
 #include "r2/application/runner.hpp"
 #include "r2/application/status_led_stm32.hpp"
+#include "r2/drivers/clock_tree.hpp"
+#include "r2/drivers/device_store.hpp"
+#include "r2/drivers/uart.hpp"
+#include "r2/protocol/mac.hpp"
+#include "r2/protocol/session.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
-// Read by a debugger and the emulator test. The serial link does not report yet.
-struct SnapperStatus {
-    std::uint32_t cycles;
-    std::uint32_t state;
-    std::uint32_t active_faults;
-    std::uint32_t latched_faults;
-};
-extern "C" {
-volatile SnapperStatus g_snapper_status;
-}
+// Linker symbol just after the last byte of this image.
+extern "C" const std::uint8_t lab_flash_end[];
 
 namespace {
 
-constexpr std::uint32_t kClockHz = 8'000'000U;  // HSI, not the PLL
 constexpr std::uint64_t kSettlePollUs = 5'000U;
 constexpr std::uint64_t kCycleUs = 10'000U;  // 100 Hz
+constexpr std::uint32_t kReportCycles = 10U;
 constexpr std::uint32_t kBlinkCycles = 50U;
 
 r2::drivers::Mmio g_bus;
-snapper::Hal<r2::drivers::Mmio> g_hal{g_bus, kClockHz};
+snapper::Hal<r2::drivers::Mmio> g_hal{g_bus, r2::drivers::kCoreClockHz,
+                                      r2::drivers::kApb1ClockHz};
+r2::drivers::UartStm32<r2::drivers::Mmio> g_uart{g_bus};
+
+[[noreturn]] void halt() {
+    for (;;) {
+    }
+}
+
+[[nodiscard]] std::array<std::uint8_t, 32U> image_digest() {
+    namespace crypto = r2::protocol::internal;
+    constexpr std::uintptr_t kStart = 0x0800'0000U;
+    crypto::Sha256Ctx context{};
+    crypto::sha256_init(context);
+    crypto::sha256_update(context, reinterpret_cast<const std::uint8_t*>(kStart),
+                          reinterpret_cast<std::uintptr_t>(lab_flash_end) - kStart);
+    return crypto::sha256_finalize(context);
+}
 
 // The SysTick interrupt ends each wait.
 void wait_until(const std::uint64_t time_us) {
@@ -45,12 +63,26 @@ void wait_until(const std::uint64_t time_us) {
 }  // namespace
 
 extern "C" void SysTick_Handler() { g_hal.on_millisecond(); }
+extern "C" void USART1_IRQHandler() { g_uart.on_interrupt(); }
 
 extern "C" int r2_app_main() {
-    if (!g_hal.initialize()) {
-        for (;;) {
-        }
+    g_hal.hold_motors_off();
+
+    // Without a key or a fresh boot number the board runs but accepts no session.
+    r2::protocol::SessionIdentity identity;
+    identity.version =
+        (LAB_VERSION_MAJOR << 16U) | (LAB_VERSION_MINOR << 8U) | LAB_VERSION_PATCH;
+    if (r2::drivers::read_device_key(g_bus, identity.device_key)) {
+        identity.boot = r2::drivers::reserve_boot(g_bus);
     }
+    if (!r2::drivers::start_core_clock(g_bus)) {
+        halt();
+    }
+    identity.image_digest = image_digest();
+    if (!g_hal.initialize()) {
+        halt();
+    }
+    g_uart.initialize(r2::drivers::kCoreClockHz);
     r2::application::status_led_init();
 
     std::uint64_t next = 0U;
@@ -59,21 +91,23 @@ extern "C" int r2_app_main() {
         wait_until(next);
     }
 
+    static snapper::Link<r2::drivers::UartStm32<r2::drivers::Mmio>> link{g_uart, identity};
     static r2::application::ApplicationConfig config;
     config.platform = r2::application::factory_defaults();
     config.thresholds = r2::application::default_thresholds();
-    static r2::application::Application app{g_hal.bundle(), config};
+    config.actuation_locked = !r2::hal::kSnapperHarness.actuation_enabled;
+    static r2::application::Application app{g_hal.bundle(link), config};
     app.initialize();
 
     r2::application::RunnerState runner;
     next = g_hal.clock().now_us();
     for (std::uint32_t cycle = 0U;; ++cycle) {
+        link.poll(app);
         r2::application::run_cycle(app, g_hal.clock(), runner,
                                    static_cast<double>(kCycleUs) / 1'000'000.0);
-        g_snapper_status.state = static_cast<std::uint32_t>(app.safety_state());
-        g_snapper_status.active_faults = static_cast<std::uint32_t>(app.active_faults());
-        g_snapper_status.latched_faults = static_cast<std::uint32_t>(app.latched_faults());
-        g_snapper_status.cycles = cycle + 1U;
+        if (cycle % kReportCycles == 0U) {
+            app.send_robot_state();
+        }
         r2::application::status_led_write(r2::application::heartbeat_on(cycle, kBlinkCycles));
         next += kCycleUs;
         wait_until(next);

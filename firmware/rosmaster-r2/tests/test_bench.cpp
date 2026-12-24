@@ -395,8 +395,8 @@ struct Host {
         drive_bench::Key salt{};
         std::copy_n(caps.payload.begin() + 4, 32U, salt.begin());
         const auto prk = r2::protocol::internal::bench_hmac_full(salt, root.data(), root.size());
-        up = drive_bench::expand(prk, "R2CP-SBC-TO-MCU-V1", 18U);
-        down = drive_bench::expand(prk, "R2CP-MCU-TO-SBC-V1", 18U);
+        up = r2::protocol::SessionHandshake::expand(prk, "R2CP-SBC-TO-MCU-V1", 18U);
+        down = r2::protocol::SessionHandshake::expand(prk, "R2CP-MCU-TO-SBC-V1", 18U);
         r2::protocol::internal::Sha256Ctx context{};
         r2::protocol::internal::sha256_init(context);
         r2::protocol::internal::sha256_update(context, wire.bytes.data(), wire.length);

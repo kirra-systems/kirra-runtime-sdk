@@ -5,7 +5,7 @@
 // Real: clock, watchdog, wheel encoders, IMU, battery and stop key.
 // Locked: motors and steering. No code path here can hand a motor or servo pin
 // to a timer, whatever the control loop asks for.
-// Silent: the serial link. It needs a session key and replay protection first.
+// The serial link is separate, in link.hpp.
 
 #include "r2/application/control_loop.hpp"
 #include "r2/application/safe_hal.hpp"
@@ -31,20 +31,24 @@ static_assert(!r2::hal::kSnapperHarness.actuation_enabled,
 template <class Bus>
 class Hal {
 public:
-    Hal(Bus& bus, const std::uint32_t clock_hz) noexcept
+    // clock_hz drives the core, APB2 and the timers; apb1_hz the IMU's SPI port.
+    Hal(Bus& bus, const std::uint32_t clock_hz, const std::uint32_t apb1_hz) noexcept
         : clock_hz_(clock_hz),
           clock_(bus),
           watchdog_(bus),
           bridge_(bus, clock_hz, 0),
-          encoders_(bus, clock_),
-          imu_(bus, clock_, clock_hz),
+          encoders_(bus, clock_, clock_hz),
+          imu_(bus, clock_, apb1_hz),
           battery_(bus, clock_, clock_hz),
           stop_key_(bus) {}
 
-    // Holds the motor inputs low before anything can fail. False if the watchdog
+    // Hold the motor inputs low. Call first after reset.
+    void hold_motors_off() noexcept { bridge_.initialize(); }
+
+    // False if the watchdog
     // did not start; a sensor that fails here reads as invalid instead.
     [[nodiscard]] bool initialize() noexcept {
-        bridge_.initialize();
+        hold_motors_off();
         encoders_.initialize();
         (void)battery_.initialize();
         imu_.initialize();
@@ -72,9 +76,9 @@ public:
 
     [[nodiscard]] const r2::hal::MonotonicClock& clock() const noexcept { return clock_; }
 
-    [[nodiscard]] r2::application::HalBundle bundle() noexcept {
+    [[nodiscard]] r2::application::HalBundle bundle(r2::hal::Transport& link) noexcept {
         return {clock_,   locked_motors_, locked_steering_, encoders_, imu_,
-                battery_, stop_key_,      watchdog_,        silent_link_};
+                battery_, stop_key_,      watchdog_,        link};
     }
 
 private:
@@ -90,7 +94,6 @@ private:
     r2::drivers::StopKeyStm32<Bus> stop_key_;
     r2::application::SafeMotorBridge locked_motors_;
     r2::application::SafeSteeringActuator locked_steering_;
-    r2::application::SafeTransport silent_link_;
 };
 
 }  // namespace snapper

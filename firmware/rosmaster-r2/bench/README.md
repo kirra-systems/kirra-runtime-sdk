@@ -95,7 +95,8 @@ into the `Application`.
 
 `robot/snapper_monitor.py` holds the serial port, checks the board's identity and
 image, and publishes its version, battery, motion sensor and wheel report health to
-the Live Fleet page. It never sends a motion command. Setup is in
+the Live Fleet page. From the driving firmware it also publishes the safety state,
+faults and speed. It never sends a motion command. Setup is in
 `console/README.md`. Stop it before using `drive_bench.py`, because only one program
 can hold the port.
 

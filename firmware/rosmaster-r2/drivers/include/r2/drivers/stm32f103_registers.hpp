@@ -17,9 +17,14 @@ struct Mmio {
     void write(const std::uintptr_t address, const std::uint32_t value) const noexcept {
         *reinterpret_cast<volatile std::uint32_t*>(address) = value;
     }
+    // Flash is programmed in half-words.
+    void write16(const std::uintptr_t address, const std::uint16_t value) const noexcept {
+        *reinterpret_cast<volatile std::uint16_t*>(address) = value;
+    }
 };
 
 namespace reg {
+inline constexpr std::uintptr_t kRccControl = 0x4002'1000U;
 inline constexpr std::uintptr_t kRccConfig = 0x4002'1004U;
 inline constexpr std::uintptr_t kApb2Enable = 0x4002'1018U;
 inline constexpr std::uintptr_t kApb1Enable = 0x4002'101CU;
@@ -36,6 +41,8 @@ inline constexpr std::uintptr_t kTim8 = 0x4001'3400U;
 inline constexpr std::uintptr_t kAdc1 = 0x4001'2400U;
 inline constexpr std::uintptr_t kSpi2 = 0x4000'3800U;
 inline constexpr std::uintptr_t kIwdg = 0x4000'3000U;
+inline constexpr std::uintptr_t kUsart1 = 0x4001'3800U;
+inline constexpr std::uintptr_t kFlash = 0x4002'2000U;
 inline constexpr std::uintptr_t kNvicEnable1 = 0xE000'E104U;
 inline constexpr std::uintptr_t kSysTickControl = 0xE000'E010U;
 inline constexpr std::uintptr_t kSysTickLoad = 0xE000'E014U;
@@ -78,6 +85,20 @@ inline constexpr std::uintptr_t kAdcDr = 0x4CU;
 inline constexpr std::uintptr_t kIwdgPrescaler = 0x04U;
 inline constexpr std::uintptr_t kIwdgReload = 0x08U;
 inline constexpr std::uintptr_t kIwdgStatus = 0x0CU;
+
+// USART offsets.
+inline constexpr std::uintptr_t kUsartSr = 0x00U;
+inline constexpr std::uintptr_t kUsartDr = 0x04U;
+inline constexpr std::uintptr_t kUsartBrr = 0x08U;
+inline constexpr std::uintptr_t kUsartCr1 = 0x0CU;
+inline constexpr std::uintptr_t kUsartCr2 = 0x10U;
+inline constexpr std::uintptr_t kUsartCr3 = 0x14U;
+
+// Flash controller offsets.
+inline constexpr std::uintptr_t kFlashAcr = 0x00U;
+inline constexpr std::uintptr_t kFlashKeyr = 0x04U;
+inline constexpr std::uintptr_t kFlashSr = 0x0CU;
+inline constexpr std::uintptr_t kFlashCr = 0x10U;
 
 // SPI offsets.
 inline constexpr std::uintptr_t kSpiCr1 = 0x00U;

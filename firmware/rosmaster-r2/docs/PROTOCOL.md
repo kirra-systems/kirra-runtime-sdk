@@ -5,8 +5,9 @@
 > `decode_authenticated`, AUTH_TAG flag) is implemented with a reference
 > portable HMAC-SHA-256 (see `protocol/include/r2/protocol/mac.hpp`); a
 > reviewed, target-benchmarked library is a named phase gate before hardware
-> deployment. Payload codecs, authorization, session handshake, reliability
-> and target carrier are design requirements, not shipped MCU capabilities.
+> deployment. The Snapper images also implement §Session, and the driving image
+> implements MOTION_COMMAND, COMMAND_ACK and ROBOT_STATE. The rest is design
+> requirement, not shipped MCU capability.
 
 ## Scope
 
@@ -79,6 +80,43 @@ verifies the Kirra release token, or a dedicated Kirra signer emits an
 authorization MAC under a per-device key unavailable to the bridge. Until that
 path is target-benchmarked, ADR-0033's privileged Linux token-verifying consumer,
 serial ACL and startup sentinel are the explicit interim trust boundary.
+
+## Session (Snapper)
+
+`protocol/include/r2/protocol/session.hpp` is normative; the hosts are
+`crates/kirra-r2cp/src/secure.rs` and `bench/drive/host/drive_bench.py`. The
+carrier is 115200 baud. Every frame carries `AUTH_TAG`.
+
+| Step | Frame | Key | Payload |
+|---|---|---|---|
+| 1 | HELLO, sequence 1, SBC→MCU | device | §HELLO with a random nonce, majors 1–1, maximum frame 192 |
+| 2 | CAPABILITIES, sequence 1, RESPONSE | device | `"SNPR"`, SBC nonce[16], MCU nonce[16], `boot:u32, attempt:u32, features:u32, version:u32`, image SHA-256[32] |
+| 3 | HELLO, sequence 2, SBC→MCU | session | `"HFIN"`, transcript[32] |
+| 4 | CAPABILITIES, sequence 2, RESPONSE | session | `"MFIN"`, transcript[32] |
+
+- MCU nonce: the first 16 bytes of HMAC(device key, `"R2CP-SNPR-MCU-NONCE" ||
+  boot || attempt || SBC nonce`). A boot number is used once; without a new one the
+  board does not answer.
+- Session keys: HKDF-SHA-256 with the device key as input and both nonces as salt,
+  one label for each direction.
+- Transcript: SHA-256 over frames 1 and 2 as sent, delimiters included.
+- `features` bits 0 and 1 mean the image runs timed motor and servo pulses (the
+  bench image). The driving image reports 0.
+
+A new authentic HELLO stops the robot and ends the running session. After step 4
+each direction's sequence starts at 3 and must increase with every frame; the
+receiver refuses anything else (`replay` in the MCU's answer).
+
+**Command age.** `source_time_us` of a command is the board's own clock, as the host
+estimates it: the time in the latest board frame plus the host time since that frame
+arrived. The board answers `stale` to a command from its future, or one older than
+the smaller of `valid_for_us` and its command timeout (ARM and ACTIVATE: one second). The estimate must therefore never run ahead. A frame can only arrive late,
+and the host subtracts 2% of the time since the frame because the board's oscillator
+is off by up to 1%. DISARM is never stale.
+
+**Arming order.** ARM, then a HOLD_ZERO command, then ACTIVATE. The board answers a
+motion command `disarmed` while it is not active. It keeps the command only as proof
+that commands are arriving.
 
 ## Message catalogue
 
@@ -207,8 +245,26 @@ a disagreement is a bug in the host, not a dialect.
 
 ### ROBOT_STATE / ODOMETRY
 
-Robot state carries safety state, fault bits, command age, applied speed/
-curvature and raw extended encoder counts. Odometry carries x/y/yaw, longitudinal
+ROBOT_STATE layout 1, 32 bytes, little-endian. The driving image sends it every
+100 ms during a session; `source_time_us` is the board clock.
+
+| off | type | field |
+|---:|---|---|
+| 0 | u8 | layout, 1. A decoder MUST refuse any other value |
+| 1 | u8 | `safety_state` (§COMMAND_ACK) |
+| 2 | u16 | flags. Bit 0: this image cannot move the motors or steering |
+| 4 | u32 | active faults, the low half of `r2::safety::Fault` |
+| 8 | u32 | latched faults |
+| 12 | i32 | left wheel count |
+| 16 | i32 | right wheel count |
+| 20 | i16 | left wheel speed, mm/s; −32768 is unknown |
+| 22 | i16 | right wheel speed, mm/s; −32768 is unknown |
+| 24 | u16 | battery, mV; 65535 is no reading |
+| 26 | i16 | requested steering angle, mrad; −32768 is unknown. It is not measured |
+| 28 | u16 | age of the last accepted command, ms; 65535 is none |
+| 30 | u16 | reserved, 0 |
+
+Odometry carries x/y/yaw, longitudinal
 speed, yaw rate and upper-triangular 3×3 covariance (six binary32 fields), all
 timestamped at acquisition/integration rather than transmission.
 

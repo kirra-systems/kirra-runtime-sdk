@@ -70,11 +70,9 @@ R2CP_REQUIRED = (
     "KIRRA_MOTOR_PORT",  # also in ALWAYS_REQUIRED; named here for the reader
     "KIRRA_R2CP_HANDSHAKE_TIMEOUT_MS",
     "KIRRA_R2CP_COMMAND_TIMEOUT_MS",
+    "KIRRA_R2CP_PROVISION",     # path of this board's provision record (its key)
+    "KIRRA_R2CP_IMAGE_SHA256",  # the firmware image the board must be running
 )
-
-# Deliberately NOT required yet: an expected MCU identity. The protocol does
-# not define stable identity semantics, and inventing one here would create a
-# host-only convention the firmware never agreed to. Revisit when it does.
 
 # Only when the corresponding feature is switched on.
 ODOM_REQUIRED = ("KIRRA_R2_M_PER_TICK",)

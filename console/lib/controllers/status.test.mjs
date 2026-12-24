@@ -38,6 +38,11 @@ test('Snapper shows its version, and readings only while live', () => {
   assert.equal(read({}, 2200).readings, null)
   assert.equal(read({ readings: { battery_v: 'x', imu: 'running' } }).readings.battery_v, null)
   assert.equal(read({ readings: { battery_v: 11.5, imu: '<b>' } }).readings, null)
+  const driving = { state: 'fault_latched', faults: ['configuration_invalid'], actuation_locked: true, speed_mps: null }
+  assert.deepEqual(read({ readings: { ...snapper.readings, ...driving, extra: 1 } }).readings, { ...snapper.readings, ...driving })
+  assert.equal(read({ readings: { ...snapper.readings, ...driving, speed_mps: -0.2 } }).readings.speed_mps, -0.2)
+  for (const wrong of [{ state: 'flying' }, { faults: 'none' }, { faults: [1] }])
+    assert.deepEqual(read({ readings: { ...snapper.readings, ...driving, ...wrong } }).readings, snapper.readings)
   assert.equal(read({ firmware_version: '1; drop' }).firmware_version, null)
   assert.equal(read({ session: null }), null)
   assert.equal(summarize(sample, 'r2-bench', 1249).readings, null)

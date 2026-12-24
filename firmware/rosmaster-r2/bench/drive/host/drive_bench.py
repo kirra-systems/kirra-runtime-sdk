@@ -22,9 +22,15 @@ import termios
 import time
 
 HELLO, CAPABILITIES, MOTION, ACK, DIAGNOSTICS = 1, 2, 16, 17, 36
+ROBOT_STATE = 32
 AUTH, RESPONSE = 4, 2
 RESULTS = {0: "accepted", 1: "malformed", 2: "out of limits", 3: "busy, try again", 4: "stop key pressed, reset the board"}
 IMU_STATES = ("starting", "waking", "running", "absent", "misconfigured", "frozen")
+SAFETY_STATES = ("boot", "self_test", "standby", "armed", "active", "controlled_stop", "fault_latched", "firmware_update")
+FAULTS = ("emergency_stop", "command_timeout", "brownout", "battery_undervoltage", "battery_overcurrent",
+          "motor_overtemperature", "control_deadline_missed", "encoder_implausible", "motor_runaway",
+          "steering_implausible", "imu_invalid", "communication_corrupt", "configuration_invalid",
+          "watchdog_precursor", "self_test_failed")
 TARGETS = {"M1": 1, "M4": 2, "S1": 3, "S2": 4, "S3": 5, "S4": 6}
 
 
@@ -136,6 +142,7 @@ class Board:
         self.up = self.down = None
         self.sequence = 2
         self.version = self.latest = None
+        self.bench = False
 
     def frames(self, seconds):
         until = time.monotonic() + seconds
@@ -160,13 +167,14 @@ class Board:
 
     def finish(self, hello, wire, caps):
         if caps[:4] != b"SNPR":
-            raise BenchError(f"this is {caps[:4]!r}, not the drive bench image")
+            raise BenchError(f"this is {caps[:4]!r}, not a Snapper board")
         boot, attempt = struct.unpack("<II", caps[36:44])
         proof = mac(self.root, b"R2CP-SNPR-MCU-NONCE", caps[36:44], caps[4:20])[:16]
         if caps[20:36] != proof:
             raise BenchError("board nonce does not verify")
         if caps[52:84] != self.digest:
             raise BenchError(f"wrong image on the board: {caps[52:84].hex()}")
+        self.bench = bool(caps[44] & 3)  # it runs timed pulses
         self.version = f"{caps[50]}.{caps[49]}.{caps[48]}"
         prk = mac(caps[4:36], self.root)
         self.up = mac(prk, b"R2CP-SBC-TO-MCU-V1\x01")
@@ -188,6 +196,8 @@ class Board:
     def telemetry(self, wire):
         """The readings in an authentic report, or None for any other frame."""
         got = unpack(wire, self.down)
+        if got and got[0] == ROBOT_STATE:
+            return robot_state(got[2])
         if not got or got[0] != DIAGNOSTICS or got[2][:4] != b"SNT1" or len(got[2]) != 36:
             return None
         body = got[2]
@@ -216,6 +226,26 @@ class Board:
             if got and got[0] == ACK and struct.unpack("<I", got[2][4:8])[0] == sequence:
                 result = got[2][8]
         return first, last, result
+
+
+def robot_state(body):
+    """Readings of the driving firmware (docs/PROTOCOL.md, ROBOT_STATE), or None."""
+    if len(body) != 32 or body[0] != 1 or body[1] >= len(SAFETY_STATES):
+        return None
+    (_, state, flags, active, latched, left, right, left_mm_s, right_mm_s, millivolts, steering, command_age,
+     _) = struct.unpack("<BBHIIiihhHhHH", body)
+    faults = active | latched
+    names = [FAULTS[bit] if bit < len(FAULTS) else f"fault_{bit}" for bit in range(32) if faults >> bit & 1]
+    return dict(
+        counts=(left, right), active=0, remaining_ms=0,
+        stop_key="emergency_stop" in names,
+        battery_v=None if millivolts == 0xFFFF else millivolts / 1000,
+        imu="unknown" if "imu_invalid" in names else "running",
+        acceleration=None, rotation=None, temperature_c=None,
+        state=SAFETY_STATES[state], faults=names, actuation_locked=bool(flags & 1),
+        speed_mps=None if -32768 in (left_mm_s, right_mm_s) else (left_mm_s + right_mm_s) / 2000,
+        steering_rad=None if steering == -32768 else steering / 1000,
+        command_age_ms=None if command_age == 0xFFFF else command_age)
 
 
 def run(board, target, value, duration):
@@ -248,7 +278,12 @@ def describe(report):
     lines = [f"Wheel counts: M1, M4 = {report['counts']}"]
     volts = report["battery_v"]
     lines.append("Battery: no reading" if volts is None else f"Battery: {volts:.2f} V (compare with a multimeter)")
-    lines.append(f"Motion sensor: {report['imu']}, chip id {report['imu_who_am_i']:#04x} (expected 0xea)")
+    if "state" in report:
+        lines.append(f"Motion sensor: {'OK' if report['imu'] == 'running' else 'not working'}")
+        lines.append(f"Safety state: {report['state']}, faults: {', '.join(report['faults']) or 'none'}")
+        lines.append(f"Motors and steering: {'locked in this firmware' if report['actuation_locked'] else 'enabled'}")
+    else:
+        lines.append(f"Motion sensor: {report['imu']}, chip id {report['imu_who_am_i']:#04x} (expected 0xea)")
     lines.append(f"Stop key: {'pressed, reset the board to continue' if report['stop_key'] else 'not pressed'}")
     if report["acceleration"]:
         lines.append("  acceleration m/s2 x {:.2f}  y {:.2f}  z {:.2f}".format(*report["acceleration"]))
@@ -278,8 +313,11 @@ def main():
     try:
         board = Board(port, load_key(args.provision), digest)
         boot, attempt = board.connect()
-        print(f"Connected: Snapper {board.version} drive bench image, boot {boot}, attempt {attempt}")
+        image = "drive bench image" if board.bench else "driving firmware"
+        print(f"Connected: Snapper {board.version} {image}, boot {boot}, attempt {attempt}")
         if args.action != "identify":
+            if not board.bench:
+                raise BenchError("this board runs the driving firmware; pulses need the drive bench image")
             return run(board, TARGETS[args.target], args.value, args.ms)
         _, counts, _ = board.watch(0.5)
         if counts is None:

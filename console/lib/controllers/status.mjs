@@ -3,6 +3,7 @@ import { readReports } from '../fleet/read-reports.mjs'
 const timestamp = t => Number.isSafeInteger(t) && t > 0
 const shortText = s => typeof s === 'string' && s.length > 0 && s.length <= 100
 const IMU = ['starting', 'waking', 'running', 'absent', 'misconfigured', 'frozen', 'unknown']
+const STATES = ['boot', 'self_test', 'standby', 'armed', 'active', 'controlled_stop', 'fault_latched', 'firmware_update']
 const metric = n => Number.isFinite(n) && n >= 0
 
 // The response is an explicit projection of the report. Extra disk fields are private.
@@ -33,10 +34,14 @@ export function summarize(raw, id, now) {
   // Snapper sends its own version and sensor readings. Readings are live values only.
   const version = raw.firmware === 'Snapper' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(raw.firmware_version)
     ? raw.firmware_version : null
-  const { battery_v, imu, stop_key } = raw.readings ?? {}
+  const { battery_v, imu, stop_key, state, faults, actuation_locked, speed_mps } = raw.readings ?? {}
+  // Only the driving firmware has a safety state; the bench firmware does not send one.
+  const driving = STATES.includes(state) && Array.isArray(faults) && faults.length <= 32 && faults.every(shortText)
+    ? { state, faults, actuation_locked: actuation_locked !== false,
+      speed_mps: Number.isFinite(speed_mps) && Math.abs(speed_mps) < 100 ? speed_mps : null } : {}
   const readings = monitored && raw.firmware === 'Snapper' && IMU.includes(imu)
     ? { battery_v: metric(battery_v) && battery_v < 100 ? battery_v : null, imu,
-      stop_key: typeof stop_key === 'boolean' ? stop_key : null } : null
+      stop_key: typeof stop_key === 'boolean' ? stop_key : null, ...driving } : null
   const age_ms = monitored ? now - raw.last_report_ms : null
   return { robot_id: id, firmware: raw.firmware, firmware_version: version, readings, mcu: raw.mcu, session, window,
     capabilities: raw.capabilities, source: raw.source, verified_ms: raw.verified_ms, age_ms,

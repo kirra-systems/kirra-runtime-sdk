@@ -202,11 +202,19 @@ for (const route of ROUTES) {
     age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated identity'],
     readings: health === 'Unobserved' ? null : { battery_v: 11.5, imu: 'running', stop_key: true },
     session: { boot: 5, attempt: 1, digest: 'ab'.repeat(32) }, window: null,
+  }, {
+    robot_id: 'driving-test', mcu: 'STM32F103', firmware: 'Snapper', firmware_version: '0.1.0', source: 'live bridge',
+    verified_ms: Date.UTC(2026, 0, 2), health, remaining_ms: health === 'Unobserved' ? 0 : 900,
+    age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated identity'],
+    readings: health === 'Unobserved' ? null : { battery_v: 11.5, imu: 'running', stop_key: false,
+      state: 'fault_latched', faults: ['configuration_invalid'], actuation_locked: true, speed_mps: null },
+    session: { boot: 6, attempt: 1, digest: 'cd'.repeat(32) }, window: null,
   }] } }))
   try {
     await page.goto(`http://127.0.0.1:${PORT}/live`, { waitUntil: 'domcontentloaded' })
     const row = page.locator('section').filter({ has: page.getByText('controller-test', { exact: true }) }).last()
     const snapper = page.locator('section').filter({ has: page.getByText('snapper-test', { exact: true }) }).last()
+    const driving = page.locator('section').filter({ has: page.getByText('driving-test', { exact: true }) }).last()
     for (const state of ['Receiving', 'Stale', 'Unobserved']) {
       health = state
       await row.getByText(state, { exact:true }).waitFor({ timeout:5000 })
@@ -215,6 +223,12 @@ for (const route of ROUTES) {
       for (const reading of [/Battery · 11\.5 V/, /Motion sensor · OK/, /Stop key · Pressed, reset/])
         if (await snapper.getByText(reading).count() !== (state === 'Receiving' ? 1 : 0))
           throw Error(`Snapper readings wrong while ${state}`)
+      await driving.getByText(state, { exact:true }).waitFor({ timeout:5000 })
+      for (const reading of [/State · Stopped by a fault/, /Fault · Not calibrated yet/, /steering · Locked/])
+        if (await driving.getByText(reading).count() !== (state === 'Receiving' ? 1 : 0))
+          throw Error(`Driving firmware state wrong while ${state}`)
+      if (await snapper.getByText(/State ·|Speed ·|Locked/).count() || await row.getByText(/State ·|Locked/).count())
+        throw Error('A board without a safety state showed one')
     }
     await row.getByText(/STM32F103.*commissioned/).waitFor()
     await row.getByText('Details', { exact: true }).click()

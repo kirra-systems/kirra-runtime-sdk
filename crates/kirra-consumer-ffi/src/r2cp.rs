@@ -17,6 +17,10 @@
 //! device, so "command a peer we never identified" is not a mistake the caller
 //! can make — it is unrepresentable rather than merely discouraged.
 //!
+//! [`kirra_r2cp_open_secure`] is the entry point for a real board: it also
+//! requires the board's own key and the exact image it must be running.
+//! [`kirra_r2cp_open`] is unauthenticated and is for the simulator.
+//!
 //! On the bring-up robot that matters concretely: `/dev/myserial` is a stock
 //! vendor motor board which does not speak R2CP, and writing R2CP frames into
 //! a vendor command parser attached to motors is undefined behaviour.
@@ -33,8 +37,10 @@
 use std::ffi::{c_char, CStr};
 use std::path::PathBuf;
 
+use kirra_r2cp::command_ack::AckResult;
 use kirra_r2cp::handshake::HandshakeError;
-use kirra_r2cp::link::{LinkError, LinkFault, SerialLink};
+use kirra_r2cp::link::{BaudRate, LinkError, LinkFault, SerialLink};
+use kirra_r2cp::secure::{device_key, SecureError};
 use kirra_r2cp::sim::{MotionCommand, MODE_TRACK};
 
 /// Opaque to C. The identified peer lives INSIDE it, so a reopen starts
@@ -55,6 +61,9 @@ pub const KIRRA_R2CP_BAD_PATH: i32 = 10;
 pub const KIRRA_R2CP_DEVICE_NOT_FOUND: i32 = 11;
 pub const KIRRA_R2CP_PERMISSION_DENIED: i32 = 12;
 pub const KIRRA_R2CP_NOT_A_SERIAL_DEVICE: i32 = 13;
+/// The provision record is missing, unreadable or damaged, or the image digest
+/// is not 64 hex digits.
+pub const KIRRA_R2CP_BAD_CREDENTIALS: i32 = 14;
 
 // 20..29 — HARDWARE AVAILABILITY. May resolve without a config change (someone
 // plugs the MCU back in, the board finishes booting). Bounded restart is the
@@ -76,6 +85,8 @@ pub const KIRRA_R2CP_FRAME_LIMIT: i32 = 31;
 pub const KIRRA_R2CP_BAD_HANDSHAKE_REPLY: i32 = 32;
 pub const KIRRA_R2CP_NOT_ACKNOWLEDGED: i32 = 33;
 pub const KIRRA_R2CP_REFUSED: i32 = 34;
+/// The board proved its key but runs another image than the one configured.
+pub const KIRRA_R2CP_WRONG_IMAGE: i32 = 35;
 
 // 40+ — caller/runtime errors.
 pub const KIRRA_R2CP_NULL_ARGUMENT: i32 = 40;
@@ -131,10 +142,18 @@ pub extern "C" fn kirra_r2cp_status_message(status: i32) -> *const c_char {
         KIRRA_R2CP_NOT_A_SERIAL_DEVICE => {
             c"device is not a serial device (raw mode could not be set)"
         }
+        KIRRA_R2CP_BAD_CREDENTIALS => {
+            c"the board's provision record could not be read, or the image SHA-256 is not \
+              64 hex digits"
+        }
+        KIRRA_R2CP_WRONG_IMAGE => {
+            c"the board runs a different firmware image than the configured SHA-256"
+        }
         KIRRA_R2CP_NO_PEER => {
             c"no R2CP peer answered. Either the MCU is not connected/powered, or this \
               device is a VENDOR motor board, which does not speak R2CP — refusing to \
-              send it frames"
+              send it frames. A Snapper board is also silent when the provision record is \
+              not its own"
         }
         KIRRA_R2CP_DISCONNECTED => c"the device went away (cable, power or MCU reset)",
         KIRRA_R2CP_PORT_BUSY => {
@@ -185,6 +204,8 @@ fn classify_link_error(e: &LinkError) -> i32 {
             | HandshakeError::FrameAboveProtocolMaximum { .. },
         ) => KIRRA_R2CP_FRAME_LIMIT,
         LinkError::Handshake(_) => KIRRA_R2CP_BAD_HANDSHAKE_REPLY,
+        LinkError::Secure(SecureError::WrongImage { .. }) => KIRRA_R2CP_WRONG_IMAGE,
+        LinkError::Secure(_) => KIRRA_R2CP_BAD_HANDSHAKE_REPLY,
         LinkError::NotHandshaken => KIRRA_R2CP_NOT_IDENTIFIED,
         LinkError::NotAcknowledged(_) => KIRRA_R2CP_NOT_ACKNOWLEDGED,
         LinkError::Io(io) => classify_open_error(io),
@@ -217,7 +238,7 @@ pub struct KirraR2cpPeerInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KirraR2cpAck {
-    /// 1 if the peer acknowledged with ACCEPTED. This is the field to branch on.
+    /// 1 if the peer honoured the command, as commanded or clamped. This is the field to branch on.
     pub accepted: u8,
     /// `safety_manager.hpp` discriminants.
     pub safety_state: u8,
@@ -269,6 +290,104 @@ pub unsafe extern "C" fn kirra_r2cp_open(
     // SAFETY: caller guarantees a writable slot.
     unsafe { *out = Box::into_raw(boxed) };
     KIRRA_R2CP_OK
+}
+
+/// Open `device` at 115200 baud and start an authenticated session with the
+/// board that `provision` belongs to, running exactly the image `image_sha256`.
+///
+/// `provision` is the path of the board's 72-byte provision record and
+/// `image_sha256` 64 hex digits. The key stays inside Rust. Otherwise as
+/// [`kirra_r2cp_open`]; the timeout covers identification and the first report.
+///
+/// # Safety
+/// - `device`, `provision` and `image_sha256` are NUL-terminated C strings.
+/// - `out` points to a writable pointer slot.
+#[no_mangle]
+pub unsafe extern "C" fn kirra_r2cp_open_secure(
+    device: *const c_char,
+    timeout_ms: u16,
+    provision: *const c_char,
+    image_sha256: *const c_char,
+    out: *mut *mut KirraR2cpLink,
+) -> i32 {
+    if device.is_null() || provision.is_null() || image_sha256.is_null() || out.is_null() {
+        return KIRRA_R2CP_NULL_ARGUMENT;
+    }
+    // SAFETY: caller guarantees a writable slot.
+    unsafe { *out = std::ptr::null_mut() };
+    // SAFETY: caller guarantees NUL-terminated strings.
+    let [device, provision, image] =
+        [device, provision, image_sha256].map(|s| unsafe { CStr::from_ptr(s) }.to_str());
+    let path = match device {
+        Ok(s) if !s.is_empty() => PathBuf::from(s),
+        _ => return KIRRA_R2CP_BAD_PATH,
+    };
+    let key = provision
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|record| device_key(&record));
+    let (Some(key), Some(image)) = (key, image.ok().and_then(parse_sha256)) else {
+        return KIRRA_R2CP_BAD_CREDENTIALS;
+    };
+    let mut link = match SerialLink::open(&path, Some(BaudRate::B115200)) {
+        Ok(l) => l,
+        Err(e) => return classify_open_error(&e),
+    };
+    if let Err(e) = link.handshake_secure(&key, &image, timeout_ms) {
+        return classify_link_error(&e);
+    }
+    let boxed = Box::new(KirraR2cpLink { link, device: path });
+    // SAFETY: caller guarantees a writable slot.
+    unsafe { *out = Box::into_raw(boxed) };
+    KIRRA_R2CP_OK
+}
+
+fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Write the board's latest report to `buffer` as NUL-terminated JSON: safety
+/// state, faults by name, wheel counts and speed, battery, and `age_ms`.
+///
+/// Takes in reports that already arrived, without waiting. Returns the length
+/// without the NUL, 0 if there is no report (always so on a link that is not
+/// secure), or a negative number if `length` is too small.
+///
+/// # Safety
+/// `h` is a live handle; `buffer` points to `length` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kirra_r2cp_board_report(
+    h: *mut KirraR2cpLink,
+    buffer: *mut c_char,
+    length: usize,
+) -> i32 {
+    let (Some(link), false) = (unsafe { h.as_mut() }, buffer.is_null()) else {
+        return 0;
+    };
+    if link.link.drain().is_err() {
+        return 0;
+    }
+    let Some((state, age)) = link.link.robot_state() else {
+        return 0;
+    };
+    let text = state.to_json(u64::try_from(age.as_millis()).unwrap_or(u64::MAX));
+    if text.len() >= length {
+        return -1;
+    }
+    // SAFETY: the caller guarantees `length` writable bytes and the text plus its
+    // NUL fits.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr().cast(), buffer, text.len());
+        *buffer.add(text.len()) = 0;
+    }
+    i32::try_from(text.len()).unwrap_or(-1)
 }
 
 /// ARM then ACTIVATE, each requiring an acknowledgement.
@@ -368,26 +487,22 @@ pub unsafe extern "C" fn kirra_r2cp_command(
         Ok(s) => s,
         Err(e) => return classify_link_error(&e),
     };
-    let received = match link.link.receive(timeout_ms) {
-        Ok(r) => r,
+    let ack = match link.link.await_ack(seq, timeout_ms) {
+        Ok(a) => a,
         Err(e) => return classify_open_error(&e),
     };
-    let Some(ack) = received
-        .frames
-        .iter()
-        .find(|f| kirra_r2cp::link::ack_received_sequence(f) == Some(seq))
-    else {
+    let Some(ack) = ack else {
         // SAFETY: caller guarantees a writable struct.
         unsafe { (*out).timed_out = 1 };
         return KIRRA_R2CP_NOT_ACKNOWLEDGED;
     };
-    let result = kirra_r2cp::link::ack_result(ack).unwrap_or(u16::MAX);
-    let accepted = u8::from(result == kirra_r2cp::command_ack::AckResult::Accepted.as_u16());
+    let result = kirra_r2cp::link::ack_result(&ack).unwrap_or(u16::MAX);
+    let accepted = u8::from(AckResult::from_u16(result).is_some_and(AckResult::is_honoured));
     // SAFETY: caller guarantees a writable struct.
     unsafe {
         *out = KirraR2cpAck {
             accepted,
-            safety_state: kirra_r2cp::link::ack_safety_state(ack).unwrap_or(0),
+            safety_state: kirra_r2cp::link::ack_safety_state(&ack).unwrap_or(0),
             result,
             timed_out: 0,
         }
@@ -467,6 +582,7 @@ pub unsafe extern "C" fn kirra_r2cp_close(h: *mut KirraR2cpLink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
 
     #[test]
     fn availability_and_configuration_are_different_classes() {
@@ -510,6 +626,8 @@ mod tests {
             KIRRA_R2CP_DEVICE_NOT_FOUND,
             KIRRA_R2CP_PERMISSION_DENIED,
             KIRRA_R2CP_NOT_A_SERIAL_DEVICE,
+            KIRRA_R2CP_BAD_CREDENTIALS,
+            KIRRA_R2CP_WRONG_IMAGE,
             KIRRA_R2CP_NO_PEER,
             KIRRA_R2CP_DISCONNECTED,
             KIRRA_R2CP_PORT_BUSY,
@@ -561,6 +679,32 @@ mod tests {
         );
         // close(NULL) is a documented no-op, not a crash.
         unsafe { kirra_r2cp_close(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn bad_credentials_are_configuration_and_checked_before_the_port() {
+        let mut out: *mut KirraR2cpLink = std::ptr::null_mut();
+        let digest = CString::new("5".repeat(64)).unwrap();
+        for (record, image) in [
+            (c"/nonexistent-provision-record", digest.as_c_str()),
+            (c"/dev/null", digest.as_c_str()),
+            (c"/dev/null", c"12"),
+        ] {
+            let status = unsafe {
+                kirra_r2cp_open_secure(
+                    c"/dev/definitely-not-a-real-device-kirra".as_ptr(),
+                    10,
+                    record.as_ptr(),
+                    image.as_ptr(),
+                    &mut out,
+                )
+            };
+            assert_eq!(status, KIRRA_R2CP_BAD_CREDENTIALS);
+            assert_eq!(kirra_r2cp_status_class(status), KIRRA_R2CP_CLASS_CONFIG);
+            assert!(out.is_null());
+        }
+        assert_eq!(parse_sha256(&"0a".repeat(32)), Some([10; 32]));
+        assert_eq!(parse_sha256(&"+a".repeat(32)), None);
     }
 
     #[test]

@@ -7,7 +7,8 @@
 This process holds the motor port, so stop kirra-consumer.service first. The
 board proves its identity with its own key and names the image it runs; an image
 other than DIGEST is refused. Reports come from the board's authenticated
-telemetry: firmware version, battery voltage, motion sensor and wheel counts.
+telemetry: firmware version, battery voltage, motion sensor and wheel counts, and
+from the driving firmware also its safety state, faults and speed.
 """
 import argparse
 from collections import deque
@@ -47,13 +48,16 @@ class Observation:
             capabilities.append("battery voltage")
         if self.latest["imu"] == "running":
             capabilities.append("motion sensor")
+        readings = dict(battery_v=self.latest["battery_v"], imu=self.latest["imu"], stop_key=self.latest["stop_key"])
+        if "state" in self.latest:
+            capabilities.append("safety state and faults")
+            readings.update({k: self.latest[k] for k in ("state", "faults", "actuation_locked", "speed_mps")})
         times = list(self.arrivals)
         gaps = [1000 * (b - a) for a, b in zip(times, times[1:])]
         window = dict(reports=len(times), mean_ms=sum(gaps) / len(gaps), max_ms=max(gaps)) if gaps else None
         return dict(firmware="Snapper", firmware_version=self.version, session=self.session,
                     capabilities=capabilities, source="live bridge", verified_ms=last_ms, window=window,
-                    readings=dict(battery_v=self.latest["battery_v"], imu=self.latest["imu"],
-                                  stop_key=self.latest["stop_key"]),
+                    readings=readings,
                     monitoring=live, heartbeat_ms=now_ms if live else None,
                     last_report_ms=last_ms if live else None)
 

@@ -2,8 +2,8 @@
 
 // Authenticated serial peer for the drive bench image (Snapper).
 //
-// The three-message handshake is the encoder image's, with its own identity and
-// nonce label. After it, the board accepts one more message: a timed pulse (pulse_control.hpp)
+// The handshake is r2/protocol/session.hpp, shared with the driving firmware.
+// After it, the board accepts one more message: a timed pulse (pulse_control.hpp)
 // under the session key, with a strictly increasing sequence number. Any new
 // handshake stops the actuators first. Nothing here touches hardware, so the
 // host tests run this exact code.
@@ -11,7 +11,7 @@
 #include "pulse_control.hpp"
 
 #include "r2/hal/interfaces.hpp"
-#include "r2/protocol/mac.hpp"
+#include "r2/protocol/session.hpp"
 #include "r2/protocol/wire.hpp"
 
 #include <algorithm>
@@ -23,15 +23,9 @@
 namespace drive_bench {
 
 namespace protocol = r2::protocol;
-namespace crypto = r2::protocol::internal;
-using Key = std::array<std::uint8_t, 32U>;
+using Key = protocol::SessionKey;
 
-struct Identity {
-    Key device_key{};
-    Key image_digest{};
-    std::uint32_t boot{0U};
-    std::uint32_t version{0U};  // major << 16 | minor << 8 | patch
-};
+using Identity = protocol::SessionIdentity;
 
 // One periodic report. Sent as SNT1, 36 bytes, little-endian.
 struct Telemetry {
@@ -63,24 +57,15 @@ inline void put32(std::uint8_t* out, const std::uint32_t value) noexcept {
     }
 }
 
-[[nodiscard]] inline Key expand(const Key& prk, const char* label,
-                                const std::size_t length) noexcept {
-    std::array<std::uint8_t, 32U> info{};
-    std::memcpy(info.data(), label, length);
-    info[length] = 1U;
-    return crypto::bench_hmac_full(prk, info.data(), length + 1U);
-}
-
 // Actions needs start(Pulse) -> Result and stop(), both safe against interrupts.
 template <class Actions>
 class Peer {
 public:
-    enum class State : std::uint8_t { waiting, confirming, ready, disabled };
+    using State = protocol::SessionState;
 
-    Peer(const Identity& identity, Actions& actions) noexcept
-        : identity_(identity),
-          actions_(actions),
-          state_(identity.boot == 0U ? State::disabled : State::waiting) {}
+    // features: timed motor pulse, timed servo pulse.
+    Peer(Identity identity, Actions& actions) noexcept
+        : handshake_((identity.features = 3U, identity)), actions_(actions) {}
 
     // One received byte. gap means bytes were lost just before it.
     void receive(const std::uint8_t byte, const bool gap) noexcept {
@@ -116,7 +101,7 @@ public:
 
     // Queue a report. Only when ready and idle.
     void report(const Telemetry& now) noexcept {
-        if (state_ != State::ready || transmitting()) {
+        if (state() != State::ready || transmitting()) {
             return;
         }
         protocol::Frame frame{};
@@ -146,7 +131,7 @@ public:
         send(frame);
     }
 
-    [[nodiscard]] State state() const noexcept { return state_; }
+    [[nodiscard]] State state() const noexcept { return handshake_.state(); }
 
 private:
     void send(protocol::Frame& frame) noexcept {
@@ -155,112 +140,41 @@ private:
             return;
         }
         frame.sequence = ++tx_sequence_;
-        if (!protocol::encode_authenticated(frame, outbound_, tx_)) {
+        if (!protocol::encode_authenticated(frame, handshake_.outbound(), tx_)) {
             fail();
         }
     }
 
     void fail() noexcept {
         actions_.stop();
-        state_ = State::disabled;
+        handshake_.disable();
         tx_.length = 0U;
         sent_ = 0U;
     }
 
     void accept() noexcept {
-        if (state_ == State::disabled) {
-            return;
-        }
-        protocol::Frame in{};
-        if (protocol::decode_authenticated(rx_.data(), used_, identity_.device_key, in) ==
-            protocol::DecodeStatus::ok) {
-            hello(in);
-            return;
-        }
-        if (state_ == State::waiting ||
-            protocol::decode_authenticated(rx_.data(), used_, inbound_, in) !=
-                protocol::DecodeStatus::ok) {
-            return;
-        }
-        if (state_ == State::confirming) {
-            confirm(in);
-        } else {
-            command(in);
-        }
-    }
-
-    void hello(const protocol::Frame& in) noexcept {
-        if (in.type != protocol::MessageType::hello || in.flags != 0U || in.sequence != 1U ||
-            in.payload_length != 28U || in.payload[24] != 1U || in.payload[25] != 1U ||
-            in.payload[26] != 192U || in.payload[27] != 0U) {
-            return;
-        }
-        actions_.stop();
-        if (attempt_ == UINT32_MAX) {
-            fail();
-            return;
-        }
-        ++attempt_;
-        state_ = State::confirming;
-
-        std::array<std::uint8_t, 43U> material{};
-        std::memcpy(material.data(), "R2CP-SNPR-MCU-NONCE", 19U);
-        put32(material.data() + 19U, identity_.boot);
-        put32(material.data() + 23U, attempt_);
-        std::copy_n(in.payload.begin(), 16U, material.begin() + 27);
-        const auto nonce = crypto::hmac_sha256_truncated(identity_.device_key, material.data(),
-                                                         material.size());
-        Key salt{};
-        std::copy_n(in.payload.begin(), 16U, salt.begin());
-        std::copy(nonce.begin(), nonce.end(), salt.begin() + 16);
-        const auto prk = crypto::bench_hmac_full(salt, identity_.device_key.data(),
-                                                 identity_.device_key.size());
-        inbound_ = expand(prk, "R2CP-SBC-TO-MCU-V1", 18U);
-        outbound_ = expand(prk, "R2CP-MCU-TO-SBC-V1", 18U);
-
-        protocol::Frame caps{};
-        caps.type = protocol::MessageType::capabilities;
-        caps.flags = 2U;
-        caps.sequence = 1U;
-        caps.payload_length = 84U;
-        auto* const out = caps.payload.data();
-        std::memcpy(out, "SNPR", 4U);
-        std::copy(salt.begin(), salt.end(), out + 4);
-        put32(out + 36U, identity_.boot);
-        put32(out + 40U, attempt_);
-        put32(out + 44U, 3U);  // features: timed motor pulse, timed servo pulse
-        put32(out + 48U, identity_.version);
-        std::copy(identity_.image_digest.begin(), identity_.image_digest.end(), out + 52);
         // A reply may replace a report that is still being sent. The host reads
         // the broken frame as noise and retries.
-        sent_ = 0U;
-        if (!protocol::encode_authenticated(caps, identity_.device_key, tx_)) {
-            fail();
-            return;
+        switch (handshake_.accept(rx_.data(), used_, tx_, [this] { actions_.stop(); })) {
+            case protocol::SessionEvent::ready:
+                rx_sequence_ = tx_sequence_ = protocol::kSessionFirstSequence;
+                sent_ = 0U;
+                return;
+            case protocol::SessionEvent::started:
+                sent_ = 0U;
+                return;
+            case protocol::SessionEvent::failed:
+                fail();
+                return;
+            case protocol::SessionEvent::none:
+                break;
         }
-        crypto::Sha256Ctx context{};
-        crypto::sha256_init(context);
-        crypto::sha256_update(context, rx_.data(), used_);
-        crypto::sha256_update(context, tx_.bytes.data(), tx_.length);
-        transcript_ = crypto::sha256_finalize(context);
-    }
-
-    void confirm(const protocol::Frame& in) noexcept {
-        if (in.type != protocol::MessageType::hello || in.sequence != 2U || in.flags != 0U ||
-            in.payload_length != 36U || std::memcmp(in.payload.data(), "HFIN", 4U) != 0 ||
-            std::memcmp(in.payload.data() + 4, transcript_.data(), 32U) != 0) {
-            return;
+        protocol::Frame in{};
+        if (state() == State::ready &&
+            protocol::decode_authenticated(rx_.data(), used_, handshake_.inbound(), in) ==
+                protocol::DecodeStatus::ok) {
+            command(in);
         }
-        rx_sequence_ = 2U;
-        tx_sequence_ = 1U;
-        state_ = State::ready;
-        protocol::Frame out{};
-        out.type = protocol::MessageType::capabilities;
-        out.flags = 2U;
-        out.payload_length = 36U;
-        std::memcpy(out.payload.data(), "MFIN", 4U);
-        std::copy(transcript_.begin(), transcript_.end(), out.payload.begin() + 4);
-        send(out);
     }
 
     void command(const protocol::Frame& in) noexcept {
@@ -286,11 +200,8 @@ private:
         send(out);
     }
 
-    Identity identity_;
+    protocol::SessionHandshake handshake_;
     Actions& actions_;
-    State state_;
-    Key inbound_{}, outbound_{}, transcript_{};
-    std::uint32_t attempt_{0U};
     std::uint32_t rx_sequence_{0U};
     std::uint32_t tx_sequence_{0U};
     std::array<std::uint8_t, protocol::kMaximumEncodedFrame> rx_{};

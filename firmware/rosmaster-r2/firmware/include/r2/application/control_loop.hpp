@@ -22,6 +22,7 @@
 #include "r2/control/motion_controller.hpp"
 #include "r2/hal/interfaces.hpp"
 #include "r2/kinematics/ackermann.hpp"
+#include "r2/protocol/command_ack.hpp"
 #include "r2/protocol/wire.hpp"
 #include "r2/safety/safety_manager.hpp"
 
@@ -122,6 +123,8 @@ struct ApplicationConfig {
     control::WheelPidGains wheel_gains{};
     SafetyThresholds thresholds{};
     std::array<std::uint8_t, protocol::kMacKeySize> link_key{};
+    // Reported to the host. Set when the HAL's actuators are locked.
+    bool actuation_locked{false};
 };
 
 class Application {
@@ -139,6 +142,16 @@ public:
     // fail-closed disable). dt_s is the elapsed time since the previous tick.
     void tick(double dt_s) noexcept;
 
+    // Switch to a new link session: these keys replace link_key, sequence numbers
+    // restart, and every command is acknowledged and must be recent by the MCU's
+    // own clock. The previous session's command is dropped and motion disarmed.
+    void begin_session(const std::array<std::uint8_t, protocol::kMacKeySize>& inbound,
+                       const std::array<std::uint8_t, protocol::kMacKeySize>& outbound) noexcept;
+    void end_session() noexcept;
+
+    // Send one ROBOT_STATE of the last tick. No effect without a session.
+    void send_robot_state() noexcept;
+
     // Observability accessors (used by the host tests and by a future telemetry
     // path). None of these mutate the loop.
     [[nodiscard]] safety::SafetyState safety_state() const noexcept;
@@ -155,7 +168,14 @@ public:
 
 private:
     void drain_transport(bool& link_corrupt) noexcept;
-    void handle_frame(const protocol::Frame& frame) noexcept;
+    [[nodiscard]] protocol::AckResult handle_frame(const protocol::Frame& frame) noexcept;
+    [[nodiscard]] protocol::AckResult accept_motion(const protocol::Frame& frame) noexcept;
+    [[nodiscard]] protocol::AckResult refusal() const noexcept;
+    [[nodiscard]] bool recent(const protocol::Frame& frame,
+                              std::uint64_t limit_us) const noexcept;
+    [[nodiscard]] std::uint64_t command_budget_us(const MotionCommand& command) const noexcept;
+    void acknowledge(const protocol::Frame& frame, protocol::AckResult result) noexcept;
+    void send(protocol::Frame& frame) noexcept;
     [[nodiscard]] safety::SafetyInputs build_inputs(double dt_s,
                                                     const WheelSpeeds& speeds,
                                                     bool link_corrupt) noexcept;
@@ -177,6 +197,15 @@ private:
     MotionCommand command_{};
     bool command_valid_{false};
     std::uint64_t last_command_us_{0U};
+    std::array<std::uint8_t, protocol::kMacKeySize> reply_key_{};
+    std::uint32_t received_sequence_{0U};
+    std::uint32_t sent_sequence_{0U};
+    bool session_open_{false};
+    bool actuation_locked_;
+    hal::EncoderSnapshot encoders_{};
+    WheelSpeeds speeds_{};
+    hal::BatterySample battery_{};
+    double steering_angle_rad_{0.0};
     std::uint64_t now_us_{0U};
     std::int16_t last_left_duty_q15_{0};
     std::int16_t last_right_duty_q15_{0};

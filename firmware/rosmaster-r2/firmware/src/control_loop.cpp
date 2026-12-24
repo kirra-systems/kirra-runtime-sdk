@@ -4,6 +4,9 @@
 #include "r2/control/motion_controller.hpp"
 #include "r2/hal/interfaces.hpp"
 #include "r2/kinematics/ackermann.hpp"
+#include "r2/protocol/command_ack.hpp"
+#include "r2/protocol/robot_state.hpp"
+#include "r2/protocol/session.hpp"
 #include "r2/protocol/wire.hpp"
 #include "r2/safety/safety_manager.hpp"
 
@@ -13,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace r2::application {
 namespace {
@@ -121,7 +125,8 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
       link_key_(config.link_key),
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
-                  config.wheel_gains) {}
+                  config.wheel_gains),
+      actuation_locked_(config.actuation_locked) {}
 
 void Application::initialize() noexcept {
     safety_.begin_self_test();
@@ -144,6 +149,9 @@ void Application::tick(const double dt_s) noexcept {
         encoders.left_delta, platform_.left_encoder_counts_per_revolution, dt_s);
     speeds.right_mps = wheel_speed_mps(
         encoders.right_delta, platform_.right_encoder_counts_per_revolution, dt_s);
+
+    encoders_ = encoders;
+    speeds_ = speeds;
 
     const safety::SafetyInputs inputs = build_inputs(dt_s, speeds, link_corrupt);
     safety_.evaluate(inputs);
@@ -176,38 +184,155 @@ void Application::drain_transport(bool& link_corrupt) noexcept {
             }
             continue;
         }
-        handle_frame(frame);
+        // Strictly increasing, so a recorded frame never acts twice.
+        if (frame.sequence <= received_sequence_) {
+            acknowledge(frame, protocol::AckResult::replay);
+            continue;
+        }
+        received_sequence_ = frame.sequence;
+        acknowledge(frame, handle_frame(frame));
     }
 }
 
-void Application::handle_frame(const protocol::Frame& frame) noexcept {
-    switch (frame.type) {
-        case protocol::MessageType::motion_command: {
-            MotionCommand decoded{};
-            if (decode_motion_command(frame, decoded)) {
-                command_ = decoded;
-                command_valid_ = true;
-                last_command_us_ = now_us_;
-            }
-            break;
-        }
-        case protocol::MessageType::arm:
-            (void)safety_.arm();
-            break;
-        case protocol::MessageType::activate:
-            (void)safety_.activate();
-            break;
-        case protocol::MessageType::disarm:
-            (void)safety_.disarm();
-            break;
-        // ACKNOWLEDGE_FAULT is intentionally NOT honored here: a network packet
-        // is never physical acknowledgement (docs/PROTOCOL.md). Clearing a
-        // latched fault additionally requires a separately-wired local
-        // acknowledgement input, which this portable slice does not model.
-        case protocol::MessageType::acknowledge_fault:
-        default:
-            break;
+void Application::begin_session(
+    const std::array<std::uint8_t, protocol::kMacKeySize>& inbound,
+    const std::array<std::uint8_t, protocol::kMacKeySize>& outbound) noexcept {
+    end_session();
+    link_key_ = inbound;
+    reply_key_ = outbound;
+    received_sequence_ = protocol::kSessionFirstSequence;
+    sent_sequence_ = protocol::kSessionFirstSequence;
+    session_open_ = true;
+}
+
+void Application::end_session() noexcept {
+    session_open_ = false;
+    command_valid_ = false;
+    (void)safety_.disarm();
+}
+
+void Application::send(protocol::Frame& frame) noexcept {
+    if (!session_open_ || sent_sequence_ == std::numeric_limits<std::uint32_t>::max()) {
+        return;
     }
+    frame.sequence = ++sent_sequence_;
+    frame.source_time_us = now_us_;
+    protocol::EncodedFrame wire{};
+    if (protocol::encode_authenticated(frame, reply_key_, wire)) {
+        (void)hal_.transport.write(wire.bytes.data(), wire.length);
+    }
+}
+
+void Application::acknowledge(const protocol::Frame& frame,
+                              const protocol::AckResult result) noexcept {
+    if (!session_open_) {
+        return;
+    }
+    protocol::CommandAck ack{};
+    if (frame.type == protocol::MessageType::motion_command && frame.payload_length >= 4U) {
+        ack.command_id = read_u32_le(frame.payload.data());
+    }
+    ack.received_sequence = frame.sequence;
+    ack.applied_at_us = now_us_;
+    ack.result = result;
+    ack.safety_state = static_cast<std::uint8_t>(safety_.state());
+    ack.active_faults = safety_.active_faults();
+    protocol::Frame reply{};
+    reply.type = protocol::MessageType::command_acknowledgement;
+    reply.flags = 2U;
+    reply.payload_length = static_cast<std::uint16_t>(protocol::kCommandAckPayloadSize);
+    if (protocol::encode_command_ack(ack, reply.payload.data(), reply.payload.size())) {
+        send(reply);
+    }
+}
+
+void Application::send_robot_state() noexcept {
+    protocol::RobotState state{};
+    state.safety_state = static_cast<std::uint8_t>(safety_.state());
+    state.actuation_locked = actuation_locked_;
+    state.active_faults = static_cast<std::uint32_t>(safety_.active_faults());
+    state.latched_faults = static_cast<std::uint32_t>(safety_.latched_faults());
+    state.left_count = static_cast<std::uint32_t>(encoders_.left_count);
+    state.right_count = static_cast<std::uint32_t>(encoders_.right_count);
+    if (platform_.calibrated) {
+        state.left_mm_s = protocol::to_milli(speeds_.left_mps);
+        state.right_mm_s = protocol::to_milli(speeds_.right_mps);
+        state.steering_mrad = protocol::to_milli(steering_angle_rad_);
+    }
+    if (battery_.voltage_valid && battery_.voltage_v >= 0.0F && battery_.voltage_v < 65.0F) {
+        state.battery_mv = static_cast<std::uint16_t>(battery_.voltage_v * 1'000.0F);
+    }
+    if (command_valid_ && now_us_ >= last_command_us_) {
+        state.command_age_ms = static_cast<std::uint16_t>(
+            std::min<std::uint64_t>((now_us_ - last_command_us_) / 1'000U, 65'534U));
+    }
+    const auto payload = protocol::encode_robot_state(state);
+    protocol::Frame frame{};
+    frame.type = protocol::MessageType::robot_state;
+    frame.payload_length = static_cast<std::uint16_t>(payload.size());
+    std::copy(payload.begin(), payload.end(), frame.payload.begin());
+    send(frame);
+}
+
+// Outside a session there is no shared clock, so only reception time counts.
+bool Application::recent(const protocol::Frame& frame,
+                         const std::uint64_t limit_us) const noexcept {
+    return !session_open_ || (frame.source_time_us <= now_us_ &&
+                              now_us_ - frame.source_time_us <= limit_us);
+}
+
+protocol::AckResult Application::refusal() const noexcept {
+    return (safety_.active_faults() | safety_.latched_faults()) != 0U
+               ? protocol::AckResult::faulted
+               : protocol::AckResult::disarmed;
+}
+
+protocol::AckResult Application::accept_motion(const protocol::Frame& frame) noexcept {
+    MotionCommand decoded{};
+    if (!decode_motion_command(frame, decoded)) {
+        return protocol::AckResult::invalid;
+    }
+    if (!recent(frame, command_budget_us(decoded))) {
+        return protocol::AckResult::stale;
+    }
+    command_ = decoded;
+    command_valid_ = true;
+    last_command_us_ = session_open_ ? frame.source_time_us : now_us_;
+    if (safety_.state() != safety::SafetyState::active) {
+        return refusal();
+    }
+    return std::fabs(decoded.velocity_mps) > platform_.maximum_speed_mps
+               ? protocol::AckResult::clamped
+               : protocol::AckResult::accepted;
+}
+
+protocol::AckResult Application::handle_frame(const protocol::Frame& frame) noexcept {
+    using protocol::AckResult;
+    using protocol::MessageType;
+    if (frame.type == MessageType::motion_command) {
+        return accept_motion(frame);
+    }
+    if (frame.type == MessageType::disarm) {  // stopping is never too late
+        return safety_.disarm() ? AckResult::accepted : refusal();
+    }
+    if (!recent(frame, kMaxValidForUs)) {
+        return AckResult::stale;
+    }
+    if (frame.type == MessageType::arm) {
+        return safety_.arm() ? AckResult::accepted : refusal();
+    }
+    if (frame.type == MessageType::activate) {
+        // Without a fresh command the next evaluate() would stop again at once.
+        if (session_open_ && !command_fresh()) {
+            return AckResult::disarmed;
+        }
+        return safety_.activate() ? AckResult::accepted : refusal();
+    }
+    // ACKNOWLEDGE_FAULT is intentionally NOT honored here: a network packet
+    // is never physical acknowledgement (docs/PROTOCOL.md). Clearing a
+    // latched fault additionally requires a separately-wired local
+    // acknowledgement input, which this portable slice does not model.
+    return AckResult::invalid;
 }
 
 safety::SafetyInputs Application::build_inputs(const double dt_s,
@@ -216,6 +341,7 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     const double left_mps = speeds.left_mps;
     const double right_mps = speeds.right_mps;
     const hal::BatterySample battery = hal_.battery.sample();
+    battery_ = battery;
     const hal::ImuSample imu = hal_.imu.sample();
 
     const bool battery_voltage_safe =
@@ -315,6 +441,7 @@ void Application::disable_actuators() noexcept {
     last_left_duty_q15_ = 0;
     last_right_duty_q15_ = 0;
     last_steering_pulse_us_ = platform_.servo_center_us;
+    steering_angle_rad_ = 0.0;
     bridge_disabled_ = true;
 }
 
@@ -327,6 +454,7 @@ void Application::apply_output(const control::MotionOutput& output) noexcept {
     last_left_duty_q15_ = left_duty;
     last_right_duty_q15_ = right_duty;
     last_steering_pulse_us_ = pulse;
+    steering_angle_rad_ = output.steering_angle_rad;
 }
 
 double Application::wheel_speed_mps(const std::int32_t delta_counts,
@@ -362,15 +490,16 @@ bool Application::command_fresh() const noexcept {
     if (!command_valid_) {
         return false;
     }
-    const std::uint32_t bounded_valid =
-        std::clamp(command_.valid_for_us, kMinValidForUs, kMaxValidForUs);
-    const std::uint64_t configured_budget =
-        static_cast<std::uint64_t>(platform_.command_timeout_ms) * 1'000ULL;
-    const std::uint64_t budget =
-        std::min(configured_budget, static_cast<std::uint64_t>(bounded_valid));
     const std::uint64_t age =
         now_us_ >= last_command_us_ ? now_us_ - last_command_us_ : 0ULL;
-    return age <= budget;
+    return age <= command_budget_us(command_);
+}
+
+std::uint64_t Application::command_budget_us(const MotionCommand& command) const noexcept {
+    const std::uint64_t bounded_valid =
+        std::clamp(command.valid_for_us, kMinValidForUs, kMaxValidForUs);
+    return std::min<std::uint64_t>(
+        static_cast<std::uint64_t>(platform_.command_timeout_ms) * 1'000U, bounded_valid);
 }
 
 safety::SafetyState Application::safety_state() const noexcept {

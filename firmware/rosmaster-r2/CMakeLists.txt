@@ -139,20 +139,21 @@ if(CMAKE_CROSSCOMPILING)
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
         bench/drive/main.cpp)
     target_include_directories(snapper_bench_drive PRIVATE drivers/include)
-    foreach(bench snapper_bench_encoder snapper_bench_drive)
-        target_compile_definitions(${bench} PRIVATE
-            LAB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-            LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-            LAB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-    endforeach()
-    # Driving firmware, first stage: real sensors, locked actuators. Uses the same
+    # Driving firmware, first stage: real sensors and link, locked actuators. Uses the same
     # flash layout as the bench images and is not a slot image.
     r2_add_firmware_image(snapper_firmware
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
         boards/snapper/main.cpp firmware/src/status_led_stm32.cpp)
     target_include_directories(snapper_firmware PRIVATE drivers/include boards/snapper)
+    foreach(bench snapper_bench_encoder snapper_bench_drive snapper_firmware)
+        target_compile_definitions(${bench} PRIVATE
+            LAB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+            LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+            LAB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+    endforeach()
     # An 8 MHz core has to finish a handshake inside the 250 ms watchdog.
     target_compile_options(snapper_bench_drive PRIVATE -O2)
+    target_compile_options(snapper_firmware PRIVATE -O2)
 endif()
 
 if(R2_BUILD_TESTS)
@@ -192,6 +193,11 @@ endif()
 if(R2_BUILD_SIMULATION)
     add_executable(r2_restore_probe simulation/restore_probe.cpp)
     target_link_libraries(r2_restore_probe PRIVATE r2_platform_core)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(snapper_board simulation/snapper_board.cpp)
+        target_link_libraries(snapper_board PRIVATE r2_platform_core)
+        target_include_directories(snapper_board PRIVATE boards/snapper)
+    endif()
     add_executable(r2_deterministic_sim simulation/r2_sim.cpp)
     target_link_libraries(r2_deterministic_sim PRIVATE r2_platform_core)
     target_compile_options(r2_deterministic_sim PRIVATE

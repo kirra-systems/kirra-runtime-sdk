@@ -15,8 +15,11 @@ namespace r2::drivers {
 template <class Bus>
 class EncoderBankStm32 final : public hal::EncoderBank {
 public:
-    EncoderBankStm32(Bus& bus, const hal::MonotonicClock& clock) noexcept
-        : bus_(bus), clock_(clock) {}
+    // Above 16 MHz the input filter is stretched, to stay near the 10 us it has at
+    // 8 MHz.
+    EncoderBankStm32(Bus& bus, const hal::MonotonicClock& clock,
+                     const std::uint32_t timer_clock_hz = 8'000'000U) noexcept
+        : bus_(bus), clock_(clock), fast_(timer_clock_hz > 16'000'000U) {}
 
     void initialize() noexcept {
         modify(bus_, reg::kApb2Enable, 0U, 0x000DU);  // AFIO, GPIOA, GPIOB
@@ -31,13 +34,13 @@ public:
             bus_.write(timer + reg::kCcer, 0U);
             bus_.write(timer + reg::kPsc, 0U);
             bus_.write(timer + reg::kArr, 0xFFFFU);
-            bus_.write(timer + reg::kCcmr1, 0x01A1U);
+            bus_.write(timer + reg::kCcmr1, fast_ ? 0x01C1U : 0x01A1U);
             bus_.write(timer + reg::kSmcr, 3U);
             bus_.write(timer + reg::kCcer, 0x0011U);
             bus_.write(timer + reg::kEgr, 1U);
             bus_.write(timer + reg::kSr, 0U);
             bus_.write(timer + reg::kCnt, 0U);
-            bus_.write(timer + reg::kCr1, 1U);
+            bus_.write(timer + reg::kCr1, fast_ ? 0x0201U : 1U);
         }
     }
 
@@ -66,6 +69,7 @@ private:
 
     Bus& bus_;
     const hal::MonotonicClock& clock_;
+    bool fast_;
     std::uint16_t left_previous_{0U};
     std::uint16_t right_previous_{0U};
     std::int64_t left_{0};

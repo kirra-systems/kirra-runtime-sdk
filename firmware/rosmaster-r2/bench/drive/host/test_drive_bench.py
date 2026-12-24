@@ -2,7 +2,7 @@
 
 Needs `pip install unicorn` and R2_BENCH_IMAGE=path/to/snapper_bench_drive.bin.
 The emulator models the peripherals the image touches and rejects any other
-address. Time is counted in instructions at 8 MHz, so it is approximate.
+address. Time is counted in instructions at the core clock, so it is approximate.
 """
 import hashlib
 import os
@@ -43,11 +43,12 @@ class Emulator:
         cpu.mmio_map(0x40000000, 0x23000, self.read, 0x40000000, self.write, 0x40000000)
         cpu.mmio_map(0xE000E000, 0x1000, self.read, 0xE000E000, self.write, 0xE000E000)
         cpu.hook_add(UC_HOOK_INTR, self.exception)
+        self.mhz = 8
         self.clock = 0
         self.now = 0.0
         self.incoming, self.outgoing = bytearray(), bytearray()
         self.rx_ready = self.returning = False
-        self.next_rx = self.next_tick = 0
+        self.next_rx = self.next_tx = self.next_tick = 0
         self.next_tim7 = None
         self.fed = self.flash_key = 0
         self.watchdog = False
@@ -62,6 +63,9 @@ class Emulator:
     # Peripherals -----------------------------------------------------------
     def read(self, _cpu, offset, size, base):
         address = base + offset
+        if address == 0x40021000:  # the PLL is ready at once
+            on = self.regs.get(address, 0)
+            return on | (on & 1 << 24) << 1
         if address == 0x40013800:
             return 0x80 | (0x20 if self.rx_ready else 0)
         if address == 0x40013804:
@@ -106,6 +110,10 @@ class Emulator:
         self.regs[address] = value
         if address == 0x40013804:
             self.outgoing.append(value & 0xFF)
+        elif address == 0x40021004 and value & 3 == 2:
+            assert value & 0x3F3FF0 == 0x3C0400 and self.regs[0x40022000] == 0x12, "64 MHz setup"
+            self.regs[address] = value | 8
+            self.mhz = 64
         elif address == 0x4000380C:
             self.spi_transfer(value & 0xFF)
         elif address == 0x40022004:
@@ -183,20 +191,23 @@ class Emulator:
             self.pc = self.cpu.reg_read(arm.UC_ARM_REG_PC)
             self.clock += STEP
             if self.watchdog:
-                assert self.clock - self.fed < 0.16 * 8_000_000, "watchdog would reset the board"
+                assert self.clock - self.fed < 160_000 * self.mhz, "watchdog would reset the board"
             if self.cpu.reg_read(arm.UC_ARM_REG_PRIMASK):
                 continue
             if self.regs.get(0xE000E010) == 7 and self.clock >= self.next_tick:
-                self.next_tick = max(self.next_tick + 8000, self.clock)
+                self.next_tick = max(self.next_tick + 1000 * self.mhz, self.clock)
                 self.interrupt(SYSTICK)
             if self.next_tim7 is not None and self.clock >= self.next_tim7:
                 self.next_tim7_origin = self.next_tim7
                 self.interrupt(TIM7)
             if self.incoming and not self.rx_ready and self.clock >= self.next_rx:
                 self.rx_ready = True
-                self.next_rx = self.clock + 694
+                self.next_rx = self.clock + round(86.8 * self.mhz)
                 if self.regs.get(0x4001380C, 0) & 0x20:
                     self.interrupt(USART1)
+            if self.regs.get(0x4001380C, 0) & 0x80 and self.clock >= self.next_tx:
+                self.next_tx = self.clock + round(86.8 * self.mhz)
+                self.interrupt(USART1)
             self.drive_log.add(self.duties())
 
     # SerialPort interface --------------------------------------------------
@@ -204,7 +215,7 @@ class Emulator:
         self.incoming += data
 
     def read_bytes(self, _timeout):
-        self.advance(16000)  # 2 ms
+        self.advance(2000 * self.mhz)  # 2 ms
         data, self.outgoing = bytes(self.outgoing), bytearray()
         return data
 

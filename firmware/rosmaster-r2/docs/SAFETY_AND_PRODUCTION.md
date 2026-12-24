@@ -86,7 +86,7 @@ seams (asserted e-stop, invalid battery/IMU samples, a silent transport, disable
 actuators). A driverless boot therefore lands directly in a latched-safe,
 bridge-disabled state: the platform is immobilized until real, healthy peripherals
 are wired in one seam at a time. This is asserted by the host tests.
-`snapper_firmware` is the next stage: real sensors, still-locked actuators
+`snapper_firmware` is the next stage: real sensors and link, still-locked actuators
 (`drivers/README.md`).
 
 ## Fault policy
