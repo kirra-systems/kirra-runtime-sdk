@@ -19,6 +19,7 @@ also importable under pytest.
 from __future__ import annotations
 
 import os
+import select
 import stat
 import subprocess
 import sys
@@ -113,6 +114,7 @@ def test_wrapper_cmd_requests_the_wake_stream_contract() -> None:
     assert "--format=s16le" in args
     assert f"--rate={SAMPLE_RATE}" in args      # 16000 — wake_word.py parity
     assert "--channels=1" in args
+    assert "--latency-msec=50" in args  # the server default is 2 s bursts
     assert SAMPLE_RATE == 16_000 and BYTES_PER_SAMPLE == 2
 
 
@@ -211,6 +213,47 @@ def test_installer_stages_the_wrapper_and_the_user_unit() -> None:
 
 def test_wrapper_is_executable() -> None:
     assert os.access(WRAPPER, os.X_OK), "pulse_capture.sh must be executable"
+
+
+# --- the running listener ------------------------------------------------------
+
+def test_a_phrase_shorter_than_the_stt_interval_is_heard_whole() -> None:
+    """The first loud frame spends the once-a-second STT run on the START of the
+    phrase. The rest must still be transcribed once the limit allows, although
+    the room is quiet again by then."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        recorder = d / "recorder.py"
+        recorder.write_text(
+            "import sys, time\n"
+            "for i in range(24):\n"  # 0.25 s frames: 2.25 s quiet, 0.75 s speech, quiet
+            "    level = 9000 if 9 <= i < 12 else 0\n"
+            "    sys.stdout.buffer.write(level.to_bytes(2, 'little') * 4000)\n"
+            "    sys.stdout.buffer.flush()\n"
+            "    time.sleep(0.25)\n")
+        stt = d / "stt.py"
+        stt.write_text(
+            "import array, sys, wave\n"
+            "pcm = array.array('h', wave.open(sys.argv[-1]).readframes(10**6))\n"
+            "print('hello rabbit' if sum(s > 0 for s in pcm) == 12000 else 'hello')\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KIRRA_")}
+        env.update({
+            "KIRRA_WAKE_ENABLED": "1",
+            "KIRRA_WAKE_RECORD_CMD": f"{sys.executable} {recorder}",
+            "KIRRA_WAKE_STT_CMD": f"{sys.executable} {stt}",
+            "KIRRA_WAKE_STATE_FILE": str(d / "wake.state"),
+            "KIRRA_WAKE_TURN_STATE_FILE": str(d / "turn.state"),
+            "KIRRA_VOICE_PLAYBACK_STATE": str(d / "playback"),
+        })
+        proc = subprocess.Popen([sys.executable, str(ROBOT / "wake_word.py")],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        try:
+            ready, _, _ = select.select([proc.stdout], [], [], 7.0)
+            assert ready, "the phrase never reached the STT whole"
+            assert proc.stdout.read(1) == b"\n"
+        finally:
+            proc.kill()
+            proc.communicate()
 
 
 # --- standalone runner (house pattern) ----------------------------------------
