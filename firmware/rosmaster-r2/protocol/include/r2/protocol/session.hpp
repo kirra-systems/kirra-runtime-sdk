@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 namespace r2::protocol {
 
@@ -110,7 +111,8 @@ private:
         state_ = SessionState::confirming;
 
         std::array<std::uint8_t, 43U> material{};
-        std::memcpy(material.data(), "R2CP-SNPR-MCU-NONCE", 19U);
+        constexpr std::string_view kNonceLabel{"R2CP-SNPR-MCU-NONCE"};
+        std::copy(kNonceLabel.begin(), kNonceLabel.end(), material.begin());
         put32(material.data() + 19U, identity_.boot);
         put32(material.data() + 23U, attempt_);
         std::copy_n(in.payload.begin(), 16U, material.begin() + 27);
@@ -130,7 +132,8 @@ private:
         caps.sequence = 1U;
         caps.payload_length = 84U;
         auto* const out = caps.payload.data();
-        std::memcpy(out, "SNPR", 4U);
+        constexpr std::array<std::uint8_t, 4U> kBoardId{{'S', 'N', 'P', 'R'}};
+        std::copy(kBoardId.begin(), kBoardId.end(), out);
         std::copy(salt.begin(), salt.end(), out + 4);
         put32(out + 36U, identity_.boot);
         put32(out + 40U, attempt_);
