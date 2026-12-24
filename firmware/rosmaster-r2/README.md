@@ -1,4 +1,4 @@
-# Kirra R2 MCU Platform
+# Snapper: the Kirra R2 MCU platform
 
 Clean-room firmware foundation for the Yahboom ROSMASTER R2 Ackermann robot.
 Yahboom material is used only to identify hardware interfaces. No vendor

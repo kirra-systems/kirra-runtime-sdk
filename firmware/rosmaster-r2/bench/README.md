@@ -1,25 +1,29 @@
-# Bench images
+# Snapper bench images
+
+Snapper is the R2 motor board firmware. It was called LAB3 until 2026-12-24. The
+encoder image still reports `LAB3` on the wire, because the update kit, Kirra
+Doctor and the console recognize the board by that image.
 
 These images are for commissioning one R2 motor board on a stand. They are not
 the driving firmware and are never shipped or written to an A/B slot. They do not
 run the `Application` control loop or the `SafetyManager`.
 
-| Target | Label | What it does |
+| Target | Reports itself as | What it does |
 |---|---|---|
-| `r2_bench_lab3` | LAB3 | Authenticated handshake and encoder reports. No motor or servo code; motion commands are ignored. |
-| `r2_bench_drive` | LAB4 | The same handshake, plus one timed motor or servo pulse at a time. |
+| `snapper_bench_encoder` | `LAB3` | Authenticated handshake and encoder reports. No motor or servo code; motion commands are ignored. |
+| `snapper_bench_drive` | `SNPR` | The same handshake, plus one timed motor or servo pulse at a time. |
 
 Both use the standalone linker script, which keeps the last two 2 KB flash pages
 free for the board's key record (`0x0803F000`) and boot journal (`0x0803F800`).
 Each boot uses one of the journal's 1,024 slots. When they run out, the image
 refuses every connection until the board is provisioned again.
 
-## LAB3 source
+## Encoder image
 
-`lab3/` is the LAB3 source as it stood on the bench machine on 2026-12-24. The
+`encoder/` is the source as it stood on the bench machine on 2026-12-24. The
 image built from it here does **not** match the image prepared for the board
 (`5f97c65b…`), so treat it as the source of record, not as a reproducible build.
-`lab3/host/` holds the Jetson-side Rust for reference. It is not part of the cargo
+`encoder/host/` holds the Jetson-side Rust for reference. It is not part of the cargo
 workspace, and this copy accepts only a simulated serial port.
 
 ## Drive bench image
@@ -44,9 +48,9 @@ It has **not** run on a board. The emulator cannot show that the pins are right.
 
 ### Before the first pulse
 
-1. Finish the LAB3 update and confirm that it reconnects.
+1. Finish the encoder image update and confirm that it reconnects.
 2. Flash this image with a method that leaves the last two pages alone and reads
-   the whole chip back. The LAB3 update kit is pinned to the LAB3 image and will
+   the whole chip back. That update kit is pinned to the encoder image and will
    refuse this one. Do not follow `docs/MCU_BRINGUP_DRILL.md` here: it is written
    for blank boards.
 3. Put the R2 on a stand with all wheels clear. Stop `kirra-consumer.service`.
@@ -85,5 +89,5 @@ battery and E-stop driver before it will arm.
 ctest --test-dir BUILD -R r2_bench_tests          # drivers, limits, handshake
 pip install unicorn==2.1.4                        # emulator, CI and workstation only
 cd bench/drive/host
-R2_BENCH_IMAGE=TARGET_BUILD/r2_bench_drive.bin python3 -m unittest -v test_drive_bench
+R2_BENCH_IMAGE=TARGET_BUILD/snapper_bench_drive.bin python3 -m unittest -v test_drive_bench
 ```

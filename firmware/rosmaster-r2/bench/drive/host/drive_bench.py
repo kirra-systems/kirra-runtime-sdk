@@ -157,10 +157,10 @@ class Board:
         raise BenchError("no answer from the board")
 
     def finish(self, hello, wire, caps):
-        if caps[:4] != b"LAB4":
+        if caps[:4] != b"SNPR":
             raise BenchError(f"this is {caps[:4]!r}, not the drive bench image")
         boot, attempt = struct.unpack("<II", caps[36:44])
-        proof = mac(self.root, b"R2CP-LAB4-MCU-NONCE", caps[36:44], caps[4:20])[:16]
+        proof = mac(self.root, b"R2CP-SNPR-MCU-NONCE", caps[36:44], caps[4:20])[:16]
         if caps[20:36] != proof:
             raise BenchError("board nonce does not verify")
         if caps[52:84] != self.digest:

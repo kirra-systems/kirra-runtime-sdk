@@ -201,7 +201,7 @@ struct Host {
         r2::protocol::Frame caps{};
         if (r2::protocol::decode_authenticated(reply.bytes.data(), reply.length, root, caps) !=
                 r2::protocol::DecodeStatus::ok ||
-            std::memcmp(caps.payload.data(), "LAB4", 4U) != 0) {
+            std::memcmp(caps.payload.data(), "SNPR", 4U) != 0) {
             return false;
         }
         drive_bench::Key salt{};

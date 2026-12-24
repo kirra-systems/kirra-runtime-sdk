@@ -54,7 +54,7 @@ jobs:
       - name: cppcheck
         run: >
           cppcheck --enable=warning,style,performance,portability
-          --error-exitcode=1 --inline-suppr --suppress='*:*/bench/lab3/*' --std=c++17
+          --error-exitcode=1 --inline-suppr --suppress='*:*/bench/encoder/*' --std=c++17
           -Ifirmware/rosmaster-r2/hal/include
           -Ifirmware/rosmaster-r2/kinematics/include
           -Ifirmware/rosmaster-r2/control/include
@@ -166,7 +166,7 @@ jobs:
       - name: Run the drive bench image on an emulated Cortex-M3
         working-directory: firmware/rosmaster-r2/bench/drive/host
         env:
-          R2_BENCH_IMAGE: /tmp/r2-target/r2_bench_drive.bin
+          R2_BENCH_IMAGE: /tmp/r2-target/snapper_bench_drive.bin
         run: |
           python3 -m venv /tmp/r2-emulator
           /tmp/r2-emulator/bin/pip install unicorn==2.1.4

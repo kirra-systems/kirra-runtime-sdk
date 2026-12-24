@@ -1,4 +1,4 @@
-// Drive bench image ("LAB4"): wheels-up motor and steering discovery.
+// Drive bench image (Snapper): wheels-up motor and steering discovery.
 //
 // It answers which bridge input is forward, which connector steers, and which
 // way each encoder counts. It is not the driving firmware: it never runs the
@@ -7,7 +7,7 @@
 #include "peer.hpp"
 #include "pulse_control.hpp"
 
-#include "../lab3/handshake.hpp"  // key page, boot journal, image digest, UART
+#include "../encoder/handshake.hpp"  // key page, boot journal, image digest, UART
 
 #include "r2/drivers/encoders.hpp"
 #include "r2/drivers/motor_bridge.hpp"

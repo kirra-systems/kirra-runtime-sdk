@@ -1,8 +1,9 @@
 #pragma once
 
 // Rear encoders: M1 on TIM2 (PA15/PB3), M4 on TIM3 (PA6/PA7). Register setup is
-// the one LAB3 ran on the physical board. Counts increase in the direction the
-// stock firmware reports as positive, which is opposite to the raw timers.
+// the one the encoder bench image ran on the physical board. Counts increase in
+// the direction the stock firmware reports as positive, which is opposite to the
+// raw timers.
 
 #include "r2/drivers/stm32f103_registers.hpp"
 #include "r2/hal/interfaces.hpp"

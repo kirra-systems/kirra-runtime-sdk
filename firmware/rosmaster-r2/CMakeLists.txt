@@ -132,21 +132,21 @@ if(CMAKE_CROSSCOMPILING)
 
     # Bench images (see bench/README.md). Same startup, flags and linker script;
     # only the entry point differs. Never shipped and never slot images.
-    r2_add_firmware_image(r2_bench_lab3
+    r2_add_firmware_image(snapper_bench_encoder
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
-        bench/lab3/main.cpp)
-    r2_add_firmware_image(r2_bench_drive
+        bench/encoder/main.cpp)
+    r2_add_firmware_image(snapper_bench_drive
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
         bench/drive/main.cpp)
-    target_include_directories(r2_bench_drive PRIVATE drivers/include)
-    foreach(bench r2_bench_lab3 r2_bench_drive)
+    target_include_directories(snapper_bench_drive PRIVATE drivers/include)
+    foreach(bench snapper_bench_encoder snapper_bench_drive)
         target_compile_definitions(${bench} PRIVATE
             LAB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
             LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
             LAB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
     endforeach()
     # An 8 MHz core has to finish a handshake inside the 250 ms watchdog.
-    target_compile_options(r2_bench_drive PRIVATE -O2)
+    target_compile_options(snapper_bench_drive PRIVATE -O2)
 endif()
 
 if(R2_BUILD_TESTS)

@@ -1,9 +1,9 @@
 #pragma once
 
-// Authenticated serial peer for the drive bench image ("LAB4").
+// Authenticated serial peer for the drive bench image (Snapper).
 //
-// The three-message handshake is LAB3's, with its own identity and nonce label.
-// After it, the board accepts one more message: a timed pulse (pulse_control.hpp)
+// The three-message handshake is the encoder image's, with its own identity and
+// nonce label. After it, the board accepts one more message: a timed pulse (pulse_control.hpp)
 // under the session key, with a strictly increasing sequence number. Any new
 // handshake stops the actuators first. Nothing here touches hardware, so the
 // host tests run this exact code.
@@ -165,7 +165,7 @@ private:
         state_ = State::confirming;
 
         std::array<std::uint8_t, 43U> material{};
-        std::memcpy(material.data(), "R2CP-LAB4-MCU-NONCE", 19U);
+        std::memcpy(material.data(), "R2CP-SNPR-MCU-NONCE", 19U);
         put32(material.data() + 19U, identity_.boot);
         put32(material.data() + 23U, attempt_);
         std::copy_n(in.payload.begin(), 16U, material.begin() + 27);
@@ -185,7 +185,7 @@ private:
         caps.sequence = 1U;
         caps.payload_length = 84U;
         auto* const out = caps.payload.data();
-        std::memcpy(out, "LAB4", 4U);
+        std::memcpy(out, "SNPR", 4U);
         std::copy(salt.begin(), salt.end(), out + 4);
         put32(out + 36U, identity_.boot);
         put32(out + 40U, attempt_);

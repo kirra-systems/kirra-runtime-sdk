@@ -1,6 +1,6 @@
 """Run the linked drive bench image on an emulated Cortex-M3 against the host tool.
 
-Needs `pip install unicorn` and R2_BENCH_IMAGE=path/to/r2_bench_drive.bin.
+Needs `pip install unicorn` and R2_BENCH_IMAGE=path/to/snapper_bench_drive.bin.
 The emulator models the peripherals the image touches and rejects any other
 address. Time is counted in instructions at 8 MHz, so it is approximate.
 """
