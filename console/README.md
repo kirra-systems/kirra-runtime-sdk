@@ -249,7 +249,8 @@ python3 robot/snapper_monitor.py --output-dir "$dir" --robot-id r2-bench \
 
 The board proves its identity with its key and names the image it runs. The monitor
 refuses any image other than `--sha256`. The panel shows the firmware version, boot,
-image digest, report health, battery voltage and motion sensor state. Readings
+image digest, report health, battery voltage, motion sensor state and stop key. Boot,
+digest and timing are under Details, for LAB3 boards too. Readings
 disappear when reports stop. The battery scale is not yet checked against a
 multimeter. Kirra Doctor's `controller` module reports the same session. The provision
 record is a secret: keep it out of the report directory.

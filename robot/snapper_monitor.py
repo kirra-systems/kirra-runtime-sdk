@@ -52,7 +52,8 @@ class Observation:
         window = dict(reports=len(times), mean_ms=sum(gaps) / len(gaps), max_ms=max(gaps)) if gaps else None
         return dict(firmware="Snapper", firmware_version=self.version, session=self.session,
                     capabilities=capabilities, source="live bridge", verified_ms=last_ms, window=window,
-                    readings=dict(battery_v=self.latest["battery_v"], imu=self.latest["imu"]),
+                    readings=dict(battery_v=self.latest["battery_v"], imu=self.latest["imu"],
+                                  stop_key=self.latest["stop_key"]),
                     monitoring=live, heartbeat_ms=now_ms if live else None,
                     last_report_ms=last_ms if live else None)
 

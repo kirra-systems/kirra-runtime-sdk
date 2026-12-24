@@ -200,7 +200,7 @@ for (const route of ROUTES) {
     robot_id: 'snapper-test', mcu: 'STM32F103', firmware: 'Snapper', firmware_version: '0.1.0', source: 'live bridge',
     verified_ms: Date.UTC(2026, 0, 2), health, remaining_ms: health === 'Unobserved' ? 0 : 900,
     age_ms: health === 'Receiving' ? 11 : 270, capabilities: ['authenticated identity'],
-    readings: health === 'Unobserved' ? null : { battery_v: 11.5, imu: 'running' },
+    readings: health === 'Unobserved' ? null : { battery_v: 11.5, imu: 'running', stop_key: true },
     session: { boot: 5, attempt: 1, digest: 'ab'.repeat(32) }, window: null,
   }] } }))
   try {
@@ -212,10 +212,13 @@ for (const route of ROUTES) {
       await row.getByText(state, { exact:true }).waitFor({ timeout:5000 })
       await snapper.getByText(state, { exact:true }).waitFor({ timeout:5000 })
       await snapper.getByText(/Firmware Snapper 0\.1\.0/).waitFor()
-      if (await snapper.getByText(/Battery · 11\.5 V · Motion sensor · OK/).count() !== (state === 'Receiving' ? 1 : 0))
-        throw Error(`Snapper readings wrong while ${state}`)
+      for (const reading of [/Battery · 11\.5 V/, /Motion sensor · OK/, /Stop key · Pressed, reset/])
+        if (await snapper.getByText(reading).count() !== (state === 'Receiving' ? 1 : 0))
+          throw Error(`Snapper readings wrong while ${state}`)
     }
     await row.getByText(/STM32F103.*commissioned/).waitFor()
+    await row.getByText('Details', { exact: true }).click()
+    await row.getByText(/Boot 3 · Attempt 3 · SHA-256/).waitFor()
     await row.getByText(/101 reports.*40.85 ms.*41.03 ms/).waitFor()
     if (await row.getByText(/Report age at observation/).count()) throw Error('Closed bridge showed a live age')
     console.log('✓ controller panel: receiving, stale, closed with retained identity')

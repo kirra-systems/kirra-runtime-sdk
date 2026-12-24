@@ -33,9 +33,10 @@ export function summarize(raw, id, now) {
   // Snapper sends its own version and sensor readings. Readings are live values only.
   const version = raw.firmware === 'Snapper' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(raw.firmware_version)
     ? raw.firmware_version : null
-  const { battery_v, imu } = raw.readings ?? {}
+  const { battery_v, imu, stop_key } = raw.readings ?? {}
   const readings = monitored && raw.firmware === 'Snapper' && IMU.includes(imu)
-    ? { battery_v: metric(battery_v) && battery_v < 100 ? battery_v : null, imu } : null
+    ? { battery_v: metric(battery_v) && battery_v < 100 ? battery_v : null, imu,
+      stop_key: typeof stop_key === 'boolean' ? stop_key : null } : null
   const age_ms = monitored ? now - raw.last_report_ms : null
   return { robot_id: id, firmware: raw.firmware, firmware_version: version, readings, mcu: raw.mcu, session, window,
     capabilities: raw.capabilities, source: raw.source, verified_ms: raw.verified_ms, age_ms,

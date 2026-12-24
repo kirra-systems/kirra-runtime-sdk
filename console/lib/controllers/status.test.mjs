@@ -28,10 +28,12 @@ test('250 ms stale boundary, observer expiry, disconnect, clock skew and saved s
 
 test('Snapper shows its version, and readings only while live', () => {
   const snapper = { ...sample, firmware: 'Snapper', firmware_version: '0.1.0',
-    readings: { battery_v: 11.5, imu: 'running' } }
+    readings: { battery_v: 11.5, imu: 'running', stop_key: false } }
   const read = (extra = {}, now = 1249) => summarize({ ...snapper, ...extra }, 'r2-bench', now)
   assert.equal(read().firmware_version, '0.1.0')
-  assert.deepEqual(read().readings, { battery_v: 11.5, imu: 'running' })
+  assert.deepEqual(read().readings, { battery_v: 11.5, imu: 'running', stop_key: false })
+  assert.equal(read({ readings: { battery_v: 11.5, imu: 'running', stop_key: true } }).readings.stop_key, true)
+  assert.equal(read({ readings: { battery_v: 11.5, imu: 'running', stop_key: 'no' } }).readings.stop_key, null)
   assert.equal(read({ monitoring: false }).readings, null)
   assert.equal(read({}, 2200).readings, null)
   assert.equal(read({ readings: { battery_v: 'x', imu: 'running' } }).readings.battery_v, null)

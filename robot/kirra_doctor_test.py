@@ -563,7 +563,7 @@ def test_snapper_monitor_reports_identity_readings_and_silence():
             yield b"other frame"
 
         def telemetry(self, wire):
-            return dict(battery_v=11.5, imu="running") if wire == b"report" else None
+            return dict(battery_v=11.5, imu="running", stop_key=False) if wire == b"report" else None
 
     rows = []
     with patch.object(snapper_monitor, "SILENT_S", 0.15), patch("builtins.print"):
@@ -571,7 +571,7 @@ def test_snapper_monitor_reports_identity_readings_and_silence():
     live, closed = rows[-2], rows[-1]
     assert live["firmware"] == "Snapper" and live["firmware_version"] == "0.1.0"
     assert live["session"] == {"digest": Board.digest.hex(), "boot": 5, "attempt": 1}
-    assert live["readings"] == {"battery_v": 11.5, "imu": "running"} and live["monitoring"] is True
+    assert live["readings"] == {"battery_v": 11.5, "imu": "running", "stop_key": False} and live["monitoring"] is True
     assert closed["monitoring"] is False and closed["heartbeat_ms"] is None and closed["last_report_ms"] is None
     assert closed["verified_ms"] == live["verified_ms"] and closed["window"]["reports"] == 8
 

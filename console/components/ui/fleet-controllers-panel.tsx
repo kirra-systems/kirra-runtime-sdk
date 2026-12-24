@@ -5,7 +5,7 @@ import { Panel } from './primitives'
 
 type Controller = {
   robot_id: string; mcu: string | null; firmware: string; firmware_version?: string | null
-  readings?: { battery_v: number | null; imu: string } | null; capabilities: string[]
+  readings?: { battery_v: number | null; imu: string; stop_key: boolean | null } | null; capabilities: string[]
   source: string; verified_ms: number; health: 'Receiving' | 'Stale' | 'Unobserved'
   age_ms: number | null; remaining_ms: number
   session: { digest: string; boot: number; attempt: number } | null
@@ -64,16 +64,20 @@ export function FleetControllersPanel({ robotIds }: { robotIds: string[] }) {
           <span className={health === 'Receiving' ? 'text-safe' : health === 'Stale' ? 'text-warn' : 'text-muted'}>{health}</span>
         </div>
         <p>MCU {row.mcu ? row.mcu + ' (commissioned)' : 'unknown'} · Firmware {row.firmware}{row.firmware_version && ` ${row.firmware_version}`}</p>
-        {row.session && <p className="break-all font-mono text-xs text-muted">Boot {row.session.boot} · Attempt {row.session.attempt} · SHA-256 {row.session.digest}</p>}
-        <p>Verified capabilities · {row.capabilities.join(', ') || 'None observed'}</p>
+        {health === 'Receiving' && row.readings && <>
+          <p>Battery · {row.readings.battery_v === null ? 'No reading' : `${row.readings.battery_v.toFixed(1)} V`}</p>
+          <p>Motion sensor · {row.readings.imu === 'running' ? 'OK' : row.readings.imu}</p>
+          <p className={row.readings.stop_key ? 'text-warn' : undefined}>Stop key · {
+            row.readings.stop_key === null ? 'No reading' : row.readings.stop_key ? 'Pressed, reset the board to continue' : 'Not pressed'}</p>
+        </>}
         <p>Motor actuation and steering · Untested</p>
-        {health !== 'Unobserved' && <p>Report age at observation · {row.age_ms} ms</p>}
-        {health === 'Receiving' && row.readings && <p>
-          Battery · {row.readings.battery_v === null ? 'No reading' : `${row.readings.battery_v.toFixed(1)} V`}
-          {' · '}Motion sensor · {row.readings.imu === 'running' ? 'OK' : row.readings.imu}
-        </p>}
-        {row.window && <p>Last measured window · {row.window.reports} reports · Mean {row.window.mean_ms.toFixed(2)} ms · Longest gap {row.window.max_ms.toFixed(2)} ms</p>}
         <p className="text-xs text-muted">Last verified {new Date(row.verified_ms).toISOString()} · {row.source}</p>
+        <details className="text-xs text-muted"><summary>Details</summary>
+          {row.session && <p className="break-all font-mono">Boot {row.session.boot} · Attempt {row.session.attempt} · SHA-256 {row.session.digest}</p>}
+          <p>Verified capabilities · {row.capabilities.join(', ') || 'None observed'}</p>
+          {health !== 'Unobserved' && <p>Report age at observation · {row.age_ms} ms</p>}
+          {row.window && <p>Last measured window · {row.window.reports} reports · Mean {row.window.mean_ms.toFixed(2)} ms · Longest gap {row.window.max_ms.toFixed(2)} ms</p>}
+        </details>
       </section>
     })}
   </Panel>
