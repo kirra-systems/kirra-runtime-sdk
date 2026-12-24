@@ -238,6 +238,10 @@ A board running the Snapper drive bench image is reported by its own monitor, wh
 replaces `controller_report.py --watch` while it runs. Stop `kirra-consumer.service`
 first: the monitor holds the motor port, and never sends a motion command.
 
+Update the console before starting the monitor. A console built before Snapper
+support rejects its report, and the robot's controller entry disappears from the page.
+Reports from a LAB3 board display as before.
+
 ```bash
 python3 robot/snapper_monitor.py --output-dir "$dir" --robot-id r2-bench \
   --mcu STM32F103 --sha256 "$image_sha256" --provision "$provision_record"
