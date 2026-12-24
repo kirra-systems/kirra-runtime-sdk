@@ -49,6 +49,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -93,6 +94,15 @@ def ack_tone() -> None:
         ).communicate(pcm, timeout=2.0)
     except Exception:  # noqa: BLE001 — the tone is UX, never load-bearing
         pass
+
+
+def speakable(sentence: str) -> str:
+    """Drop the markdown a small model adds (emphasis, headings, bullets, list
+    numbers) and stray Chinese text, which an English TTS cannot read well. May
+    return "" for a bare "2."."""
+    text = re.sub(r"\*+|`+|__+|[\u3400-\u9fff]+", "", sentence)
+    text = re.sub(r"(?m)^\s*(?:#+\s+|[-\u2022]\s+|\d+[.)](?:\s+|$))", "", text)
+    return " ".join(text.split())
 
 
 def sse_events(resp):
@@ -180,7 +190,7 @@ def _run_turn_guarded(base_url: str, text: str, tts_cmd: str | None) -> bool:
                     first_text_ms = now - t0
                     log_stage("first_text_received", first_text_ms)
                 elif event == "sentence":
-                    sent = data.get("text", "")
+                    sent = speakable(data.get("text", ""))
                     if not sent:
                         continue
                     if first_sentence_ms is None:

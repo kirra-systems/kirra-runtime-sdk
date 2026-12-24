@@ -31,6 +31,7 @@ use kirra_planner::{LlmBrain, MickIntent, ModelClient, WorldContext};
 use serde::Deserialize;
 
 use crate::mick_fence::{classify_non_motion, NonMotionKind};
+use crate::mick_measure::{check_model_point, parse_stated, stated_json};
 use crate::net::RateLimiter;
 
 /// LLM-call rate bound (burst / steady-state per second). A plumbing bound:
@@ -151,6 +152,7 @@ pub enum IntentOutcome {
 pub struct IntentService<M: ModelClient> {
     brain: LlmBrain<M>,
     literal_sim_stop: bool,
+    stated_distances: bool,
     limiter: RateLimiter,
     last: Option<AcceptedIntent>,
     seq: u64,
@@ -167,6 +169,7 @@ impl<M: ModelClient> IntentService<M> {
         Self {
             brain,
             literal_sim_stop: false,
+            stated_distances: false,
             limiter: RateLimiter::new(MICK_RATE_BURST, MICK_RATE_PER_S),
             last: None,
             seq: 0,
@@ -179,6 +182,14 @@ impl<M: ModelClient> IntentService<M> {
     /// canonical stop phrase directly through the existing sequenced latch.
     pub fn enable_simulator_stop(&mut self) {
         self.literal_sim_stop = true;
+    }
+
+    /// Resolve a bare stop and fully stated metre distances without the model,
+    /// and refuse a model point the operator never stated
+    /// ([`crate::mick_measure`]). For the chauffeur persona, whose vocabulary
+    /// carries `go_to`.
+    pub fn enable_stated_distances(&mut self) {
+        self.stated_distances = true;
     }
 
     /// Handle one typed-text request at `now_ms`. On success the accepted
@@ -232,8 +243,14 @@ impl<M: ModelClient> IntentService<M> {
         }
         let (intent, slice) = if self.literal_sim_stop && req.text == "mick stop" {
             (MickIntent::Hold, r#"{"intent":"hold"}"#.to_owned())
+        } else if let Some(stated) = self.stated(&req.text) {
+            stated
         } else {
-            self.brain.decide_request(&ctx, &req.text)?
+            let decided = self.brain.decide_request(&ctx, &req.text)?;
+            if self.stated_distances {
+                check_model_point(&req.text, &ctx, &decided.0)?;
+            }
+            decided
         };
         // The slice must stand alone as a JSON object for verbatim
         // re-publication (`to_wire`). `parse_llm_json` guarantees this; if
@@ -254,6 +271,13 @@ impl<M: ModelClient> IntentService<M> {
         self.last = Some(accepted.clone());
         self.announced_kind = None; // a real intent ends the fenced episode
         Ok(IntentOutcome::Accepted(intent, accepted))
+    }
+
+    /// The deterministic reading of `text`, when enabled and complete.
+    fn stated(&self, text: &str) -> Option<(MickIntent, String)> {
+        let intent = self.stated_distances.then(|| parse_stated(text))??;
+        let slice = stated_json(&intent)?;
+        Some((intent, slice))
     }
 
     /// How many requests the deterministic fence has absorbed this process.
@@ -300,6 +324,33 @@ mod tests {
         assert_eq!(accepted.seq, 1);
         assert_eq!(accepted.at_ms, 3000);
         assert_eq!(svc.last(), Some(&accepted));
+    }
+
+    #[test]
+    fn stated_distances_skip_the_model_and_unstated_points_never_latch() {
+        // The stub replies with the wrong-side point phi3 produced on the R2.
+        let (mut svc, calls) = counting_service(r#"{"intent":"go_to","x_m":1.0,"y_m":-1.0}"#);
+        svc.enable_stated_distances();
+        let left = req("go to the point one meter ahead and one meter to the left");
+        let Ok(IntentOutcome::Accepted(intent, _)) = svc.handle_text(&left, 10_000) else {
+            panic!("a stated distance must be accepted");
+        };
+        assert_eq!(intent, MickIntent::GoTo { x_m: 1.0, y_m: 1.0 });
+        assert_eq!(calls.get(), 0, "stated distances need no model call");
+
+        let before = svc.last().cloned();
+        assert_eq!(
+            svc.handle_text(&req("turn left at the junction"), 12_000),
+            Err(crate::mick_measure::UNSTATED_POINT)
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(svc.last().cloned(), before, "a refusal must not latch");
+
+        assert!(matches!(
+            svc.handle_text(&req("stop"), 14_000),
+            Ok(IntentOutcome::Accepted(MickIntent::Hold, _))
+        ));
+        assert_eq!(calls.get(), 1, "a bare stop needs no model call");
     }
 
     #[test]
