@@ -37,6 +37,9 @@ inline constexpr std::uintptr_t kAdc1 = 0x4001'2400U;
 inline constexpr std::uintptr_t kSpi2 = 0x4000'3800U;
 inline constexpr std::uintptr_t kIwdg = 0x4000'3000U;
 inline constexpr std::uintptr_t kNvicEnable1 = 0xE000'E104U;
+inline constexpr std::uintptr_t kSysTickControl = 0xE000'E010U;
+inline constexpr std::uintptr_t kSysTickLoad = 0xE000'E014U;
+inline constexpr std::uintptr_t kSysTickValue = 0xE000'E018U;
 
 // GPIO offsets.
 inline constexpr std::uintptr_t kCrl = 0x00U;
@@ -70,6 +73,11 @@ inline constexpr std::uintptr_t kAdcSmpr1 = 0x0CU;
 inline constexpr std::uintptr_t kAdcSqr1 = 0x2CU;
 inline constexpr std::uintptr_t kAdcSqr3 = 0x34U;
 inline constexpr std::uintptr_t kAdcDr = 0x4CU;
+
+// Independent watchdog offsets.
+inline constexpr std::uintptr_t kIwdgPrescaler = 0x04U;
+inline constexpr std::uintptr_t kIwdgReload = 0x08U;
+inline constexpr std::uintptr_t kIwdgStatus = 0x0CU;
 
 // SPI offsets.
 inline constexpr std::uintptr_t kSpiCr1 = 0x00U;

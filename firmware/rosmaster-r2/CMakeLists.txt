@@ -145,6 +145,12 @@ if(CMAKE_CROSSCOMPILING)
             LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
             LAB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
     endforeach()
+    # Driving firmware, first stage: real sensors, locked actuators. Uses the same
+    # flash layout as the bench images and is not a slot image.
+    r2_add_firmware_image(snapper_firmware
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
+        boards/snapper/main.cpp firmware/src/status_led_stm32.cpp)
+    target_include_directories(snapper_firmware PRIVATE drivers/include boards/snapper)
     # An 8 MHz core has to finish a handshake inside the 250 ms watchdog.
     target_compile_options(snapper_bench_drive PRIVATE -O2)
 endif()
@@ -170,6 +176,17 @@ if(R2_BUILD_TESTS)
         -fno-exceptions -fno-rtti
     )
     add_test(NAME r2_bench_tests COMMAND r2_bench_tests)
+
+    add_executable(snapper_hal_tests tests/test_snapper_hal.cpp)
+    target_link_libraries(snapper_hal_tests PRIVATE r2_platform_core)
+    target_include_directories(snapper_hal_tests PRIVATE
+        drivers/include boards/snapper simulation)
+    target_compile_options(snapper_hal_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion
+        -Wshadow -Wdouble-promotion -Wformat=2 -Wundef
+        -fno-exceptions -fno-rtti
+    )
+    add_test(NAME snapper_hal_tests COMMAND snapper_hal_tests)
 endif()
 
 if(R2_BUILD_SIMULATION)

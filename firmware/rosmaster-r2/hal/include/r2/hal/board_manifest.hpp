@@ -64,6 +64,14 @@ struct R2HarnessManifest {
 inline constexpr R2HarnessManifest kUnresolvedR2Harness{
     "M1", "M4", "UNKNOWN", "UNKNOWN", false, false};
 
+// Snapper: an R2 on a YB-ERF01-V3.0 board. Motor and steering entries come
+// from the stock firmware on an emulated MCU and still need the wheels-up bench
+// test (bench/README.md), so actuation stays off.
+inline constexpr R2HarnessManifest kSnapperHarness{
+    "M1", "M4", "S1", "PD2 user key, software only", false, false};
+static_assert(!kSnapperHarness.actuation_enabled || kSnapperHarness.continuity_verified,
+              "actuation needs a verified harness");
+
 inline constexpr const char* kExpectedSharedBoardMcu = "STM32F103RCT6";
 inline constexpr std::uint32_t kExpectedCpuFrequencyHz = 72'000'000U;
 inline constexpr std::uint32_t kExpectedFlashBytes = 256U * 1024U;

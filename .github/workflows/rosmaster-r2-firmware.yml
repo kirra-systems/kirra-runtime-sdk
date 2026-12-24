@@ -171,3 +171,8 @@ jobs:
           python3 -m venv /tmp/r2-emulator
           /tmp/r2-emulator/bin/pip install unicorn==2.1.4
           /tmp/r2-emulator/bin/python -m unittest -v test_drive_bench
+      - name: Run the Snapper driving image on an emulated Cortex-M3
+        working-directory: firmware/rosmaster-r2/boards/snapper
+        env:
+          R2_SNAPPER_IMAGE: /tmp/r2-target/snapper_firmware.bin
+        run: /tmp/r2-emulator/bin/python -m unittest -v test_image

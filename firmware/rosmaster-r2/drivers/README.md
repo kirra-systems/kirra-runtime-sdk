@@ -1,16 +1,39 @@
 # Driver and BSP closure plan
 
-No STM32 register implementation is wired into the `Application` until the target
-board revision and R2 harness are physically verified. Portable code depends only
-on the HAL interfaces.
+No actuator driver is wired into the `Application` until the target board revision
+and R2 harness are physically verified. Input drivers may be, because the safety
+manager can only use them to stop. Portable code depends only on the HAL
+interfaces.
 
 `include/r2/drivers/` holds first versions of the motor bridge, servo, encoder,
-IMU (ICM20948), battery and stop key drivers. Only the wheels-up bench image uses them (`../bench/README.md`), to
-collect the evidence below. None of them has run on a board yet, and the M4 pins,
+IMU (ICM20948), battery, stop key, clock and watchdog drivers. The wheels-up bench
+image uses the first six to collect the evidence below (`../bench/README.md`). None of them has run on a board yet, and the M4 pins,
 motor polarity and steering connector still need the bench check. The stock
 firmware agrees with all three (`../docs/HARDWARE_REFERENCE.md`).
 
-Required drivers:
+## Snapper driving firmware, first stage
+
+`../boards/snapper` builds `snapper_firmware`: the `Application` at 100 Hz on the
+real encoders, IMU, battery, stop key, clock and watchdog. It cannot move the robot:
+
+- motors and steering are locked. The motor inputs are held low and no servo pin is
+  configured, whatever the control loop asks for;
+- `kSnapperHarness` in `board_manifest.hpp` has actuation off, and turning it on
+  does not compile until real actuators replace the locked ones;
+- the configuration is the uncalibrated factory default, so arming is refused;
+- the serial link is silent. It takes no commands and sends no reports.
+
+Not covered yet: wheel speed reads zero until the encoder counts per turn are
+calibrated, there is no supply brownout monitor, and the stop key does not cut
+motor power. The image has run only on an emulated Cortex-M3.
+
+```bash
+ctest --test-dir BUILD -R snapper_hal_tests
+cd boards/snapper
+R2_SNAPPER_IMAGE=TARGET_BUILD/snapper_firmware.bin python3 -m unittest -v test_image
+```
+
+## Required drivers
 
 | Driver | Implementation strategy | Completion evidence |
 |---|---|---|
