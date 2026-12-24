@@ -77,14 +77,15 @@ if(CMAKE_CROSSCOMPILING)
     find_program(R2_OBJCOPY arm-none-eabi-objcopy)
     find_program(R2_SIZE arm-none-eabi-size)
 
-    # r2_add_firmware_image(<target> <linker_script>): assemble one image target
-    # from the common sources + flags, differing only in the linker script.
+    # r2_add_firmware_image(<target> <linker_script> [entry sources...]): assemble
+    # one image target from the common startup + flags. Without entry sources it
+    # is the safe-boot application.
     function(r2_add_firmware_image target linker_script)
-        add_executable(${target}
-            firmware/src/startup_stm32f103.cpp
-            firmware/src/main_target.cpp
-            firmware/src/status_led_stm32.cpp
-        )
+        set(entry ${ARGN})
+        if(NOT entry)
+            set(entry firmware/src/main_target.cpp firmware/src/status_led_stm32.cpp)
+        endif()
+        add_executable(${target} firmware/src/startup_stm32f103.cpp ${entry})
         target_link_libraries(${target} PRIVATE r2_platform_core)
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion
@@ -128,6 +129,24 @@ if(CMAKE_CROSSCOMPILING)
     # with no bootloader; for first hardware bring-up (see docs/MCU_BRINGUP_DRILL.md).
     r2_add_firmware_image(r2_firmware_bringup
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld")
+
+    # Bench images (see bench/README.md). Same startup, flags and linker script;
+    # only the entry point differs. Never shipped and never slot images.
+    r2_add_firmware_image(r2_bench_lab3
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
+        bench/lab3/main.cpp)
+    r2_add_firmware_image(r2_bench_drive
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
+        bench/drive/main.cpp)
+    target_include_directories(r2_bench_drive PRIVATE drivers/include)
+    foreach(bench r2_bench_lab3 r2_bench_drive)
+        target_compile_definitions(${bench} PRIVATE
+            LAB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+            LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+            LAB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+    endforeach()
+    # An 8 MHz core has to finish a handshake inside the 250 ms watchdog.
+    target_compile_options(r2_bench_drive PRIVATE -O2)
 endif()
 
 if(R2_BUILD_TESTS)
@@ -141,6 +160,16 @@ if(R2_BUILD_TESTS)
         -fno-exceptions -fno-rtti
     )
     add_test(NAME r2_platform_tests COMMAND r2_platform_tests)
+
+    add_executable(r2_bench_tests tests/test_bench.cpp)
+    target_link_libraries(r2_bench_tests PRIVATE r2_platform_core)
+    target_include_directories(r2_bench_tests PRIVATE drivers/include bench/drive)
+    target_compile_options(r2_bench_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion
+        -Wshadow -Wdouble-promotion -Wformat=2 -Wundef
+        -fno-exceptions -fno-rtti
+    )
+    add_test(NAME r2_bench_tests COMMAND r2_bench_tests)
 endif()
 
 if(R2_BUILD_SIMULATION)

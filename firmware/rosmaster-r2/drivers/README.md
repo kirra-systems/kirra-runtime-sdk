@@ -1,8 +1,13 @@
 # Driver and BSP closure plan
 
-No STM32 register implementation is committed until the target board revision
-and R2 harness are physically verified. Portable code depends only on the HAL
-interfaces.
+No STM32 register implementation is wired into the `Application` until the target
+board revision and R2 harness are physically verified. Portable code depends only
+on the HAL interfaces.
+
+`include/r2/drivers/` holds first versions of the motor bridge, servo and encoder
+drivers. Only the wheels-up bench image uses them (`../bench/README.md`), to
+collect the evidence below. None of them has run on a board yet, and the M4 pins,
+motor polarity and steering connector are still unconfirmed.
 
 Required drivers:
 

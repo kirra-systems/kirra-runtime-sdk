@@ -1,0 +1,89 @@
+# Bench images
+
+These images are for commissioning one R2 motor board on a stand. They are not
+the driving firmware and are never shipped or written to an A/B slot. They do not
+run the `Application` control loop or the `SafetyManager`.
+
+| Target | Label | What it does |
+|---|---|---|
+| `r2_bench_lab3` | LAB3 | Authenticated handshake and encoder reports. No motor or servo code; motion commands are ignored. |
+| `r2_bench_drive` | LAB4 | The same handshake, plus one timed motor or servo pulse at a time. |
+
+Both use the standalone linker script, which keeps the last two 2 KB flash pages
+free for the board's key record (`0x0803F000`) and boot journal (`0x0803F800`).
+Each boot uses one of the journal's 1,024 slots. When they run out, the image
+refuses every connection until the board is provisioned again.
+
+## LAB3 source
+
+`lab3/` is the LAB3 source as it stood on the bench machine on 2026-12-24. The
+image built from it here does **not** match the image prepared for the board
+(`5f97c65b…`), so treat it as the source of record, not as a reproducible build.
+`lab3/host/` holds the Jetson-side Rust for reference. It is not part of the cargo
+workspace, and this copy accepts only a simulated serial port.
+
+## Drive bench image
+
+It exists to answer the questions that block the real drivers (issue #957):
+which bridge input is forward, which connector steers, and what each encoder does.
+
+The board enforces these limits itself, whatever the host sends:
+
+- one actuator at a time, for 20 to 1000 ms, then off without another message;
+- motor duty of at most 25 %, and servo pulses of 1200 to 1800 µs;
+- commands only under the key of the current session, with an increasing sequence
+  number, so a replayed command does nothing;
+- a malformed or out-of-limit request, or a new connection, stops everything;
+- a watchdog of about 250 ms resets the board if the main loop stops.
+
+There is no current sensing, E-stop input or battery reading in this image. The
+hand on the power switch is the E-stop.
+
+Status: host-tested, and the linked image has been run on an emulated Cortex-M3.
+It has **not** run on a board. The emulator cannot show that the pins are right.
+
+### Before the first pulse
+
+1. Finish the LAB3 update and confirm that it reconnects.
+2. Flash this image with a method that leaves the last two pages alone and reads
+   the whole chip back. The LAB3 update kit is pinned to the LAB3 image and will
+   refuse this one. Do not follow `docs/MCU_BRINGUP_DRILL.md` here: it is written
+   for blank boards.
+3. Put the R2 on a stand with all wheels clear. Stop `kirra-consumer.service`.
+4. Start with the motors and servo **unplugged**.
+
+### Steps
+
+Run these on the Jetson from `bench/drive/host`. `DIGEST` is the SHA-256 of the
+`.bin` you flashed and `RECORD` is this board's provision file.
+
+```bash
+python3 drive_bench.py identify --sha256 DIGEST --provision RECORD
+python3 drive_bench.py motor M1 60 --ms 1000 --sha256 DIGEST --provision RECORD
+```
+
+| Step | Connected | Command | Write down |
+|---|---|---|---|
+| 1 | nothing | `identify` | Boot number. Turn each rear wheel forward by hand: which count moves, and its sign. |
+| 2 | nothing | `motor M1 60`, `motor M1 -60`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
+| 3 | M1 only | `motor M1 60`, then up in steps of 20 until it turns | Direction, and the value where it starts to move. |
+| 4 | M4 only | the same with `motor M4` | Direction, and the value where it starts to move. |
+| 5 | servo signal, horn or linkage off | `servo S1 1500`, then S2, S3, S4 | Which connector moves it. |
+| 6 | servo with linkage | 1500, then steps of 25 µs either way | Which way is left, and the pulse where the linkage nears its stop. |
+
+Cut the power at once if a motor runs past its time, the wrong wheel turns, or
+the servo buzzes against a stop. In step 2, if M4 shows nothing or another
+connector shows voltage, the PB0/PB1 pin assignment is wrong: stop there.
+
+Those results fill the open entries in `docs/HARDWARE_REFERENCE.md`. After that
+the drivers can be wired into the `Application`, which also still needs an IMU,
+battery and E-stop driver before it will arm.
+
+## Tests
+
+```bash
+ctest --test-dir BUILD -R r2_bench_tests          # drivers, limits, handshake
+pip install unicorn==2.1.4                        # emulator, CI and workstation only
+cd bench/drive/host
+R2_BENCH_IMAGE=TARGET_BUILD/r2_bench_drive.bin python3 -m unittest -v test_drive_bench
+```

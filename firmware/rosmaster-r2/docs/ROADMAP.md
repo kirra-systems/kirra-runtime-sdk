@@ -130,8 +130,8 @@ firmware request). Status — documentation only, nothing is fabricated:
 - manufacturing release — **not approved**.
 
 A NUCLEO-G474RE BSP in this tree is future work, gated exactly like the
-F103 BSP (`drivers/README.md`): no register code before physical
-verification.
+F103 BSP (`drivers/README.md`): no register code in the `Application`
+before physical verification.
 
 Mechanical platform direction
 (`docs/hardware/kirra-control-board-rev-a/mechanical-reference.md`,
