@@ -169,7 +169,7 @@ def ask_llm(history, context, utterance):
     messages.append({"role": "user", "content": f"{context}\n\nOperator says: {utterance}"})
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=60.0,
-                          json={"model": MODEL, "stream": False, "messages": messages,
+                          json={"model": MODEL, "stream": False, "think": False, "messages": messages,
                                 "keep_alive": KEEP_ALIVE, "options": ROUTER_LLM_OPTIONS})
         if r.status_code != 200:
             return None, None
@@ -190,7 +190,7 @@ def ask_llm_skills(history, context, utterance):
     messages.append({"role": "user", "content": f"{context}\n\nOperator says: {utterance}"})
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=60.0,
-                          json={"model": MODEL, "stream": False, "messages": messages,
+                          json={"model": MODEL, "stream": False, "think": False, "messages": messages,
                                 "keep_alive": KEEP_ALIVE, "options": ROUTER_LLM_OPTIONS})
         if r.status_code != 200:
             return ""
@@ -210,7 +210,7 @@ def ask_llm_mission(history, context, utterance):
     messages.append({"role": "user", "content": f"{context}\n\nOperator says: {utterance}"})
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=60.0,
-                          json={"model": MODEL, "stream": False, "messages": messages,
+                          json={"model": MODEL, "stream": False, "think": False, "messages": messages,
                                 "keep_alive": KEEP_ALIVE, "options": ROUTER_LLM_OPTIONS})
         if r.status_code != 200:
             return ""
@@ -343,7 +343,7 @@ def route_stream(messages, on_clause, cancelled):
     parser = rabbit_stream.StreamingSayParser()
     try:
         with requests.post(f"{OLLAMA}/api/chat", timeout=60.0, stream=True,
-                           json={"model": MODEL, "stream": True, "messages": messages,
+                           json={"model": MODEL, "stream": True, "think": False, "messages": messages,
                                  "keep_alive": KEEP_ALIVE, "options": ROUTER_LLM_OPTIONS}) as r:
             if r.status_code != 200:
                 return None

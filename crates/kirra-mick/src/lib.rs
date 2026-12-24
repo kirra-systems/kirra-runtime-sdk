@@ -39,6 +39,11 @@ pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 /// has to evict one role's model to serve another's. Vetted by
 /// `robot/rabbit_model_smoketest.py`, which pins the weights' content digest.
 pub const DEFAULT_MODEL: &str = "phi3:3.8b";
+/// Ollama's `think` flag, sent on every request. Reasoning models think by default
+/// and Ollama returns that text in a separate field we never read, so under the chat
+/// path's small `num_predict` cap the visible reply can come back empty. Models
+/// without a thinking mode (including [`DEFAULT_MODEL`]) accept `false` unchanged.
+const THINK: bool = false;
 /// Per-request timeout. Mick is the slow System-2 loop, but a hung backend must NOT wedge
 /// the planning tick — on timeout we fail closed and HOLD.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -112,6 +117,8 @@ struct GenerateRequest<'a> {
     model: &'a str,
     prompt: &'a str,
     stream: bool,
+    /// Always `false` (see [`THINK`]).
+    think: bool,
     /// Schema-constrained decoding: Ollama grammar-constrains the output to this JSON
     /// **schema** (`kirra_planner::intent_schema`), so the model can ONLY emit a JSON object
     /// whose `intent` is a known tag — no prose, no code fence, no hallucinated tag. This
@@ -136,6 +143,7 @@ impl ModelClient for OllamaClient {
             model: &self.model,
             prompt,
             stream: false,
+            think: THINK,
             format: self.persona.schema(),
         };
 
@@ -199,6 +207,8 @@ pub struct ChatGenOptions {
 struct ChatRequestWire<'a> {
     model: &'a str,
     stream: bool,
+    /// Always `false` (see [`THINK`]).
+    think: bool,
     keep_alive: &'a str,
     options: ChatOptionsWire,
     messages: &'a [ChatWireMessage],
@@ -295,6 +305,7 @@ impl OllamaChatClient {
         let body = ChatRequestWire {
             model: &self.model,
             stream: true,
+            think: THINK,
             keep_alive: &gen.keep_alive,
             options: ChatOptionsWire {
                 num_predict: gen.num_predict,
@@ -403,6 +414,7 @@ mod tests {
             model: "gemma3:4b",
             prompt: "hi",
             stream: false,
+            think: THINK,
             format: kirra_planner::intent_schema(),
         };
         let wire: serde_json::Value = serde_json::to_value(&body).expect("body serializes");
@@ -410,6 +422,7 @@ mod tests {
             wire["format"]["type"], "object",
             "format is a schema object, not \"json\""
         );
+        assert_eq!(wire["think"], false, "thinking must be off on the wire");
         let tags = wire["format"]["properties"]["intent"]["enum"]
             .as_array()
             .expect("intent enum present");
@@ -466,6 +479,7 @@ mod tests {
         let body = ChatRequestWire {
             model: "gemma3:4b",
             stream: true,
+            think: THINK,
             keep_alive: &opts.keep_alive,
             options: ChatOptionsWire {
                 num_predict: opts.num_predict,
@@ -479,6 +493,7 @@ mod tests {
             "chat must NOT schema-constrain decoding: {wire}"
         );
         assert_eq!(wire["stream"], true);
+        assert_eq!(wire["think"], false, "thinking must be off on the wire");
         assert_eq!(wire["keep_alive"], "30m", "model residency lever missing");
         assert_eq!(wire["options"]["num_predict"], 48, "output cap missing");
         assert_eq!(wire["options"]["temperature"], 0.2);
