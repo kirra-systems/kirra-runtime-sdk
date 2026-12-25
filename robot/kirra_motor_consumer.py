@@ -838,8 +838,12 @@ def main() -> int:
             )
             return 2
 
+    stopping = False  # set by the first safe_stop; the board is not re-armed after it
+
     def safe_stop() -> None:
         # SS-002 shutdown guarantee: command zero, best-effort, idempotent.
+        nonlocal stopping
+        stopping = True
         try:
             if drive_mode == DRIVE_MODE_R2CP:
                 # Best-effort: True means the bytes were written, NOT that
@@ -877,7 +881,9 @@ def main() -> int:
     cl_debug_ctr = 0  # throttle counter for the closed-loop debug log
     last_delta_rad = 0.0  # steering angle of the last actuation (odom heading source)
 
-    def actuate(linear: float, angular: float) -> None:
+    def actuate(linear: float, angular: float, released: bool = False) -> None:
+        # `released` marks a frame the verify core just released, as opposed to the
+        # liveness clock's slow-down ramp. Only r2cp mode looks at it.
         nonlocal cl_debug_ctr, last_delta_rad
         if rx_debug:
             # Reaching here means the core RELEASED — a refusal never calls
@@ -888,27 +894,46 @@ def main() -> int:
         if drive_mode == DRIVE_MODE_R2CP:
             # 🔴 TRANSPORT ONLY. `linear`/`angular` are what the verify core
             # already released; nothing here decides, clamps or authorizes.
-            # Exactly one MOTION_COMMAND per call — the release boundary is
-            # upstream, and a refused release never reaches this function.
+            # One MOTION_COMMAND per call, sent once more only if an idle board
+            # had to be armed for it. The release boundary is upstream, and a
+            # refused release never reaches this function.
             #
             # Curvature from angular/linear: at a standstill there is no
             # kinematic curvature to express, so a stop carries zero rather
             # than an infinity the peer would refuse as non-finite.
             curvature = (angular / linear) if abs(linear) > 1e-6 else 0.0
-            ack = r2cp_link.command(
-                velocity_mps=linear,
-                curvature_per_m=curvature,
-                acceleration_limit_mps2=stop_decel_mps2,
-                jerk_limit_mps3=0.0,
-                valid_for_us=max(control_period_ms * missed_periods, 20) * 1000,
-                command_id=_next_command_id(),
-                source_time_us=_now_us(),
-                timeout_ms=r2cp_command_timeout_ms,
-            )
+            valid_for_us = max(control_period_ms * missed_periods, 20) * 1000
+
+            def send():
+                return r2cp_link.command(
+                    velocity_mps=linear,
+                    curvature_per_m=curvature,
+                    acceleration_limit_mps2=stop_decel_mps2,
+                    jerk_limit_mps3=0.0,
+                    valid_for_us=valid_for_us,
+                    command_id=_next_command_id(),
+                    source_time_us=_now_us(),
+                    timeout_ms=r2cp_command_timeout_ms,
+                )
+
+            began_us = _now_us()
+            ack = send()
+            if (ack.can_arm and released and abs(linear) > 1e-6 and not stopping):
+                # The board goes idle whenever commands pause, and always between
+                # the arming check at startup and the first release. Arm it again
+                # for a release that asks for motion. The slow-down ramp never
+                # does, and a faulted board or a pressed stop key is not `can_arm`.
+                try:
+                    r2cp_link.activate(r2cp_command_timeout_ms)
+                except r2cp_mod.R2cpError as e:
+                    print(f"R2CP board would not arm again: {e}", file=sys.stderr)
+                    return
+                if stopping or _now_us() - began_us > valid_for_us:
+                    return  # too old to act on now; the next release drives
+                ack = send()
             if not ack.accepted:
-                # A refusal is an expected operating condition (disarmed,
-                # stale, replayed), not a link fault — surfaced, never
-                # retried, and never worked around.
+                # A refusal is an expected operating condition (faulted, stale,
+                # replayed), not a link fault: surfaced, never worked around.
                 print(f"R2CP command refused: result={ack.result} "
                       f"safety_state={ack.safety_state} "
                       f"timed_out={ack.timed_out}", file=sys.stderr)
@@ -988,7 +1013,7 @@ def main() -> int:
     # one configured value means the two can never drift apart.
     frame_handler = make_frame_handler(
         consumer,
-        actuate,
+        lambda linear, angular: actuate(linear, angular, released=True),
         warn=node.get_logger().warn,
         error=node.get_logger().error,
         clock_guard=ClockStepGuard(maximum_token_lifetime_ms),

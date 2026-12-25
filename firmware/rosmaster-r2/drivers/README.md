@@ -7,8 +7,10 @@ interfaces.
 
 `include/r2/drivers/` holds first versions of the motor bridge, servo, encoder,
 IMU (ICM20948), battery, stop key, clock and watchdog drivers. The wheels-up bench
-image uses the first six to collect the evidence below (`../bench/README.md`). None of them has run on a board yet, and the M4 pins,
-motor polarity and steering connector still need the bench check. The stock
+image uses the first six to collect the evidence below (`../bench/README.md`). On the board, the
+encoders (M1 rear left, M4 rear right, both positive forward) and the stop key (latched
+until RESET) were checked on 2026-12-25. The M4 motor pins, motor polarity and steering
+connector still need the bench check. The stock
 firmware agrees with all three (`../docs/HARDWARE_REFERENCE.md`).
 
 ## Snapper driving firmware
@@ -44,8 +46,11 @@ what the board reports. Each part is off until set:
 cannot run together, nor can two reporters for one robot.
 
 Not covered yet: wheel speed reads zero until the encoder counts per turn are
-calibrated, there is no supply brownout monitor, and the stop key does not cut
-motor power. After a fault clears, the consumer must be restarted to arm again. The
+stored in the calibration (836 expected, unconfirmed), there is no supply brownout monitor,
+and the stop key does not cut motor power. The board goes idle when commands pause or
+after a brief fault that clears by itself; the consumer arms it again for the next release
+that asks for motion. A latched fault or the stop key needs a RESET and a consumer
+restart. The
 authentication code is a reference implementation that has had no outside review. The image has run only on an emulated Cortex-M3.
 
 ```bash

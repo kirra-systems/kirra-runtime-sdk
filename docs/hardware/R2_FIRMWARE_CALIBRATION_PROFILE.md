@@ -41,7 +41,8 @@ ticks_per_rev (RL)  = 834.5                          (single 2-turn sample)
 ticks_per_rev (RR)  = 825.6                          (single 5-turn sample)
 m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick  (0.2 % above C / 836)
 one-turn hand test  = left 837; right 836, repeat 814  (2026-12-22, lined up by eye)
-counts to use       = 836 on both wheels             (see Table A)
+ten-turn hand test  = left (M1) 8251; right (M4) 8237  (2026-12-25)  ->  825.1 and 823.7 per turn
+counts to use       = 836 on both wheels, UNCONFIRMED (see Table A)
 V_PER_PWM (left)    = 0.0145 (m/s)/PWM, offset -0.069, deadband ~PWM 4.7    (OPEN-LOOP, LEFT only)
 L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per session
 ```
@@ -51,8 +52,8 @@ L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per
 | Field | Value to set | Evidence | Status |
 |---|---|---|---|
 | `wheel_radius_m` | **0.0333375** | measured (calipers) | ✅ fillable now — closes the review's "unused `wheel_radius_m`" / odometry-scale gap. |
-| `left_encoder_counts_per_revolution` | **836** | measured 834.5 (2 turns, 2026-07) and 837 (1 turn, 2026-12-22); the stock firmware uses 836 | ⚠ fillable; confirm with a 10-turn hand count. |
-| `right_encoder_counts_per_revolution` | **836** | measured 836 and 814 (1 turn each, 2026-12-22) and 825.6 (5 turns, 2026-07); the stock firmware uses 836 | ⚠ fillable; the low samples fit lining the wheel up by eye, so confirm with a 10-turn hand count. |
+| `left_encoder_counts_per_revolution` | **836** | the stock firmware uses 836; measured 834.5 (2 turns, 2026-07), 837 (1 turn, 2026-12-22) and 825.1 (10 turns, 8251 counts, 2026-12-25) | ⚠ unconfirmed: the 10-turn count is 1.3 % lower. |
+| `right_encoder_counts_per_revolution` | **836** | the stock firmware uses 836; measured 836 and 814 (1 turn each, 2026-12-22), 825.6 (5 turns, 2026-07) and 823.7 (10 turns, 8237 counts, 2026-12-25) | ⚠ unconfirmed: the 10-turn count is 1.5 % lower. |
 | `wheelbase_m` | **0.2354** | stock firmware; the 0.229 in `robot/install/PLATFORM_R2_PENDING.md` was read by eye off a tape measure | ⚠ provisional: confirm to the millimetre, front axle centre to rear axle centre. The rest of Kirra still uses 0.229; change every copy together once confirmed. |
 | `rear_track_m` | — | not measured | ❌ only needed if the Ackermann rear differential is chosen over equal-drive v0. |
 | `maximum_steering_angle_rad` (δ_max) | **0.68** (about 39°) | measured, protractor sweep (2026-07-17) | ⚠ fillable; it is the angle at the stock command limit of ±45, so start lower on the bench. |
@@ -74,7 +75,7 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 | **M4 = rear-right**, forward = **+** (`set_motor s4`) | `rear_right_candidate_channel = "M4"` (already set); pins `motor_m4_a/b = PB0/PB1 = TIM1_CH2N/CH3N` (Evidence: `corroborated`) | ✅ matches; note M4 pins are only `corroborated`, not `official`. |
 | **Both rear channels take POSITIVE for robot-forward — no mirror-sign flip** | HAL/BSP motor-direction sign map (H-bridge A/B duty from a signed command). **No field for this exists in `board_manifest`** — see Gap G3. | ⚠ HAL calibration fact with no manifest home. |
 | M2/M3 **unpopulated** on this unit | manifest lists them as shared-board candidates | ✅ consistent (they're expansion-board capability, not R2 harness). |
-| Encoders: `encoder_m1 = TIM2 (PA15/PB3)`, `encoder_m4 = TIM3 (PA6/PA7)` | manifest (Evidence: `official_shared_board`) | ✅ — but **encoder counting SIGN** (which way is forward) is a BSP calibration, unmeasured for the raw path. |
+| Encoders: `encoder_m1 = TIM2 (PA15/PB3)`, `encoder_m4 = TIM3 (PA6/PA7)` | manifest (Evidence: `official_shared_board`) | ✅ counting sign measured 2026-12-25: turned forward by hand, both count positive. `drivers/include/r2/drivers/encoders.hpp` already counts that way. |
 | Steering servo on the **AKM path**, candidate `servo_s1 = PC3 = TIM7 software PWM` | `kUnresolvedR2Harness.steering_connector = "UNKNOWN"` | ❌ physical connector unresolved; bench drove it through `Rosmaster_Lib`, never resolved to a `servo_sN` pin. |
 | `continuity_verified` / `actuation_enabled` | `kUnresolvedR2Harness{... false, false}` | ✅ **stays false** — single-unit, connector and raw-PWM checks unresolved. |
 
@@ -90,8 +91,9 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 
 ## Schema gaps this exposes in PR #946 (raised in the #946 review)
 
-- **G1 — integer `counts_per_revolution`.** Harmless at the whole count of 836. If
-  the 10-turn hand count shows a fractional value, revisit the `uint32` field.
+- **G1 — integer `counts_per_revolution`.** Harmless at the whole count of 836,
+  which is unconfirmed: the 10-turn hand count gave 825.1 and 823.7. Rounding either to
+  a whole count costs under 0.04 %.
 - **G2 — no PWM↔speed / motor-output scale field.** The bench's real drive
   calibration (`V_PER_PWM ≈ 0.0145 (m/s)/PWM`, offset, deadband, **per wheel**) has
   **no home in `PlatformConfiguration`.** The firmware needs a measured m/s→duty
@@ -101,7 +103,8 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
   closed-loop-only contract. **Most actionable gap.**
 - **G3 — no motor-direction / encoder-sign field** in `board_manifest`. The "both
   forward = +" and per-encoder counting sign are load-bearing HAL facts with
-  nowhere provenance-ranked to live.
+  nowhere provenance-ranked to live. The encoder sign is now measured (Table B) and
+  fixed in the encoder driver.
 - **G4 — the L/R speed difference at equal PWM is real drift**, not encoder scale: the
   two encoders agree within 1.07 %. It varies between sessions, so a fixed trim will
   not hold and the wheel loops must be closed.

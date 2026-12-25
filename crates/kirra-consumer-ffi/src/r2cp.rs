@@ -41,7 +41,7 @@ use kirra_r2cp::command_ack::AckResult;
 use kirra_r2cp::handshake::HandshakeError;
 use kirra_r2cp::link::{BaudRate, LinkError, LinkFault, SerialLink};
 use kirra_r2cp::secure::{device_key, SecureError};
-use kirra_r2cp::sim::{MotionCommand, MODE_TRACK};
+use kirra_r2cp::sim::{MotionCommand, SafetyState, MODE_TRACK};
 
 /// Opaque to C. The identified peer lives INSIDE it, so a reopen starts
 /// unidentified by construction.
@@ -245,6 +245,10 @@ pub struct KirraR2cpAck {
     pub result: u16,
     /// 1 if no acknowledgement arrived within the timeout.
     pub timed_out: u8,
+    /// 1 if the peer refused only because it is in Standby: it reported no fault,
+    /// and [`kirra_r2cp_activate`] may be tried. Never 1 for a faulted peer or one
+    /// that is still stopping.
+    pub can_arm: u8,
 }
 
 /// Open `device`, put it in raw mode, and complete the HELLO handshake.
@@ -498,14 +502,20 @@ pub unsafe extern "C" fn kirra_r2cp_command(
         return KIRRA_R2CP_NOT_ACKNOWLEDGED;
     };
     let result = kirra_r2cp::link::ack_result(&ack).unwrap_or(u16::MAX);
-    let accepted = u8::from(AckResult::from_u16(result).is_some_and(AckResult::is_honoured));
+    let result_kind = AckResult::from_u16(result);
+    let accepted = u8::from(result_kind.is_some_and(AckResult::is_honoured));
+    let safety_state = kirra_r2cp::link::ack_safety_state(&ack).unwrap_or(0);
+    let can_arm = u8::from(
+        result_kind == Some(AckResult::Disarmed) && safety_state == SafetyState::Standby.to_wire(),
+    );
     // SAFETY: caller guarantees a writable struct.
     unsafe {
         *out = KirraR2cpAck {
             accepted,
-            safety_state: kirra_r2cp::link::ack_safety_state(&ack).unwrap_or(0),
+            safety_state,
             result,
             timed_out: 0,
+            can_arm,
         }
     };
     if accepted == 1 {

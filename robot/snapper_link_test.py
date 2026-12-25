@@ -2,13 +2,14 @@
 """The Jetson's Python side against the real firmware code on a pty.
 
     cargo build -p kirra-consumer-ffi
+    cargo build -p kirra-release-token --bin kirra_ros_release_mint
     cargo test -p kirra-r2cp --test secure_board   # also builds the simulated board
     python3 robot/snapper_link_test.py
 
 It drives through `kirra_r2cp.py`, passes reports on through `snapper_feed.py`, runs
 the whole motor consumer on a stand-in for ROS, and reports through
 `snapper_monitor.py`, all against firmware/rosmaster-r2/simulation/snapper_board.cpp. Paths can be set with
-KIRRA_CONSUMER_LIB and R2_SNAPPER_BOARD.
+KIRRA_CONSUMER_LIB, R2_SNAPPER_BOARD and KIRRA_RELEASE_MINT.
 """
 import ctypes
 import hashlib
@@ -19,6 +20,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -34,12 +36,20 @@ import snapper_monitor  # noqa: E402
 LIBRARY = os.environ.get("KIRRA_CONSUMER_LIB", ROOT / "target/debug/libkirra_consumer_ffi.so")
 SIMULATOR = os.environ.get("R2_SNAPPER_BOARD", ROOT / "target/tmp/snapper_board")
 KEY, IMAGE = bytes([0x41] * 32), "52" * 32
-GOVERNOR = "58" + "66" * 31  # any valid Ed25519 key; no release is signed here
+MINT = os.environ.get("KIRRA_RELEASE_MINT", ROOT / "target/debug/kirra_ros_release_mint")
+GOVERNOR = "58" + "66" * 31  # any valid Ed25519 key, for runs without a release
+PROFILE = "ab" * 32
 # calibrated_platform() of the simulated board.
 M_PER_TICK, WHEELBASE_M = 2 * math.pi * 0.05 / 1000, 0.25
 SUMMARIZE = """import { summarize } from './console/lib/controllers/status.mjs'
 const row = JSON.parse(process.argv[1])
 console.log(JSON.stringify(summarize(row, row.robot_id, row.heartbeat_ms ?? row.verified_ms)))"""
+
+
+def mint(*args):
+    """The governor stand-in, with its well-known test key."""
+    return subprocess.run([MINT, "--seed", "2a" * 32, *map(str, args)],
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 class Message:
@@ -56,8 +66,19 @@ class Message:
 class RosStandIn:
     """Just enough rclpy to run the consumer's timers for a while."""
 
-    def __init__(self, seconds):
+    def __init__(self, seconds, script=None):
         self.seconds, self.timers, self.sent, self.running = seconds, [], {}, True
+        self.script, self.receive, self.sequence = script, None, 0
+
+    def release(self, linear):
+        """Hand the consumer one release, signed for the boot it published."""
+        self.sequence += 1
+        message = Message()
+        message.data = bytes.fromhex(mint(
+            "frame-v3", "--seq", self.sequence, "--scan-seq", self.sequence,
+            "--issued-ms", int(time.time() * 1000), "--linear", linear, "--angular", 0.0,
+            "--profile-digest", PROFILE, "--epoch", self.sent["/kirra/consumer_epoch"][-1].data))
+        self.receive(message)
 
     def create_node(self, _name):
         node = Message()
@@ -66,7 +87,7 @@ class RosStandIn:
         node.get_logger = lambda: log
         node.get_clock = lambda: types.SimpleNamespace(
             now=lambda: types.SimpleNamespace(to_msg=lambda: time.monotonic()))
-        node.create_subscription = lambda *_: None
+        node.create_subscription = lambda _kind, _topic, call, _qos: setattr(self, "receive", call)
         node.create_publisher = lambda _kind, topic, _qos: types.SimpleNamespace(
             publish=self.sent.setdefault(topic, []).append)
         node.create_timer = lambda period, call: self.timers.append([0.0, period, call])
@@ -74,6 +95,9 @@ class RosStandIn:
         return node
 
     def spin(self, _node):
+        if self.script:
+            node_timer = self.script(self)
+            self.timers.append([0.0, 0.04, lambda: next(node_timer, None)])
         end = time.monotonic() + self.seconds
         while (now := time.monotonic()) < end:
             for timer in self.timers:
@@ -175,10 +199,10 @@ class SnapperLink(unittest.TestCase):
         self.assertGreater(pose.y_m, 0.0)
         self.assertAlmostEqual(pose.x_m, math.sin(pose.yaw_rad), delta=0.12)
 
-    def consumer(self, device, seconds, **extra):
-        ros = RosStandIn(seconds)
+    def consumer(self, device, seconds, script=None, **extra):
+        ros = RosStandIn(seconds, script)
         environment = {
-            "KIRRA_DRIVE_MODE": "r2cp", "KIRRA_GOVERNOR_VK_HEX": GOVERNOR, "KIRRA_PROFILE_DIGEST": "ab" * 32,
+            "KIRRA_DRIVE_MODE": "r2cp", "KIRRA_GOVERNOR_VK_HEX": GOVERNOR, "KIRRA_PROFILE_DIGEST": PROFILE,
             "KIRRA_FRESHNESS_WINDOW_MS": "500", "KIRRA_CONTROL_PERIOD_MS": "50", "KIRRA_MISSED_PERIODS": "3",
             "KIRRA_STOP_DECEL_MPS2": "1.0", "KIRRA_DEMO_VX_MAX": "0.3", "KIRRA_DEMO_VZ_MAX": "0.5",
             "KIRRA_MOTOR_PORT": device, "KIRRA_CONSUMER_LIB": str(LIBRARY),
@@ -222,6 +246,61 @@ class SnapperLink(unittest.TestCase):
     def test_the_consumer_reports_nothing_unless_asked(self):
         _, device = self.board()
         self.assertEqual(set(self.consumer(device, 0.3)), {"/kirra/consumer_epoch"})
+
+    def drive_with_releases(self, seconds, script):
+        """Run the whole consumer on signed releases. Returns the board's changes of state."""
+        child, device = self.board()
+        rows = []
+        reader = threading.Thread(target=lambda: rows.extend(
+            (time.monotonic(), int(line.split()[1]), not line.endswith("left 0 right 0\n"))
+            for line in child.stdout))
+        marks = {}
+
+        def steps(ros):
+            for action in script:
+                if isinstance(action, str):
+                    marks[action] = time.monotonic()
+                    if action == "stop":
+                        child.stdin.write("stop\n")
+                        child.stdin.flush()
+                elif action is not None:
+                    ros.release(action)
+                yield
+
+        reader.start()
+        self.consumer(device, seconds, steps, KIRRA_GOVERNOR_VK_HEX=mint("pubkey"))
+        child.kill()
+        reader.join(5)
+        return rows, marks
+
+    def test_a_release_arms_an_idle_board_again(self):
+        # Silence, zero releases, driving, a pause, then driving again (40 ms a step).
+        rows, at = self.drive_with_releases(
+            4.0, [*[None] * 10, "zero", *[0.0] * 5, "drive", *[0.2] * 15, "pause", *[None] * 35,
+                  "again", *[0.2] * 15])
+        self.assertEqual(set(at), {"zero", "drive", "pause", "again"}, "the script must finish")
+
+        def seen(start, end):
+            return {(state, moving) for when, state, moving in rows if at[start] <= when < end}
+
+        idle = [state for when, state, _ in rows if when < at["zero"]]
+        self.assertEqual(idle[-1], 2, "the arming check at startup has lapsed")
+        self.assertNotIn(4, {s for s, _ in seen("zero", at["drive"])}, "a stop does not arm")
+        self.assertIn((4, True), seen("drive", at["pause"]))
+        # Once it is idle, the slow-down ramp must not arm it again.
+        paused = [state for when, state, _ in rows if at["pause"] <= when < at["again"]]
+        self.assertEqual(paused[-1], 2)
+        self.assertNotIn(3, paused)
+        self.assertIn((4, True), seen("again", math.inf))
+
+    def test_a_release_never_arms_after_the_stop_key(self):
+        rows, at = self.drive_with_releases(
+            2.5, [*[None] * 10, "drive", *[0.2] * 12, "stop", *[0.2] * 15, "end"])
+        self.assertIn("end", at, "the script must finish")
+        self.assertIn((4, True), {(s, m) for when, s, m in rows if when < at["stop"]})
+        self.assertEqual(rows[-1][1:], (6, False), "stopped, with the fault latched")
+        latched = next(i for i, row in enumerate(rows) if row[1] == 6)
+        self.assertEqual({state for _, state, _ in rows[latched:]}, {6})
 
     def test_a_board_that_goes_quiet_is_not_shown_as_live(self):
         report = {"age_ms": 5, "time_us": 1, "boot": 7, "attempt": 1, "faults": [], "battery_v": 12.0,

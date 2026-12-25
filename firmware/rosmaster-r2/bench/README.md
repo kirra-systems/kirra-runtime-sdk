@@ -46,7 +46,14 @@ There is no current sensing. The stop key works through the firmware and does no
 cut motor power, so keep a hand on the power switch.
 
 Status: host-tested, and the linked image has been run on an emulated Cortex-M3.
-It has **not** run on a board. The emulator cannot show that the pins are right.
+It ran on the board on 2026-12-25: `snapper_bench_drive` 0.1.0, confirmed by the
+authenticated handshake, SHA-256
+`e8e34c7fd239b7c4d19b76a2b5bb7c3232962cb6ed32b618e3a506fe13b74152`.
+
+Steps 1, 1b and 2b below are done, except that the battery reading (12.02 to 12.06 V)
+has not been checked against a multimeter. No motor or servo pulse was commanded. Step 2
+and steps 3 onward are **not** done, and the emulator cannot show that the motor and
+servo pins are right.
 
 ### Before the first pulse
 
@@ -72,10 +79,10 @@ python3 drive_bench.py motor M1 200 --ms 1000 --sha256 DIGEST --provision RECORD
 
 | Step | Connected | Command | Write down |
 |---|---|---|---|
-| 1 | nothing | `identify` | Boot number. Battery voltage next to a multimeter reading. Motion sensor `running`, and which axis reads about 9.8 with the robot level. |
-| 1b | nothing | press the stop key, then `identify` | Stop key reads `pressed`. Press RESET: it reads `not pressed` again. |
+| 1 | nothing | `identify` | Boot number. Battery voltage next to a multimeter reading. Motion sensor `running`, and which axis reads about 9.8 with the robot level. **Done 2026-12-25, except the multimeter check: the board read 12.02 to 12.06 V.** |
+| 1b | nothing | press the stop key, then `identify` | Stop key reads `pressed`. Press RESET: it reads `not pressed` again. **Done 2026-12-25: it latches until RESET.** |
 | 2 | nothing | `motor M1 200`, `motor M1 -200`, then M4 | Meter or scope on each motor connector: only that motor shows voltage, and its polarity. |
-| 2b | M1, M4 and steering | `identify`, 10 forward turns of the left wheel by hand, `identify`, the same for the right, `identify` | Which count moves, its sign, and the difference (about 8,360 expected). The wheel sensors are expected to share the motor plugs, so this cannot be done unplugged. |
+| 2b | M1, M4 and steering | `identify`, 10 forward turns of the left wheel by hand, `identify`, the same for the right, `identify` | Which count moves, its sign, and the difference. **Done 2026-12-25: left is M1, +8251; right is M4, +8237.** 836 per turn would give 8,360, so 836 is unconfirmed. The wheel sensors are expected to share the motor plugs, so this cannot be done unplugged. |
 | 3 | as in 2b | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
 | 4 | as in 2b | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
 | 5 | as in 2b | `servo S1 1500`, then `servo S1 1600` | That S1 moves it, and which way. The stock firmware's center is about 1490. If nothing moves, stop: the plug is not on S1. |

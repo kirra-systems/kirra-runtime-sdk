@@ -1095,6 +1095,7 @@ jobs:
         # The firmware's own handshake, control loop and safety manager on a pty.
         run: |
           cargo build -p kirra-consumer-ffi --locked
+          cargo build -p kirra-release-token --bin kirra_ros_release_mint --locked
           cargo test -p kirra-r2cp --locked --test secure_board
           python3 robot/snapper_link_test.py
 

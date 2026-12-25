@@ -121,12 +121,16 @@ class Ack:
     `result` and `safety_state` are DIAGNOSTICS. Their values are bound in
     PROTOCOL.md §COMMAND_ACK, but they are interpreted in Rust, and this layer
     must not grow a second opinion about what a code means.
+
+    `can_arm` is that interpretation for one question: the command was refused only
+    because the board is idle, with no fault, so `activate()` may be tried.
     """
 
     accepted: bool
     safety_state: int
     result: int
     timed_out: bool
+    can_arm: bool = False
 
 
 class _PeerInfoStruct(ctypes.Structure):
@@ -146,6 +150,7 @@ class _AckStruct(ctypes.Structure):
         ("safety_state", ctypes.c_uint8),
         ("result", ctypes.c_uint16),
         ("timed_out", ctypes.c_uint8),
+        ("can_arm", ctypes.c_uint8),
     ]
 
 
@@ -300,6 +305,7 @@ class R2cpLink:
             safety_state=int(out.safety_state),
             result=int(out.result),
             timed_out=bool(out.timed_out),
+            can_arm=bool(out.can_arm),
         )
 
     def send_stop(self, valid_for_us: int, source_time_us: int) -> bool:
