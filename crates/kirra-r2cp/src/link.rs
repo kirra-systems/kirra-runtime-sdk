@@ -190,7 +190,6 @@ pub struct SerialLink {
     /// sensor has no reading.
     imu: Option<(ImuReading, u64)>,
     board: Option<Board>,
-    opened: Instant,
 }
 
 /// A received run of bytes between delimiters.
@@ -236,7 +235,6 @@ impl SerialLink {
             robot_state: None,
             imu: None,
             board: None,
-            opened: Instant::now(),
         };
 
         // Exclusivity is claimed HERE — after the descriptor exists and the
@@ -314,7 +312,7 @@ impl SerialLink {
     pub fn send(&mut self, mut frame: Frame) -> io::Result<u32> {
         let seq = self.take_sequence();
         frame.sequence = seq;
-        let now_us = self.now_us();
+        let now_us = monotonic_us()?;
         let bytes = match &self.session {
             Some(session) => session.seal(frame, now_us),
             None => encode(&frame),
@@ -323,11 +321,6 @@ impl SerialLink {
         self.port.write_all(&bytes)?;
         self.port.flush()?;
         Ok(seq)
-    }
-
-    /// Microseconds on this end's monotonic clock.
-    fn now_us(&self) -> u64 {
-        u64::try_from(self.opened.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 
     /// Wait until `deadline` for bytes. `None` means nothing arrived or the
@@ -362,8 +355,8 @@ impl SerialLink {
     }
 
     /// Decode one candidate. ROBOT_STATE is kept for [`Self::robot_state`].
-    fn absorb(&mut self, candidate: &[u8], out: &mut Received) {
-        let now_us = self.now_us();
+    fn absorb(&mut self, candidate: &[u8], out: &mut Received) -> io::Result<()> {
+        let now_us = monotonic_us()?;
         let decoded = match &mut self.session {
             Some(session) => session.open(candidate, now_us),
             None => decode(candidate).ok(),
@@ -376,7 +369,7 @@ impl SerialLink {
                     consecutive: self.consecutive_undecodable,
                 });
             }
-            return;
+            return Ok(());
         };
         // A good frame proves the ends still agree on where frames begin, so
         // the streak is sustained failure, not a lifetime total.
@@ -385,13 +378,14 @@ impl SerialLink {
             if let Some(state) = RobotState::parse(&frame.payload) {
                 self.robot_state = Some((state, frame.source_time_us, Instant::now()));
             }
-            return;
+            return Ok(());
         }
         if self.session.is_some() && frame.message_type == MessageType::Imu {
             self.imu = ImuReading::parse(&frame.payload).map(|imu| (imu, frame.source_time_us));
-            return;
+            return Ok(());
         }
         out.frames.push(frame);
+        Ok(())
     }
 
     /// Take in everything that has already arrived, without waiting. Reports pile
@@ -407,7 +401,7 @@ impl SerialLink {
             };
             let mut dropped = Received::default();
             for candidate in &candidates {
-                self.absorb(candidate, &mut dropped);
+                self.absorb(candidate, &mut dropped)?;
             }
         }
         Ok(())
@@ -446,7 +440,7 @@ impl SerialLink {
                 break;
             };
             for candidate in &candidates {
-                self.absorb(candidate, &mut out);
+                self.absorb(candidate, &mut out)?;
             }
             if !out.frames.is_empty() {
                 break;
@@ -564,7 +558,7 @@ impl SerialLink {
             };
             let mut got = Received::default();
             for candidate in &candidates {
-                self.absorb(candidate, &mut got);
+                self.absorb(candidate, &mut got)?;
             }
             if let Some(ack) = got
                 .frames
@@ -634,7 +628,7 @@ impl SerialLink {
                 return Err(LinkError::Secure(SecureError::NoReports));
             };
             for candidate in &candidates {
-                self.absorb(candidate, &mut Received::default());
+                self.absorb(candidate, &mut Received::default())?;
             }
         }
         self.peer = Some(Peer {
@@ -650,8 +644,10 @@ impl SerialLink {
     /// values the governor already released — this transports them, it does
     /// not decide them.
     ///
-    /// In an authenticated session `source_time_us` is replaced by the board's
-    /// own time for now, which is what the board measures the command's age by.
+    /// `source_time_us` is when the command was made, on the system's monotonic
+    /// clock; zero means now. An authenticated session converts it to the board's
+    /// own time, which the board measures the command's age by. To send a command
+    /// again, pass its first time again.
     ///
     /// # Errors
     /// [`LinkError::NotHandshaken`] before a handshake; link failures.
@@ -720,6 +716,13 @@ const STOP: MotionCommand = MotionCommand {
     jerk_limit_mps3: 0.0,
     mode: MODE_STOP,
 };
+
+/// Microseconds on the system's monotonic clock, the one a caller's
+/// `source_time_us` is read from.
+fn monotonic_us() -> io::Result<u64> {
+    let now = nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC)?;
+    u64::try_from(Duration::from(now).as_micros()).map_err(io::Error::other)
+}
 
 fn fresh_nonce() -> io::Result<[u8; 16]> {
     let mut nonce = [0u8; 16];

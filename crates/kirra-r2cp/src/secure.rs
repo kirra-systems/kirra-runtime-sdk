@@ -266,15 +266,23 @@ impl Session {
 
     /// Encode a command and stamp it with the board time at which it was made.
     ///
+    /// `frame.source_time_us` says when that was, on the clock of `now_us`. Zero, or
+    /// a time still to come, means now. Sending a command again with its first time
+    /// therefore does not make it any younger.
+    ///
     /// The board refuses a command from its future or too far in its past, so a
     /// command that a buffer held back is refused instead of obeyed late.
     ///
     /// # Errors
     /// As [`encode_authenticated`].
     pub fn seal(&self, mut frame: Frame, now_us: u64) -> Result<Vec<u8>, DecodeError> {
+        let made_us = match frame.source_time_us {
+            0 => now_us,
+            made => made.min(now_us),
+        };
         frame.source_time_us = self
             .offset_at(now_us)
-            .and_then(|offset| u64::try_from(signed(now_us) + offset).ok())
+            .and_then(|offset| u64::try_from(signed(made_us) + offset).ok())
             .unwrap_or(0);
         encode_authenticated(&frame, &self.up)
     }
@@ -316,8 +324,12 @@ mod tests {
     }
 
     fn stamp(session: &Session, now: u64) -> u64 {
+        stamp_made(session, 0, now)
+    }
+
+    fn stamp_made(session: &Session, made: u64, now: u64) -> u64 {
         let mut wire = session
-            .seal(Frame::new(MessageType::Arm, 3, 77), now)
+            .seal(Frame::new(MessageType::Arm, 3, made), now)
             .unwrap();
         wire.pop();
         decode_authenticated(&wire, &[1; 32])
@@ -357,6 +369,18 @@ mod tests {
             slow.open(&report(3 + i as u32, 1 + now / 100 * 99), now);
             assert!(stamp(&slow, now + 900_000) <= 1 + (now + 900_000) / 100 * 99);
         }
+    }
+
+    #[test]
+    fn a_command_sent_again_keeps_its_age() {
+        let mut s = session();
+        s.open(&report(3, 1_000_000), 5_000_000).unwrap();
+        assert_eq!(stamp_made(&s, 5_000_000, 5_000_000), 1_000_000);
+        // 100 ms later the same command is still from then, less the 2% margin.
+        assert_eq!(stamp_made(&s, 5_000_000, 5_100_000), 998_000);
+        // A time still to come counts as now; one before the board's start is refused.
+        assert_eq!(stamp_made(&s, 9_000_000, 5_000_000), 1_000_000);
+        assert_eq!(stamp_made(&s, 1, 5_000_000), 0);
     }
 
     #[test]

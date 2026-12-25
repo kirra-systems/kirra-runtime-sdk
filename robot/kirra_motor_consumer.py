@@ -839,6 +839,7 @@ def main() -> int:
             return 2
 
     stopping = False  # set by the first safe_stop; the board is not re-armed after it
+    standing = False  # r2cp: the board said it was idle and has accepted no release since
 
     def safe_stop() -> None:
         # SS-002 shutdown guarantee: command zero, best-effort, idempotent.
@@ -884,7 +885,7 @@ def main() -> int:
     def actuate(linear: float, angular: float, released: bool = False) -> None:
         # `released` marks a frame the verify core just released, as opposed to the
         # liveness clock's slow-down ramp. Only r2cp mode looks at it.
-        nonlocal cl_debug_ctr, last_delta_rad
+        nonlocal cl_debug_ctr, last_delta_rad, standing
         if rx_debug:
             # Reaching here means the core RELEASED — a refusal never calls
             # actuate. This is the release boundary, not a decision point.
@@ -901,8 +902,10 @@ def main() -> int:
             # Curvature from angular/linear: at a standstill there is no
             # kinematic curvature to express, so a stop carries zero rather
             # than an infinity the peer would refuse as non-finite.
+            if standing and not released:
+                linear = angular = 0.0  # nothing to slow down; the ramp must not start it
             curvature = (angular / linear) if abs(linear) > 1e-6 else 0.0
-            valid_for_us = max(control_period_ms * missed_periods, 20) * 1000
+            made_us = _now_us()
 
             def send():
                 return r2cp_link.command(
@@ -910,14 +913,14 @@ def main() -> int:
                     curvature_per_m=curvature,
                     acceleration_limit_mps2=stop_decel_mps2,
                     jerk_limit_mps3=0.0,
-                    valid_for_us=valid_for_us,
+                    valid_for_us=max(control_period_ms * missed_periods, 20) * 1000,
                     command_id=_next_command_id(),
-                    source_time_us=_now_us(),
+                    source_time_us=made_us,  # also when sent again: the board judges its age
                     timeout_ms=r2cp_command_timeout_ms,
                 )
 
-            began_us = _now_us()
             ack = send()
+            standing = standing or ack.can_arm
             if (ack.can_arm and released and abs(linear) > 1e-6 and not stopping):
                 # The board goes idle whenever commands pause, and always between
                 # the arming check at startup and the first release. Arm it again
@@ -928,10 +931,12 @@ def main() -> int:
                 except r2cp_mod.R2cpError as e:
                     print(f"R2CP board would not arm again: {e}", file=sys.stderr)
                     return
-                if stopping or _now_us() - began_us > valid_for_us:
-                    return  # too old to act on now; the next release drives
-                ack = send()
-            if not ack.accepted:
+                if stopping:
+                    return
+                ack = send()  # refused if arming took too long; the next release drives
+            if ack.accepted:
+                standing = standing and not released
+            else:
                 # A refusal is an expected operating condition (faulted, stale,
                 # replayed), not a link fault: surfaced, never worked around.
                 print(f"R2CP command refused: result={ack.result} "

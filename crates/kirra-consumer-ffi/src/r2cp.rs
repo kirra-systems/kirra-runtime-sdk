@@ -458,6 +458,10 @@ pub unsafe extern "C" fn kirra_r2cp_peer_info(
 /// them, it does not decide them. Nothing here clamps, and nothing here is a
 /// safety authority.
 ///
+/// `source_time_us` is when the command was made, on the system's monotonic clock
+/// (zero means now). To send a command again, pass its first time again: the board
+/// refuses it once it is too old.
+///
 /// # Safety
 /// `h` is a live handle; `out` points to a writable [`KirraR2cpAck`].
 #[no_mangle]

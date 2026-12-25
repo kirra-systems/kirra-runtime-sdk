@@ -302,6 +302,34 @@ class SnapperLink(unittest.TestCase):
         latched = next(i for i, row in enumerate(rows) if row[1] == 6)
         self.assertEqual({state for _, state, _ in rows[latched:]}, {6})
 
+    def test_a_release_too_old_after_arming_is_refused(self):
+        # Arming succeeds, but only after the board's 100 ms limit on a command's age.
+        arm, send, sent = kirra_r2cp.R2cpLink.activate, kirra_r2cp.R2cpLink.command, []
+
+        def slow_arm(link, timeout_ms):
+            time.sleep(0.12)
+            arm(link, timeout_ms)
+            sent.append("armed")
+
+        def keep(link, **command):
+            ack = send(link, **command)
+            sent.append((command["source_time_us"], ack))
+            return ack
+
+        with patch.object(kirra_r2cp.R2cpLink, "activate", slow_arm), \
+                patch.object(kirra_r2cp.R2cpLink, "command", keep):
+            rows, _ = self.drive_with_releases(1.5, [*[None] * 10, 0.2])
+        first = next(i for i, item in enumerate(sent) if item != "armed")
+        (made, refused), armed, (made_again, again) = sent[first:first + 3]
+        self.assertTrue(refused.can_arm)
+        self.assertEqual(armed, "armed")
+        self.assertEqual(made_again, made, "sent again with its first time")
+        self.assertEqual((again.accepted, again.result), (False, 2), "stale")
+        self.assertIn(4, {state for _, state, _ in rows}, "the board was ready to drive")
+        # Nor may the slow-down ramp that follows start a robot that was standing.
+        self.assertTrue(any(item != "armed" and item[1].accepted for item in sent[first + 3:]))
+        self.assertFalse(any(moving for _, _, moving in rows), "it never moved")
+
     def test_a_board_that_goes_quiet_is_not_shown_as_live(self):
         report = {"age_ms": 5, "time_us": 1, "boot": 7, "attempt": 1, "faults": [], "battery_v": 12.0,
                   "state": "active", "actuation_locked": False, "speed_mps": 0.1}

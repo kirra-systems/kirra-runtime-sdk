@@ -286,6 +286,9 @@ class R2cpLink:
         `Ack` with `accepted=False` rather than an exception, because a peer
         refusing a command is an expected operating condition (disarmed,
         stale, replayed) and not a link failure.
+
+        `source_time_us` is when the command was made (`time.monotonic_ns() // 1000`).
+        To send it again, pass the first time again, so its real age counts.
         """
         out = _AckStruct()
         self._lib.kirra_r2cp_command(

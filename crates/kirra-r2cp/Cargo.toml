@@ -19,7 +19,7 @@ secure = ["dep:hmac", "dep:sha2"]
 [dependencies]
 hmac = { version = "0.13", optional = true }
 sha2 = { version = "0.11", optional = true }
-nix = { version = "0.31.3", features = ["term", "poll"], optional = true }
+nix = { version = "0.31.3", features = ["term", "poll", "time"], optional = true }
 
 [dev-dependencies]
 # The tests act as the BRIDGE: they open the PTY's device path and need the same

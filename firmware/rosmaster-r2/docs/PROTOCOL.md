@@ -112,7 +112,8 @@ estimates it: the time in the latest board frame plus the host time since that f
 arrived. The board answers `stale` to a command from its future, or one older than
 the smaller of `valid_for_us` and its command timeout (ARM and ACTIVATE: one second). The estimate must therefore never run ahead. A frame can only arrive late,
 and the host subtracts 2% of the time since the frame because the board's oscillator
-is off by up to 1%. DISARM is never stale.
+is off by up to 1%. DISARM is never stale. A command that is sent again keeps the time
+it was first made, so the board judges its real age.
 
 **Arming order.** ARM, then a HOLD_ZERO command, then ACTIVATE. The board answers a
 motion command `disarmed` while it is not active. It keeps the command only as proof

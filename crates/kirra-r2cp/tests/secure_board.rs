@@ -178,6 +178,25 @@ fn arms_drives_and_stops_when_commands_stop() {
 }
 
 #[test]
+fn a_command_sent_again_too_late_is_refused() {
+    let Some(program) = simulator() else { return };
+    let board = Board::start(program, &[]);
+    let mut link = board.connect();
+    let now = nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).unwrap();
+    let made = Duration::from(now).as_micros() as u64;
+    std::thread::sleep(Duration::from_millis(120));
+    link.arm_and_activate(500).unwrap(); // the board is ready, the command is too old
+    let seq = link.send_motion(&track(0.3), made).unwrap();
+    let ack = link.await_ack(seq, 500).unwrap().unwrap();
+    assert_eq!(ack_result(&ack), Some(2), "stale");
+    assert_eq!(
+        command(&mut link, 0.3),
+        Some(0),
+        "a new command still drives"
+    );
+}
+
+#[test]
 fn unread_reports_do_not_upset_the_clock() {
     let Some(program) = simulator() else { return };
     let board = Board::start(program, &[]);
