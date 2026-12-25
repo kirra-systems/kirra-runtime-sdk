@@ -43,6 +43,10 @@ constexpr double kTwoPi = 6.283185307179586;
     return value;
 }
 
+[[nodiscard]] bool usable_limit(const float limit, const float minimum) noexcept {
+    return std::isfinite(limit) && (limit == 0.0F || limit >= minimum);
+}
+
 [[nodiscard]] kinematics::VehicleGeometry geometry_from(
     const PlatformConfiguration& configuration) noexcept {
     kinematics::VehicleGeometry geometry{};
@@ -98,8 +102,8 @@ bool decode_motion_command(const protocol::Frame& frame, MotionCommand& out) noe
     decoded.mode = static_cast<MotionMode>(raw_mode);
     if (!std::isfinite(decoded.velocity_mps) ||
         !std::isfinite(decoded.curvature_per_m) ||
-        !std::isfinite(decoded.acceleration_limit_mps2) ||
-        !std::isfinite(decoded.jerk_limit_mps3)) {
+        !usable_limit(decoded.acceleration_limit_mps2, kMinimumAccelerationLimitMps2) ||
+        !usable_limit(decoded.jerk_limit_mps3, kMinimumJerkLimitMps3)) {
         return false;
     }
     out = decoded;
@@ -460,6 +464,7 @@ void Application::actuate(const WheelSpeeds& speeds, const double dt_s) noexcept
     kinematics::BodyCommand requested{};
     requested.longitudinal_velocity_mps = 0.0;
     requested.yaw_rate_rad_s = 0.0;
+    control::RequestedLimits limits{};
     if (safety_.motion_permitted() && command_fresh() &&
         command_.mode == MotionMode::track) {
         const double asked = static_cast<double>(command_.velocity_mps);
@@ -467,13 +472,20 @@ void Application::actuate(const WheelSpeeds& speeds, const double dt_s) noexcept
         const double curvature = static_cast<double>(command_.curvature_per_m);
         requested.longitudinal_velocity_mps = velocity;
         requested.yaw_rate_rad_s = velocity * curvature;
+        if (command_.acceleration_limit_mps2 > 0.0F) {
+            limits.acceleration_mps2 = static_cast<double>(command_.acceleration_limit_mps2);
+        }
+        if (command_.jerk_limit_mps3 > 0.0F) {
+            limits.jerk_mps3 = static_cast<double>(command_.jerk_limit_mps3);
+        }
     }
     // Every other reachable state (armed hold, controlled-stop deceleration,
     // STOP/HOLD_ZERO, or a stale command) drives the requested body command to
     // zero so the jerk-limited controller decelerates to rest under speed
-    // control, on the steering angle it had.
+    // control, on the steering angle it had. Only a fresh TRACK command brings limits
+    // of its own, so none of those stops can be softened.
     const control::MotionOutput output =
-        controller_.update(requested, speeds.left_mps, speeds.right_mps, dt_s);
+        controller_.update(requested, speeds.left_mps, speeds.right_mps, dt_s, limits);
     apply_output(output);
     bridge_disabled_ = false;
 }

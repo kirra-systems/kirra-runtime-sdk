@@ -182,6 +182,14 @@ Command acceleration and jerk may only tighten the calibrated MCU envelope:
 `effective = min(valid_positive_command_limit, calibrated_hard_limit)`. They
 can never raise a hard limit.
 
+- Zero means the calibrated limit. A negative limit, or one gentler than 0.1 m/s² or
+  1.0 m/s³, is `invalid`: with less, a dead wheel encoder could go unnoticed.
+- The acceleration limit applies to speeding up and slowing down of a TRACK command,
+  also to a TRACK of zero speed. STOP, HOLD_ZERO, DISARM, a timeout and the end of a
+  session always slow down at the calibrated deceleration.
+- The jerk limit applies while acceleration builds up. Easing off uses the calibrated
+  jerk, so a gentle command does not keep speeding up after it asks for less.
+
 ARM, ACTIVATE, DISARM and ACKNOWLEDGE_FAULT carry a session epoch, request ID and
 authorization tag. They invoke only legal local state transitions; DISARM from
 Active requests controlled stop rather than jumping to Standby. A self-test or

@@ -59,9 +59,15 @@ struct MotionCommand {
 // Minimum decoded (tag-stripped) MOTION_COMMAND payload length in bytes.
 inline constexpr std::size_t kMotionCommandPayloadBytes = 28U;
 
+// The gentlest limits a command may ask for; zero means the calibrated ones. With less,
+// a wheel starts too slowly for safety::WheelMonitor to find every bad encoder
+// (simulation/wheel_monitor_sim.cpp).
+inline constexpr float kMinimumAccelerationLimitMps2 = 0.1F;
+inline constexpr float kMinimumJerkLimitMps3 = 1.0F;
+
 // Faithfully decode a verified MOTION_COMMAND frame. Returns false (leaving
 // `out` untouched) for a wrong message type, a short payload, an unknown mode
-// byte, or a non-finite scalar — fail-closed: a frame that cannot be decoded
+// byte, a non-finite scalar, or a limit that is negative or too gentle — fail-closed: a frame that cannot be decoded
 // exactly is never turned into motion.
 [[nodiscard]] bool decode_motion_command(const protocol::Frame& frame,
                                          MotionCommand& out) noexcept;

@@ -7,10 +7,11 @@
 // steering angle, drive and fault below is tried. Gains that the calibration check
 // refuses are left out, since the board would not arm.
 //
-//   r2_wheel_monitor_sim [--quick | START_ERROR]
+//   r2_wheel_monitor_sim [--quick | START_ERROR [ACCELERATION JERK]]
 //
 // START_ERROR is how many points more effort a wheel really needs to start than its
-// calibration says. Exit code 1 on a missed fault or a false trip.
+// calibration says. ACCELERATION and JERK are the limits each command asks for; without
+// them several are tried. Exit code 1 on a missed fault or a false trip.
 
 #include "r2/application/configuration.hpp"
 #include "r2/safety/wheel_monitor.hpp"
@@ -22,6 +23,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <vector>
 
 namespace {
 
@@ -31,6 +34,10 @@ using r2::safety::WheelMonitor;
 constexpr double kDt = 0.01;
 constexpr double kMetresPerCount = 0.209466 / 825.0;
 constexpr int kCycles = 400;
+// Each command's own limits, down to the gentlest the board accepts.
+constexpr double kNone = std::numeric_limits<double>::infinity();
+constexpr std::array<r2::control::RequestedLimits, 4U> kAsked{
+    {{kNone, kNone}, {0.1, kNone}, {kNone, 1.0}, {0.1, 1.0}}};
 
 struct Motor {
     double slope;   // counts per second for each point of effort
@@ -115,7 +122,7 @@ struct Outcome {
 
 Outcome run(const PlatformConfiguration& platform, const std::array<Motor, 2U>& motors,
             const Case& what, const double speed, const double curvature, const int drive,
-            const double broken_from) {
+            const double broken_from, const r2::control::RequestedLimits& limits) {
     r2::control::MotionController controller{
         {static_cast<double>(platform.wheelbase_m), static_cast<double>(platform.rear_track_m),
          static_cast<double>(platform.wheel_radius_m),
@@ -146,7 +153,7 @@ Outcome run(const PlatformConfiguration& platform, const std::array<Motor, 2U>& 
         const double asked = command(drive, speed, now);
         const auto output = controller.update({asked, asked * curvature},
                                               left_counts * kMetresPerCount / kDt,
-                                              right_counts * kMetresPerCount / kDt, kDt);
+                                              right_counts * kMetresPerCount / kDt, kDt, limits);
         left_counts = left_encoder.read(left.turn(output.left_motor_command), broken);
         right_counts = right_encoder.read(right.turn(output.right_motor_command), broken);
         if (!monitor.update({output.left_motor_command, output.left_target_mps, left_counts},
@@ -177,91 +184,98 @@ int main(const int argc, char** argv) {
         {"left flickering", Fault::flicker, Fault::none, false},
         {"right flickering", Fault::none, Fault::flicker, false},
     }};
+    std::vector<r2::control::RequestedLimits> asked{kAsked.begin(), kAsked.end()};
+    if (argc > 3) {
+        asked = {{std::atof(argv[2]), std::atof(argv[3])}};
+    }
     // Broken from the start, or while driving at 1.0 s.
     std::array<std::array<Tally, 2U>, 9U> tally{};
     int settings = 0;
     int refused = 0;
     int shown = 0;
     int number = 0;
-    for (const double load : {0.0, 5.0, 10.0, 15.0, 20.0}) {
-        for (const double lag : {0.05, 0.1, 0.2}) {
-            for (const double p : {0.3, 0.7, 1.5, 3.0}) {
-                for (const double i : {0.5, 2.0, 5.0, 10.0}) {
-                    for (const double ff : {0.0, 0.69}) {
-                        for (const double acceleration : {0.3, 1.0, 2.0}) {
-                            if (quick && number++ % 7 != 0) {
-                                continue;
-                            }
-                            const std::array<Motor, 2U> motors{
-                                {{62.6, 10.1 + load + start_error, 12.0 + load + start_error,
-                                  lag},
-                                 {76.3, 3.8 + load + start_error, 6.0 + load + start_error,
-                                  lag}}};
-                            PlatformConfiguration platform{};
-                            platform.calibrated = true;
-                            platform.wheelbase_m = 0.2354F;
-                            platform.rear_track_m = 0.1911F;
-                            platform.wheel_radius_m = 0.0333375F;
-                            platform.maximum_steering_angle_rad = 0.68F;
-                            platform.maximum_speed_mps = 0.5F;
-                            platform.maximum_acceleration_mps2 = static_cast<float>(acceleration);
-                            platform.maximum_deceleration_mps2 = static_cast<float>(acceleration);
-                            platform.maximum_jerk_mps3 = static_cast<float>(acceleration * 8.0);
-                            platform.maximum_steering_rate_rad_s = 3.0F;
-                            platform.battery_divider_ratio = 4.03F;
-                            platform.servo_minimum_us = 1'000U;
-                            platform.servo_center_us = 1'500U;
-                            platform.servo_maximum_us = 2'000U;
-                            platform.left_encoder_counts_per_revolution = 825U;
-                            platform.right_encoder_counts_per_revolution = 825U;
-                            platform.wheel_gains.left = platform.wheel_gains.right = {p, i, 0.0, ff,
-                                                                                      5.0};
-                            platform.left_starting_effort =
-                                static_cast<float>((motors[0U].start - start_error) / 100.0);
-                            platform.right_starting_effort =
-                                static_cast<float>((motors[1U].start - start_error) / 100.0);
-                            ++settings;
-                            if (!r2::application::detects_stagnant_wheels(platform)) {
-                                ++refused;
-                                continue;
-                            }
-                            for (const double speed : {0.05, 0.1, 0.2, 0.3, 0.5, -0.05, -0.2}) {
-                                for (const double curvature : {0.0, 3.43, -3.43}) {
-                                    for (int drive = 0; drive < 4; ++drive) {
-                                        for (std::size_t c = 0U; c < cases.size(); ++c) {
-                                            for (std::size_t late = 0U; late < 2U; ++late) {
-                                                if (cases[c].false_trip && late == 1U) {
-                                                    continue;
-                                                }
-                                                const Outcome outcome =
-                                                    run(platform, motors, cases[c], speed,
-                                                        curvature, drive, late == 0U ? 0.0 : 1.0);
-                                                Tally& t = tally[c][late];
-                                                ++t.runs;
-                                                const bool tripped = outcome.trip_s >= 0.0;
-                                                if (tripped == cases[c].false_trip) {
-                                                    ++t.wrong;
-                                                    if (shown++ < 12) {
-                                                        std::printf(
-                                                            "  wrong: %s late=%zu load %.0f lag "
-                                                            "%.2f P %.1f I %.1f FF %.2f A %.1f "
-                                                            "speed %.2f curve %.1f drive %d at "
-                                                            "%.2f\n",
-                                                            cases[c].name, late, load, lag, p, i,
-                                                            ff, acceleration, speed, curvature,
-                                                            drive, outcome.trip_s);
+    for (const r2::control::RequestedLimits limits : asked) {
+        for (const double load : {0.0, 5.0, 10.0, 15.0, 20.0}) {
+            for (const double lag : {0.05, 0.1, 0.2}) {
+                for (const double p : {0.3, 0.7, 1.5, 3.0}) {
+                    for (const double i : {0.5, 2.0, 5.0, 10.0}) {
+                        for (const double ff : {0.0, 0.69}) {
+                            for (const double acceleration : {0.3, 1.0, 2.0}) {
+                                if (quick && number++ % 29 != 0) {
+                                    continue;
+                                }
+                                const std::array<Motor, 2U> motors{
+                                    {{62.6, 10.1 + load + start_error, 12.0 + load + start_error,
+                                      lag},
+                                     {76.3, 3.8 + load + start_error, 6.0 + load + start_error,
+                                      lag}}};
+                                PlatformConfiguration platform{};
+                                platform.calibrated = true;
+                                platform.wheelbase_m = 0.2354F;
+                                platform.rear_track_m = 0.1911F;
+                                platform.wheel_radius_m = 0.0333375F;
+                                platform.maximum_steering_angle_rad = 0.68F;
+                                platform.maximum_speed_mps = 0.5F;
+                                platform.maximum_acceleration_mps2 = static_cast<float>(acceleration);
+                                platform.maximum_deceleration_mps2 = static_cast<float>(acceleration);
+                                platform.maximum_jerk_mps3 = static_cast<float>(acceleration * 8.0);
+                                platform.maximum_steering_rate_rad_s = 3.0F;
+                                platform.battery_divider_ratio = 4.03F;
+                                platform.servo_minimum_us = 1'000U;
+                                platform.servo_center_us = 1'500U;
+                                platform.servo_maximum_us = 2'000U;
+                                platform.left_encoder_counts_per_revolution = 825U;
+                                platform.right_encoder_counts_per_revolution = 825U;
+                                platform.wheel_gains.left = platform.wheel_gains.right = {p, i, 0.0, ff,
+                                                                                          5.0};
+                                platform.left_starting_effort =
+                                    static_cast<float>((motors[0U].start - start_error) / 100.0);
+                                platform.right_starting_effort =
+                                    static_cast<float>((motors[1U].start - start_error) / 100.0);
+                                ++settings;
+                                if (!r2::application::detects_stagnant_wheels(platform)) {
+                                    ++refused;
+                                    continue;
+                                }
+                                for (const double speed : {0.05, 0.1, 0.2, 0.3, 0.5, -0.05, -0.2}) {
+                                    for (const double curvature : {0.0, 3.43, -3.43}) {
+                                        for (int drive = 0; drive < 4; ++drive) {
+                                            for (std::size_t c = 0U; c < cases.size(); ++c) {
+                                                for (std::size_t late = 0U; late < 2U; ++late) {
+                                                    if (cases[c].false_trip && late == 1U) {
+                                                        continue;
                                                     }
-                                                }
-                                                if (tripped) {
-                                                    t.latest_s = std::max(t.latest_s, outcome.trip_s);
-                                                    if (outcome.travel_m > t.farthest_m) {
-                                                        t.farthest_m = outcome.travel_m;
-                                                        std::snprintf(
-                                                            t.where, sizeof(t.where),
-                                                            "load %.0f lag %.2f P %.1f I %.1f FF "
-                                                            "%.2f A %.1f v %.2f k %.1f drive %d",
-                                                            load, lag, p, i, ff, acceleration,
-                                                            speed, curvature, drive);
+                                                    const Outcome outcome =
+                                                        run(platform, motors, cases[c], speed,
+                                                            curvature, drive, late == 0U ? 0.0 : 1.0, limits);
+                                                    Tally& t = tally[c][late];
+                                                    ++t.runs;
+                                                    const bool tripped = outcome.trip_s >= 0.0;
+                                                    if (tripped == cases[c].false_trip) {
+                                                        ++t.wrong;
+                                                        if (shown++ < 12) {
+                                                            std::printf(
+                                                                "  wrong: %s late=%zu load %.0f lag "
+                                                                "%.2f P %.1f I %.1f FF %.2f A %.1f "
+                                                                "speed %.2f curve %.1f drive %d asked %.2f %.1f at "
+                                                                "%.2f\n",
+                                                                cases[c].name, late, load, lag, p, i,
+                                                                ff, acceleration, speed, curvature,
+                                                                drive, limits.acceleration_mps2,
+                                                                limits.jerk_mps3, outcome.trip_s);
+                                                        }
+                                                    }
+                                                    if (tripped) {
+                                                        t.latest_s = std::max(t.latest_s, outcome.trip_s);
+                                                        if (outcome.travel_m > t.farthest_m) {
+                                                            t.farthest_m = outcome.travel_m;
+                                                            std::snprintf(
+                                                                t.where, sizeof(t.where),
+                                                                "load %.0f lag %.2f P %.1f I %.1f FF "
+                                                                "%.2f A %.1f v %.2f k %.1f drive %d",
+                                                                load, lag, p, i, ff, acceleration,
+                                                                speed, curvature, drive);
+                                                        }
                                                     }
                                                 }
                                             }

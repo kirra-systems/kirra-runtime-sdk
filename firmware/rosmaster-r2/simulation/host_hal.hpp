@@ -185,7 +185,9 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
     const float velocity,
     const float curvature,
     const std::uint8_t mode,
-    const bool authenticate) noexcept {
+    const bool authenticate,
+    const float acceleration_limit = 0.0F,
+    const float jerk_limit = 0.0F) noexcept {
     r2::protocol::Frame frame{};
     frame.type = r2::protocol::MessageType::motion_command;
     frame.sequence = sequence;
@@ -195,8 +197,8 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
     put_u32_le(&payload[4], 100'000U);       // valid_for_us (100 ms)
     put_f32_le(&payload[8], velocity);
     put_f32_le(&payload[12], curvature);
-    put_f32_le(&payload[16], 2.0F);          // acceleration_limit_mps2
-    put_f32_le(&payload[20], 10.0F);         // jerk_limit_mps3
+    put_f32_le(&payload[16], acceleration_limit);
+    put_f32_le(&payload[20], jerk_limit);
     payload[24] = mode;
     frame.payload_length = static_cast<std::uint16_t>(payload.size());
     std::memcpy(frame.payload.data(), payload.data(), payload.size());

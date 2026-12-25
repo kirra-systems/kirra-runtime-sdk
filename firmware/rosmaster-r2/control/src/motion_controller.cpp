@@ -36,12 +36,14 @@ constexpr double kStandstillMps = 0.02;
 JerkLimitedAxis::JerkLimitedAxis(const MotionLimits& limits) noexcept : limits_(limits) {}
 
 double JerkLimitedAxis::update(const double requested_velocity_mps,
-                               const double dt_s) noexcept {
+                               const double dt_s,
+                               const RequestedLimits& requested) noexcept {
     if (!std::isfinite(requested_velocity_mps) || !valid_positive(dt_s) ||
         !valid_positive(limits_.maximum_speed_mps) ||
         !valid_positive(limits_.maximum_acceleration_mps2) ||
         !valid_positive(limits_.maximum_deceleration_mps2) ||
-        !valid_positive(limits_.maximum_jerk_mps3)) {
+        !valid_positive(limits_.maximum_jerk_mps3) ||
+        !(requested.acceleration_mps2 > 0.0) || !(requested.jerk_mps3 > 0.0)) {
         reset();
         return 0.0;
     }
@@ -59,15 +61,25 @@ double JerkLimitedAxis::update(const double requested_velocity_mps,
     const auto accelerating =
         std::abs(target) > std::abs(velocity_mps_) &&
         target * velocity_mps_ >= 0.0;
-    const auto acceleration_limit = accelerating
-                                        ? limits_.maximum_acceleration_mps2
-                                        : limits_.maximum_deceleration_mps2;
+    const auto acceleration_limit =
+        std::min(accelerating ? limits_.maximum_acceleration_mps2
+                              : limits_.maximum_deceleration_mps2,
+                 requested.acceleration_mps2);
     const auto bounded_acceleration =
         std::clamp(requested_acceleration, -acceleration_limit, acceleration_limit);
-    acceleration_mps2_ = approach(
-        acceleration_mps2_,
-        bounded_acceleration,
-        limits_.maximum_jerk_mps3 * dt_s);
+    // A requested jerk limit slows how fast acceleration builds up. Easing off uses the
+    // calibrated one, or a gentle command would keep the vehicle speeding up after it
+    // was asked to slow down.
+    const auto calibrated_step = limits_.maximum_jerk_mps3 * dt_s;
+    const auto step = std::min(limits_.maximum_jerk_mps3, requested.jerk_mps3) * dt_s;
+    const auto turning = acceleration_mps2_ * bounded_acceleration < 0.0;
+    const auto easing =
+        turning || std::abs(acceleration_mps2_) > std::abs(bounded_acceleration);
+    acceleration_mps2_ = approach(acceleration_mps2_, bounded_acceleration,
+                                  easing ? calibrated_step : step);
+    if (turning && acceleration_mps2_ * bounded_acceleration > 0.0) {
+        acceleration_mps2_ = std::clamp(acceleration_mps2_, -step, step);
+    }
 
     const auto previous_error = target - velocity_mps_;
     const auto candidate = velocity_mps_ + acceleration_mps2_ * dt_s;
@@ -194,7 +206,8 @@ MotionController::MotionController(const kinematics::VehicleGeometry& geometry,
 MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
                                       const double measured_left_mps,
                                       const double measured_right_mps,
-                                      const double dt_s) noexcept {
+                                      const double dt_s,
+                                      const RequestedLimits& limits) noexcept {
     if (!configuration_valid_) {
         reset();
         return {
@@ -227,7 +240,7 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
     }
 
     const auto bounded_speed =
-        speed_limiter_.update(requested.longitudinal_velocity_mps, dt_s);
+        speed_limiter_.update(requested.longitudinal_velocity_mps, dt_s, limits);
     const auto stopping = std::abs(requested.longitudinal_velocity_mps) <= 1.0e-3;
     if (stopping && bounded_speed == 0.0 &&
         std::abs(measured_left_mps) <= kStandstillMps &&

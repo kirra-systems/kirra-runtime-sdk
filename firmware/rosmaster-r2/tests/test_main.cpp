@@ -1207,7 +1207,8 @@ struct DriveRig {
 
     void drive() {
         transport.push(app_test::make_motion_frame(key, sequence++, clock.now_, speed_mps,
-                                                   curvature, 1U, true));
+                                                   curvature, mode, true, acceleration_limit,
+                                                   jerk_limit));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
@@ -1242,6 +1243,9 @@ struct DriveRig {
     double right_encoder{kHealthy};
     float speed_mps{0.5F};
     float curvature{1.0F};
+    std::uint8_t mode{1U};
+    float acceleration_limit{0.0F};
+    float jerk_limit{0.0F};
 
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U, 2U, 3U}};
     std::uint32_t sequence{6U};
@@ -1285,6 +1289,130 @@ void test_battery_limits() {
     CHECK(state_after(9.0F, 200) != r2::safety::SafetyState::active);
     CHECK(state_after(12.6F, 200) == r2::safety::SafetyState::active);
     CHECK(state_after(14.0F, 200) != r2::safety::SafetyState::active);
+}
+
+void test_requested_limits_only_tighten() {
+    constexpr double kDt = 0.01;
+    constexpr double kNone = std::numeric_limits<double>::infinity();
+    const r2::control::MotionLimits board{2.0, 1.0, 1.5, 10.0, 3.0};
+    struct Asked {
+        double acceleration;
+        double jerk;
+    };
+    for (const Asked asked : {Asked{kNone, kNone}, Asked{0.3, kNone}, Asked{kNone, 1.0},
+                              Asked{0.3, 1.0}, Asked{50.0, 500.0}}) {
+        r2::control::JerkLimitedAxis axis{board};
+        r2::control::JerkLimitedAxis plain{board};
+        double before = 0.0;
+        double acceleration_before = 0.0;
+        for (int cycle = 0; cycle < 3'000; ++cycle) {
+            const double target = cycle < 1'000 ? 0.8 : (cycle < 2'000 ? 0.2 : -0.6);
+            const double now =
+                axis.update(target, kDt, {asked.acceleration, asked.jerk});
+            const double reference = plain.update(target, kDt);
+            const double acceleration = axis.acceleration_mps2();
+            CHECK(std::abs(now - before) / kDt <=
+                  std::min(asked.acceleration, cycle < 1'000 ? 1.0 : 1.5) + 1.0e-9);
+            if (std::abs(acceleration) > std::abs(acceleration_before)) {
+                CHECK(std::abs(acceleration - acceleration_before) / kDt <=
+                      std::min(asked.jerk, 10.0) + 1.0e-6);
+            }
+            if (asked.acceleration >= 50.0 && asked.jerk >= 500.0) {
+                CHECK(now == reference);  // asking for more changes nothing
+            }
+            before = now;
+            acceleration_before = acceleration;
+        }
+        CHECK(near(axis.velocity_mps(), -0.6, 1.0e-9));
+    }
+
+    // Asked to slow down while speeding up hard: a gentle command must not make the
+    // vehicle keep speeding up for longer than the calibrated jerk does.
+    r2::control::JerkLimitedAxis axis{board};
+    r2::control::JerkLimitedAxis plain{board};
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        (void)axis.update(2.0, kDt);
+        (void)plain.update(2.0, kDt);
+    }
+    double fastest = 0.0;
+    double plain_fastest = 0.0;
+    for (int cycle = 0; cycle < 500; ++cycle) {
+        fastest = std::max(fastest, axis.update(0.1, kDt, {0.1, 1.0}));
+        plain_fastest = std::max(plain_fastest, plain.update(0.1, kDt));
+    }
+    CHECK(fastest <= plain_fastest + 1.0e-9);
+
+    for (const double bad : {0.0, -1.0, static_cast<double>(NAN)}) {
+        CHECK(axis.update(1.0, kDt, {bad, 1.0}) == 0.0);
+        CHECK(axis.update(1.0, kDt, {1.0, bad}) == 0.0);
+    }
+}
+
+// Cycles until the motors are asked for nothing.
+int cycles_to_stop(DriveRig& rig) {
+    for (int cycle = 1; cycle <= 1'000; ++cycle) {
+        rig.drive();
+        if (rig.app.last_left_duty_q15() == 0 && rig.app.last_right_duty_q15() == 0) {
+            return cycle;
+        }
+    }
+    return 0;
+}
+
+void test_command_limits_reach_the_motors() {
+    using r2::safety::SafetyState;
+    const auto duty_after = [](const float acceleration, const float jerk) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.acceleration_limit = acceleration;
+        rig.jerk_limit = jerk;
+        rig.drive(20);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        return rig.app.last_left_duty_q15();
+    };
+    const auto board = duty_after(0.0F, 0.0F);  // zero: the calibrated limits
+    CHECK(board > 0);
+    CHECK(duty_after(9.0F, 90.0F) == board);  // more than those is not given
+    CHECK(duty_after(0.3F, 0.0F) < board / 2 && duty_after(0.3F, 0.0F) > 0);
+    CHECK(duty_after(0.0F, 2.0F) < board / 2 && duty_after(0.0F, 2.0F) > 0);
+
+    // A TRACK command to stand still keeps its gentle limits. STOP, HOLD_ZERO and a
+    // command stream that ends stop at the calibrated deceleration.
+    const auto stop_time = [](const std::uint8_t mode, const float limit) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.drive(200);
+        rig.mode = mode;
+        rig.speed_mps = 0.0F;
+        rig.acceleration_limit = limit;
+        return cycles_to_stop(rig);
+    };
+    const int quick = stop_time(0U, 0.0F);
+    CHECK(quick > 0);
+    CHECK(stop_time(1U, 0.2F) > 2 * quick);
+    CHECK(stop_time(0U, 0.2F) == quick && stop_time(2U, 0.2F) == quick);
+
+    const auto silent_stop = [](const float limit) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.drive(200);
+        rig.acceleration_limit = limit;
+        rig.drive();
+        rig.key[0] ^= 1U;  // nothing the board accepts from here on
+        return cycles_to_stop(rig);
+    };
+    CHECK(silent_stop(0.2F) > 0 && silent_stop(0.2F) <= silent_stop(0.0F) + 1);
+
+    // Negative, or too gentle for the encoder checks: refused, not rounded.
+    for (const float limit : {-1.0F, 0.09F, NAN}) {
+        for (const bool jerk : {false, true}) {
+            DriveRig rig{app_test::calibrated_platform()};
+            (jerk ? rig.jerk_limit : rig.acceleration_limit) = limit;
+            rig.drive(100);  // the board hears no usable command and times out
+            CHECK(rig.app.safety_state() == SafetyState::standby);
+            CHECK(rig.app.last_left_duty_q15() == 0 && rig.app.latched_faults() == 0U);
+        }
+    }
 }
 
 // Feeds the monitor until it objects. Returns that cycle, or 0 if it never does.
@@ -1582,6 +1710,8 @@ int main() {
     test_control_loop_gating();
     test_steering_direction();
     test_battery_limits();
+    test_requested_limits_only_tighten();
+    test_command_limits_reach_the_motors();
     test_wheel_monitor();
     test_supply_and_watchdog_health_stop_the_drive();
     test_bad_encoders_stop_the_drive();
