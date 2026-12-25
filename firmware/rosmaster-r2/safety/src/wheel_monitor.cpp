@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 
 namespace r2::safety {
@@ -17,9 +18,8 @@ namespace {
 
 }  // namespace
 
-WheelMonitor::WheelMonitor(const double left_starting_effort,
-                           const double right_starting_effort) noexcept
-    : left_{left_starting_effort + kTripMargin}, right_{right_starting_effort + kTripMargin} {}
+WheelMonitor::WheelMonitor(const StartingEfforts& starting) noexcept
+    : left_{starting.left + kTripMargin}, right_{starting.right + kTripMargin} {}
 
 void WheelMonitor::reset() noexcept {
     left_ = Wheel{left_.trip_effort};
@@ -32,8 +32,8 @@ bool WheelMonitor::update(const WheelCycle& left, const WheelCycle& right,
     // Every check runs on both wheels each cycle, so none masks another.
     healthy = !stagnant(left_, left, dt_s) && healthy;
     healthy = !stagnant(right_, right, dt_s) && healthy;
-    healthy = !left_behind(left_, left, right.counts, dt_s) && healthy;
-    healthy = !left_behind(right_, right, left.counts, dt_s) && healthy;
+    healthy = !left_behind(left_, right.counts, left, dt_s) && healthy;
+    healthy = !left_behind(right_, left.counts, right, dt_s) && healthy;
     healthy = !reversed(left_, left) && healthy;
     healthy = !reversed(right_, right) && healthy;
     return healthy;
@@ -55,8 +55,8 @@ bool WheelMonitor::stagnant(Wheel& wheel, const WheelCycle& now, const double dt
     return std::abs(wheel.effort_s) >= kStagnantS - 0.5 * dt_s;
 }
 
-bool WheelMonitor::left_behind(Wheel& wheel, const WheelCycle& now, const std::int32_t partner,
-                               const double dt_s) noexcept {
+bool WheelMonitor::left_behind(Wheel& wheel, const std::int32_t partner,
+                               const WheelCycle& now, const double dt_s) noexcept {
     const int sign = target_sign(now);
     if (sign != wheel.target_sign) {
         wheel.target_sign = sign;

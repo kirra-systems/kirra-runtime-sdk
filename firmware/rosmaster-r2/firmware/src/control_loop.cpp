@@ -132,10 +132,10 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
                   config.platform.wheel_gains),
-      wheel_monitor_(static_cast<double>(config.platform.left_starting_effort),
-                     static_cast<double>(config.platform.right_starting_effort)),
-      stagnant_wheels_detectable_(detects_stagnant_wheels(config.platform)),
-      actuation_locked_(config.actuation_locked) {}
+      wheel_monitor_({static_cast<double>(config.platform.left_starting_effort),
+                      static_cast<double>(config.platform.right_starting_effort)}),
+      actuation_locked_(config.actuation_locked),
+      stagnant_wheels_detectable_(detects_stagnant_wheels(config.platform)) {}
 
 void Application::initialize() noexcept {
     safety_.begin_self_test();

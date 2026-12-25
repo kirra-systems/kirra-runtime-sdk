@@ -1,5 +1,6 @@
 #include "r2/application/configuration.hpp"
 
+#include "r2/control/motion_controller.hpp"
 #include "r2/hal/interfaces.hpp"
 #include "r2/protocol/wire.hpp"
 #include "r2/safety/wheel_monitor.hpp"
@@ -211,6 +212,7 @@ bool valid_configuration(const PlatformConfiguration& configuration) noexcept {
 
 bool detects_stagnant_wheels(const PlatformConfiguration& configuration) noexcept {
     constexpr double kCycleS = 0.01;
+    constexpr int kCycles = static_cast<int>(safety::WheelMonitor::kReachS / kCycleS);
     const double tightest = static_cast<double>(configuration.rear_track_m) /
                             (2.0 * static_cast<double>(configuration.wheelbase_m)) *
                             std::tan(static_cast<double>(configuration.maximum_steering_angle_rad));
@@ -231,7 +233,7 @@ bool detects_stagnant_wheels(const PlatformConfiguration& configuration) noexcep
     control::VelocityPid right{configuration.wheel_gains.right};
     double left_effort = 0.0;
     double right_effort = 0.0;
-    for (double elapsed = 0.0; elapsed < safety::WheelMonitor::kReachS; elapsed += kCycleS) {
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
         const double target = speed.update(kMinimumSpeedMps, kCycleS) * slowest;
         left_effort = left.update(target, 0.0, kCycleS, -1.0, 1.0);
         right_effort = right.update(target, 0.0, kCycleS, -1.0, 1.0);

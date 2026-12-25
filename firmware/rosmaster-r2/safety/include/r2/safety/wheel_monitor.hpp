@@ -11,6 +11,12 @@ struct WheelCycle {
     std::int32_t counts{0};
 };
 
+// The motor command (0 to 1) at which each wheel just starts to turn, loaded.
+struct StartingEfforts {
+    double left{0.0};
+    double right{0.0};
+};
+
 // Finds a wheel encoder that is dead, flickering or reversed. A blocked wheel looks
 // the same as a dead encoder and is reported too.
 //
@@ -39,7 +45,7 @@ public:
     // A wheel asked for less than this may stand still.
     static constexpr double kMovingMps = 0.03;
 
-    WheelMonitor(double left_starting_effort, double right_starting_effort) noexcept;
+    explicit WheelMonitor(const StartingEfforts& starting) noexcept;
 
     // Call once per control cycle. False when an encoder cannot be believed.
     [[nodiscard]] bool update(const WheelCycle& left, const WheelCycle& right,
@@ -59,8 +65,8 @@ private:
     };
 
     [[nodiscard]] static bool stagnant(Wheel& wheel, const WheelCycle& now, double dt_s) noexcept;
-    [[nodiscard]] static bool left_behind(Wheel& wheel, const WheelCycle& now,
-                                          std::int32_t partner, double dt_s) noexcept;
+    [[nodiscard]] static bool left_behind(Wheel& wheel, std::int32_t partner,
+                                          const WheelCycle& now, double dt_s) noexcept;
     [[nodiscard]] static bool reversed(Wheel& wheel, const WheelCycle& now) noexcept;
 
     Wheel left_;

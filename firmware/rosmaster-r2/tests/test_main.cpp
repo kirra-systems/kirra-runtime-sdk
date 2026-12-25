@@ -1418,7 +1418,7 @@ void test_command_limits_reach_the_motors() {
 // Feeds the monitor until it objects. Returns that cycle, or 0 if it never does.
 template <class Left, class Right>
 int objects_after(const Left left, const Right right, const int cycles = 300) {
-    r2::safety::WheelMonitor monitor{0.10, 0.20};
+    r2::safety::WheelMonitor monitor{{0.10, 0.20}};
     for (int cycle = 1; cycle <= cycles; ++cycle) {
         if (!monitor.update(left(cycle), right(cycle), 0.01)) {
             return cycle;

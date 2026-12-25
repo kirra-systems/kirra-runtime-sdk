@@ -208,7 +208,6 @@ private:
     safety::SafetyManager safety_{};
     control::MotionController controller_;
     safety::WheelMonitor wheel_monitor_;
-    bool stagnant_wheels_detectable_;
     MotionCommand command_{};
     bool command_valid_{false};
     std::uint64_t last_command_us_{0U};
@@ -217,18 +216,19 @@ private:
     std::uint32_t sent_sequence_{0U};
     bool session_open_{false};
     bool actuation_locked_;
+    bool stagnant_wheels_detectable_;
     hal::EncoderSnapshot encoders_{};
     WheelSpeeds speeds_{};
     hal::BatterySample battery_{};
     hal::ImuSample imu_{};
     bool battery_seen_{false};
     double steering_angle_rad_{0.0};
+    double left_target_mps_{0.0};
+    double right_target_mps_{0.0};
     std::uint64_t now_us_{0U};
     std::int16_t last_left_duty_q15_{0};
     std::int16_t last_right_duty_q15_{0};
     std::uint16_t last_steering_pulse_us_{0U};
-    double left_target_mps_{0.0};
-    double right_target_mps_{0.0};
     bool bridge_disabled_{true};
 };
 

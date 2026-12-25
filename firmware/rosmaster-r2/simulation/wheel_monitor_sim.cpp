@@ -133,8 +133,8 @@ Outcome run(const PlatformConfiguration& platform, const std::array<Motor, 2U>& 
          static_cast<double>(platform.maximum_jerk_mps3),
          static_cast<double>(platform.maximum_steering_rate_rad_s)},
         platform.wheel_gains};
-    WheelMonitor monitor{static_cast<double>(platform.left_starting_effort),
-                         static_cast<double>(platform.right_starting_effort)};
+    WheelMonitor monitor{{static_cast<double>(platform.left_starting_effort),
+                          static_cast<double>(platform.right_starting_effort)}};
     Motor left = motors[0U];
     Motor right = motors[1U];
     Encoder left_encoder{what.left};
