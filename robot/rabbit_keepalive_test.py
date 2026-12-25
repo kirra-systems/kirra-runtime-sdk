@@ -212,6 +212,23 @@ def test_every_ollama_caller_in_the_rabbit_path_sends_keep_alive():
     check(not missing, f"Ollama calls without keep_alive: {missing}")
 
 
+def test_every_ollama_caller_turns_thinking_off():
+    """Reasoning models think by default, and Ollama returns that text in a
+    separate `thinking` field nobody here reads: the visible reply is slower, or
+    empty under a small num_predict. Every `/api/chat` body must send
+    `think: False`, including the bench tools, which must measure what we ship."""
+    here = Path(__file__).resolve().parent
+    missing = []
+    for name in ("rabbit_converse.py", "rabbit_ask.py",
+                 "rabbit_model_smoketest.py", "mick_chat_benchmark.py"):
+        text = (here / name).read_text()
+        bodies = text.count('"stream": True') + text.count('"stream": False')
+        check(bodies > 0, f"{name}: no Ollama request body found")
+        if text.count('"think": False') != bodies:
+            missing.append(name)
+    check(not missing, f"Ollama calls without think=False: {missing}")
+
+
 def test_the_model_is_unchanged():
     """Residency work must not become a model swap. phi3:3.8b is the vetted
     router model (rabbit_model_smoketest.py gates it).

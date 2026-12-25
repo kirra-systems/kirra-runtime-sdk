@@ -29,6 +29,7 @@ pub mod explainer;
 pub mod http;
 pub mod mick;
 pub mod mick_fence;
+pub mod mick_measure;
 pub mod narrator;
 pub mod net;
 pub mod planner;

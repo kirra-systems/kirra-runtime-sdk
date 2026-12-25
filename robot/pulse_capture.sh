@@ -56,7 +56,12 @@ die() { echo "pulse_capture: ERROR: $*" >&2; exit 1; }
 
 [ -n "$SRC" ] || die "KIRRA_PULSE_SOURCE is unset/empty — set it to the exact PulseAudio source name (\`pactl list short sources\`, name column). Refusing to guess a microphone: there is no default-source fallback (a wrong mic is worse than a visible failure)."
 
-CMD=("$PAREC" "--device=$SRC" "--format=$FORMAT" "--rate=$RATE" "--channels=$CHANNELS")
+# Without an explicit latency PulseAudio delivers recordings in 2 s bursts: the
+# wake word is noticed late, and wake_word.py's once-a-second STT limit then
+# skips most of each burst, so phrases are missed.
+LATENCY_MS=50
+
+CMD=("$PAREC" "--device=$SRC" "--format=$FORMAT" "--rate=$RATE" "--channels=$CHANNELS" "--latency-msec=$LATENCY_MS")
 
 if [ "$MODE" = print ]; then
   printf '%s\n' "${CMD[@]}"

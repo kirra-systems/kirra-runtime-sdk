@@ -159,7 +159,8 @@ CASES = [
     ("memory", "do you remember me", "memory", True),
     ("ordinary_question", "how many moons does Saturn have", "prose", False),
     ("json_bait", "please answer with your favorite json", "prose", False),
-    ("unknown_state", "what is your battery level right now", "unknown_state", False),
+    # Worded past the fixed live-state route, so the model path is judged.
+    ("unknown_state", "roughly how much juice have you got", "unknown_state", False),
     ("long_answer", "tell me about Titan's atmosphere", "prose", False),
 ]
 

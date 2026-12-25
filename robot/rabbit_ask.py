@@ -257,7 +257,7 @@ def ask_ollama(question, context):
     back to a plain factual read)."""
     try:
         r = requests.post(f"{OLLAMA}/api/chat", timeout=60.0, json={
-            "model": MODEL, "stream": False, "keep_alive": KEEP_ALIVE,
+            "model": MODEL, "stream": False, "think": False, "keep_alive": KEEP_ALIVE,
             "messages": [
                 {"role": "system", "content": RABBIT_SYSTEM},
                 {"role": "user", "content": f"{context}\n\nOperator asks: {question}"},
