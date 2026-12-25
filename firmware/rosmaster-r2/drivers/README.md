@@ -46,7 +46,7 @@ what the board reports. Each part is off until set:
 cannot run together, nor can two reporters for one robot.
 
 Not covered yet: wheel speed reads zero until the encoder counts per turn are
-stored in the calibration (836 expected, unconfirmed), there is no supply brownout monitor,
+stored in the calibration (825, from the 10-turn hand counts), there is no supply brownout monitor,
 and the stop key does not cut motor power. The board goes idle when commands pause or
 after a brief fault that clears by itself; the consumer arms it again for the next release
 that asks for motion. A latched fault or the stop key needs a RESET and a consumer

@@ -39,21 +39,27 @@ wheel_diameter_m  D = 0.066675                       (2 5/8 in, calipers)  ->  w
 wheel_circumf_m   C = pi * D ~= 0.209466
 ticks_per_rev (RL)  = 834.5                          (single 2-turn sample)
 ticks_per_rev (RR)  = 825.6                          (single 5-turn sample)
-m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick  (0.2 % above C / 836)
+m_per_tick (RL)     = C / 834.5 ~= 2.5101e-4 m/tick  (1.1 % below C / 825 ~= 2.5390e-4)
 one-turn hand test  = left 837; right 836, repeat 814  (2026-12-22, lined up by eye)
 ten-turn hand test  = left (M1) 8251; right (M4) 8237  (2026-12-25)  ->  825.1 and 823.7 per turn
-counts to use       = 836 on both wheels, UNCONFIRMED (see Table A)
+counts to use       = 825 on both wheels, gearbox ratio UNCONFIRMED (see below and Table A)
 V_PER_PWM (left)    = 0.0145 (m/s)/PWM, offset -0.069, deadband ~PWM 4.7    (OPEN-LOOP, LEFT only)
 L/R tick imbalance  = ~28% at equal PWM (RL reads fewer), real drift, varies per session
 ```
+
+**Why 825 and not the stock 836.** The three longest hand counts gave 825.1, 823.7 and
+825.6 per turn. The one- and two-turn samples scatter from 814 to 837, because the same
+error in lining the wheel up weighs more over fewer turns. 11 encoder pulses x 4 x an 18.75:1 gearbox = 825, while
+836 is the same sum with the ratio rounded to 19:1. The ratio is inferred, not read from
+the motor: confirm it on the motor label.
 
 ## Table A — `PlatformConfiguration` (`firmware/.../application/configuration.hpp`)
 
 | Field | Value to set | Evidence | Status |
 |---|---|---|---|
 | `wheel_radius_m` | **0.0333375** | measured (calipers) | ✅ fillable now — closes the review's "unused `wheel_radius_m`" / odometry-scale gap. |
-| `left_encoder_counts_per_revolution` | **836** | the stock firmware uses 836; measured 834.5 (2 turns, 2026-07), 837 (1 turn, 2026-12-22) and 825.1 (10 turns, 8251 counts, 2026-12-25) | ⚠ unconfirmed: the 10-turn count is 1.3 % lower. |
-| `right_encoder_counts_per_revolution` | **836** | the stock firmware uses 836; measured 836 and 814 (1 turn each, 2026-12-22), 825.6 (5 turns, 2026-07) and 823.7 (10 turns, 8237 counts, 2026-12-25) | ⚠ unconfirmed: the 10-turn count is 1.5 % lower. |
+| `left_encoder_counts_per_revolution` | **825** | measured 825.1 (10 turns, 8251 counts, 2026-12-25); shorter samples 834.5 (2 turns, 2026-07) and 837 (1 turn, 2026-12-22); the stock firmware uses 836 | ⚠ fillable; the 18.75:1 gearbox ratio behind 825 is unconfirmed. |
+| `right_encoder_counts_per_revolution` | **825** | measured 823.7 (10 turns, 8237 counts, 2026-12-25) and 825.6 (5 turns, 2026-07); shorter samples 836 and 814 (1 turn each, 2026-12-22); the stock firmware uses 836 | ⚠ fillable; the 18.75:1 gearbox ratio behind 825 is unconfirmed. |
 | `wheelbase_m` | **0.2354** | stock firmware; the 0.229 in `robot/install/PLATFORM_R2_PENDING.md` was read by eye off a tape measure | ⚠ provisional: confirm to the millimetre, front axle centre to rear axle centre. The rest of Kirra still uses 0.229; change every copy together once confirmed. |
 | `rear_track_m` | — | not measured | ❌ only needed if the Ackermann rear differential is chosen over equal-drive v0. |
 | `maximum_steering_angle_rad` (δ_max) | **0.68** (about 39°) | measured, protractor sweep (2026-07-17) | ⚠ fillable; it is the angle at the stock command limit of ±45, so start lower on the bench. |
@@ -91,9 +97,9 @@ PR #911) vs the firmware's `kSharedBoardPinManifest` / `kUnresolvedR2Harness`:
 
 ## Schema gaps this exposes in PR #946 (raised in the #946 review)
 
-- **G1 — integer `counts_per_revolution`.** Harmless at the whole count of 836,
-  which is unconfirmed: the 10-turn hand count gave 825.1 and 823.7. Rounding either to
-  a whole count costs under 0.04 %.
+- **G1 — integer `counts_per_revolution`.** Harmless at the whole count of 825. The
+  10-turn hand counts gave 825.1 and 823.7, and rounding either to a whole count costs
+  under 0.04 %.
 - **G2 — no PWM↔speed / motor-output scale field.** The bench's real drive
   calibration (`V_PER_PWM ≈ 0.0145 (m/s)/PWM`, offset, deadband, **per wheel**) has
   **no home in `PlatformConfiguration`.** The firmware needs a measured m/s→duty

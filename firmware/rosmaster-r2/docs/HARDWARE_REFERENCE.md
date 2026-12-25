@@ -121,7 +121,8 @@ extends 16-bit counters and timestamps snapshots.
 
 On this R2, ten forward turns by hand (2026-12-25) read +8251 on M1 (rear left)
 and +8237 on M4 (rear right): 825.1 and 823.7 counts per turn, both positive
-forward. The expected value is 836, which stays in use but is unconfirmed. This is
+forward. The value to use is 825, which fits an 18.75:1 gearbox (unconfirmed); the stock
+firmware uses 836. This is
 calibration evidence for one unit, not a factory default.
 Electrical levels remain unverified.
 
@@ -226,7 +227,7 @@ are starting points for the bench, not calibration.
 | Zero speed * | all motor inputs high, which brakes | the same at zero duty as candidate; a fault cut leaves them low, so the wheels coast |
 | Left turn * | shorter servo pulse | `servo_left_is_shorter`, must be set for this R2 |
 | Speed loop | 100 Hz, P 0.8, I 0.06, D 0.5 in its own units | own controller, gains not tuned yet |
-| Car type 5 geometry * | 836 counts per turn, wheel circumference 215.2 mm, track 191.1 mm, wheelbase 235.4 mm | not set; 836 counts expected but unconfirmed (ten hand turns gave 825.1 left, 823.7 right), 209.5 mm, wheelbase about 229 mm (read by eye, to confirm) |
+| Car type 5 geometry * | 836 counts per turn, wheel circumference 215.2 mm, track 191.1 mm, wheelbase 235.4 mm | not set; 825 counts (ten hand turns gave 825.1 left, 823.7 right), 209.5 mm, wheelbase about 229 mm (read by eye, to confirm) |
 | Battery stop * | below 9.6 V or from 13.0 V, after 21 checks in a row | below 10.0 V or above 13.0 V, on a 0.3 s average |
 | Lost command | no timeout found: keeps the last speed | stops after at most 100 ms |
 | Watchdog | none found | independent watchdog |
