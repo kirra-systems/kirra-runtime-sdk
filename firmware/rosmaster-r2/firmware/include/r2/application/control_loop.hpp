@@ -10,7 +10,8 @@
 // target and by mock seams in the host tests. No allocation, no exceptions.
 //
 // Fail-closed invariants enforced here (see docs/SAFETY_AND_PRODUCTION.md):
-//   * A command reaches the state machine ONLY through decode_authenticated —
+//   * A command reaches the state machine ONLY in an open session and through
+//     decode_authenticated —
 //     an unauthenticated or tampered frame is dropped and never actuates.
 //   * Every actuation is gated on the SafetyManager: bridge_must_be_disabled()
 //     hard-cuts the H-bridge and servo before any drive decision; motion is
@@ -118,12 +119,11 @@ struct HalBundle {
 };
 
 // Boot-time configuration for the Application. PlatformConfiguration carries the
-// kinematics, envelope and wheel gains; thresholds are calibration; link_key is
-// the per-link HMAC-SHA-256 key that authenticates every inbound command.
+// kinematics, envelope and wheel gains; thresholds are calibration. Link keys
+// come only from begin_session().
 struct ApplicationConfig {
     PlatformConfiguration platform{};
     SafetyThresholds thresholds{};
-    std::array<std::uint8_t, protocol::kMacKeySize> link_key{};
     // Reported to the host. Set when the HAL's actuators are locked.
     bool actuation_locked{false};
 };
@@ -143,9 +143,10 @@ public:
     // fail-closed disable). dt_s is the elapsed time since the previous tick.
     void tick(double dt_s) noexcept;
 
-    // Switch to a new link session: these keys replace link_key, sequence numbers
-    // restart, and every command is acknowledged and must be recent by the MCU's
-    // own clock. The previous session's command is dropped and motion disarmed.
+    // Open a link session. Without one every frame is discarded. Its keys, and
+    // sequence numbers, are used for nothing else; every command is acknowledged and
+    // must be recent by the MCU's own clock. Ending a session, also by opening the
+    // next, erases its keys, drops its command and disarms.
     void begin_session(const std::array<std::uint8_t, protocol::kMacKeySize>& inbound,
                        const std::array<std::uint8_t, protocol::kMacKeySize>& outbound) noexcept;
     void end_session() noexcept;
@@ -196,7 +197,7 @@ private:
     HalBundle hal_;
     PlatformConfiguration platform_;
     SafetyThresholds thresholds_;
-    std::array<std::uint8_t, protocol::kMacKeySize> link_key_;
+    std::array<std::uint8_t, protocol::kMacKeySize> link_key_{};
     safety::SafetyManager safety_{};
     control::MotionController controller_;
     safety::WheelMonitor wheel_monitor_;

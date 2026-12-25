@@ -107,6 +107,10 @@ A new authentic HELLO stops the robot and ends the running session. After step 4
 each direction's sequence starts at 3 and must increase with every frame; the
 receiver refuses anything else (`replay` in the MCU's answer).
 
+**No session, no commands.** While no session is open the board discards every frame
+except a HELLO, without an answer. A session's keys are erased when it ends, and
+ending it also drops the last command and disarms the board.
+
 **Command age.** `source_time_us` of a command is the board's own clock, as the host
 estimates it: the time in the latest board frame plus the host time since that frame
 arrived. The board answers `stale` to a command from its future, or one older than
@@ -173,6 +177,7 @@ auth_tag[16]`.
 `valid_for_us` is bounded to 20–1000 ms by configuration. MCU reception time and
 source-time mapping both must show freshness. `mode` is STOP, TRACK or HOLD_ZERO;
 there is no raw PWM or servo-pulse command in normal operation.
+The lowest speed driven is 0.05 m/s; a TRACK command below that is a stop.
 Command acceleration and jerk may only tighten the calibrated MCU envelope:
 `effective = min(valid_positive_command_limit, calibrated_hard_limit)`. They
 can never raise a hard limit.

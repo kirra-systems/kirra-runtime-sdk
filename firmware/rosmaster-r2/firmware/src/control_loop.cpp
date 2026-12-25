@@ -125,7 +125,6 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
     : hal_(hal),
       platform_(config.platform),
       thresholds_(config.thresholds),
-      link_key_(config.link_key),
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
                   config.platform.wheel_gains),
@@ -176,6 +175,9 @@ void Application::drain_transport(bool& link_corrupt) noexcept {
         if (length == 0U) {
             return;
         }
+        if (!session_open_) {
+            continue;  // nobody to trust, so nothing is even looked at
+        }
         protocol::Frame frame{};
         const protocol::DecodeStatus status = protocol::decode_authenticated(
             buffer.data(), length, link_key_, frame);
@@ -213,6 +215,8 @@ void Application::begin_session(
 
 void Application::end_session() noexcept {
     session_open_ = false;
+    link_key_.fill(0U);
+    reply_key_.fill(0U);
     command_valid_ = false;
     (void)safety_.disarm();
 }
@@ -294,11 +298,9 @@ void Application::send_imu() noexcept {
     send(frame);
 }
 
-// Outside a session there is no shared clock, so only reception time counts.
 bool Application::recent(const protocol::Frame& frame,
                          const std::uint64_t limit_us) const noexcept {
-    return !session_open_ || (frame.source_time_us <= now_us_ &&
-                              now_us_ - frame.source_time_us <= limit_us);
+    return frame.source_time_us <= now_us_ && now_us_ - frame.source_time_us <= limit_us;
 }
 
 protocol::AckResult Application::refusal() const noexcept {
@@ -317,7 +319,7 @@ protocol::AckResult Application::accept_motion(const protocol::Frame& frame) noe
     }
     command_ = decoded;
     command_valid_ = true;
-    last_command_us_ = session_open_ ? frame.source_time_us : now_us_;
+    last_command_us_ = frame.source_time_us;
     if (safety_.state() != safety::SafetyState::active) {
         return refusal();
     }
@@ -343,7 +345,7 @@ protocol::AckResult Application::handle_frame(const protocol::Frame& frame) noex
     }
     if (frame.type == MessageType::activate) {
         // Without a fresh command the next evaluate() would stop again at once.
-        if (session_open_ && !command_fresh()) {
+        if (!command_fresh()) {
             return AckResult::disarmed;
         }
         return safety_.activate() ? AckResult::accepted : refusal();

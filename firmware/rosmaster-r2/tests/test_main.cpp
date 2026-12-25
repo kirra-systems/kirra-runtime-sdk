@@ -954,7 +954,7 @@ void test_control_loop_decode() {
     // Well-formed TRACK command decodes with faithful fields.
     {
         const r2::protocol::EncodedFrame enc =
-            app_test::make_motion_frame(key, 7U, 1.25F, 0.5F, 1U, true);
+            app_test::make_motion_frame(key, 7U, 0U, 1.25F, 0.5F, 1U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -969,7 +969,7 @@ void test_control_loop_decode() {
     // Unknown mode byte is rejected.
     {
         const r2::protocol::EncodedFrame enc =
-            app_test::make_motion_frame(key, 8U, 1.0F, 0.0F, 3U, true);
+            app_test::make_motion_frame(key, 8U, 0U, 1.0F, 0.0F, 3U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -980,7 +980,7 @@ void test_control_loop_decode() {
     // Non-finite velocity is rejected.
     {
         const r2::protocol::EncodedFrame enc = app_test::make_motion_frame(
-            key, 9U, std::numeric_limits<float>::quiet_NaN(), 0.0F, 1U, true);
+            key, 9U, 0U, std::numeric_limits<float>::quiet_NaN(), 0.0F, 1U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -1026,20 +1026,22 @@ void test_control_loop_gating() {
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
                                              battery, estop,  watchdog, transport};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
+        app.begin_session(key, key);
         CHECK(app.safety_state() == r2::safety::SafetyState::standby);
 
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
         CHECK(watchdog.services_ == 1U);
 
         clock.advance(kDtUs);
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
-        transport.push(app_test::make_motion_frame(key, 3U, 1.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
+        transport.push(
+            app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::active);
         CHECK(app.command_held());
@@ -1077,16 +1079,17 @@ void test_control_loop_gating() {
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
                                              battery, estop,  watchdog, transport};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
 
         clock.advance(kDtUs);
         estop.asserted_ = true;
         transport.clear();
-        transport.push(app_test::make_motion_frame(key, 2U, 1.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1119,16 +1122,17 @@ void test_control_loop_gating() {
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
                                              battery, estop,  watchdog, transport};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
+        app.begin_session(key, key);
 
         // One tick carrying an authenticated arm (accepted) alongside a plaintext
         // high-velocity motion command and a wrong-key motion command (both
         // dropped). Only commands that survive decode_authenticated reach the
         // state machine, so arm takes effect while neither forged command is held.
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
-        transport.push(app_test::make_motion_frame(key, 2U, 5.0F, 0.0F, 1U, false));
-        transport.push(app_test::make_motion_frame(wrong_key, 3U, 5.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 5.0F, 0.0F, 1U, false));
+        transport.push(app_test::make_motion_frame(wrong_key, 5U, clock.now_, 5.0F, 0.0F, 1U, true));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
         CHECK(!app.command_held());
@@ -1155,9 +1159,10 @@ void test_control_loop_gating() {
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
                                              battery, estop,  watchdog, transport};
-        r2::application::Application app{hal, app_test::make_config(uncalibrated, key)};
+        r2::application::Application app{hal, app_test::make_config(uncalibrated)};
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1168,7 +1173,7 @@ void test_control_loop_gating() {
         // A subsequent activate cannot lift the latch.
         clock.advance(kDtUs);
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 4U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1181,22 +1186,24 @@ struct DriveRig {
 
     explicit DriveRig(const r2::application::PlatformConfiguration& platform)
         : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
-              app_test::make_config(platform, key)} {
+              app_test::make_config(platform)} {
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
-        transport.push(
-            app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 0.0F, 0.0F, 2U, true));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U,
+                                                    clock.now_));
         drive();
     }
 
     void drive() {
-        transport.push(
-            app_test::make_motion_frame(key, sequence++, speed_mps, curvature, 1U, true));
+        transport.push(app_test::make_motion_frame(key, sequence++, clock.now_, speed_mps,
+                                                   curvature, 1U, true));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
@@ -1233,7 +1240,7 @@ struct DriveRig {
     float curvature{1.0F};
 
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U, 2U, 3U}};
-    std::uint32_t sequence{3U};
+    std::uint32_t sequence{6U};
     app_test::TestClock clock{};
     app_test::TestMotors motors{};
     app_test::TestSteering steering{};
@@ -1449,13 +1456,14 @@ void test_application_runner() {
     const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
                                          battery, estop,  watchdog, transport};
     r2::application::Application app{
-        hal, app_test::make_config(app_test::calibrated_platform(), key)};
+        hal, app_test::make_config(app_test::calibrated_platform())};
     app.initialize();
+    app.begin_session(key, key);
 
     r2::application::RunnerState runner{};
     CHECK(!runner.initialized);
 
-    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
     r2::application::run_cycle(app, clock, runner, kNominalDt);
     CHECK(runner.initialized);
     CHECK(app.safety_state() == r2::safety::SafetyState::armed);
@@ -1463,8 +1471,9 @@ void test_application_runner() {
 
     clock.advance(kDtUs);
     transport.clear();
-    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
-    transport.push(app_test::make_motion_frame(key, 3U, 1.0F, 0.0F, 1U, true));
+    transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
+    transport.push(
+        app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U, clock.now_));
     r2::application::run_cycle(app, clock, runner, kNominalDt);
     CHECK(app.safety_state() == r2::safety::SafetyState::active);
     CHECK(runner.last_us == clock.now_);
@@ -1491,8 +1500,9 @@ void test_safe_hal_immobilized() {
 
     r2::application::SafeHal safe{};
     r2::application::Application app{
-        safe.bundle(), app_test::make_config(app_test::calibrated_platform(), key)};
+        safe.bundle(), app_test::make_config(app_test::calibrated_platform())};
     app.initialize();
+    app.begin_session(key, key);
 
     r2::application::RunnerState runner{};
     for (int cycle = 0; cycle < 64; ++cycle) {

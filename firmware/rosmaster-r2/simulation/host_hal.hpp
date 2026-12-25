@@ -151,12 +151,10 @@ public:
 }
 
 [[nodiscard]] inline r2::application::ApplicationConfig make_config(
-    const r2::application::PlatformConfiguration& platform,
-    const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key) noexcept {
+    const r2::application::PlatformConfiguration& platform) noexcept {
     r2::application::ApplicationConfig config{};
     config.platform = platform;
     config.thresholds = r2::application::default_thresholds();
-    config.link_key = key;
     return config;
 }
 
@@ -175,6 +173,7 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
 [[nodiscard]] inline r2::protocol::EncodedFrame make_motion_frame(
     const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key,
     const std::uint32_t sequence,
+    const std::uint64_t source_time_us,
     const float velocity,
     const float curvature,
     const std::uint8_t mode,
@@ -182,7 +181,7 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
     r2::protocol::Frame frame{};
     frame.type = r2::protocol::MessageType::motion_command;
     frame.sequence = sequence;
-    frame.source_time_us = 0U;
+    frame.source_time_us = source_time_us;
     std::array<std::uint8_t, r2::application::kMotionCommandPayloadBytes> payload{};
     put_u32_le(&payload[0], sequence);       // command_id
     put_u32_le(&payload[4], 100'000U);       // valid_for_us (100 ms)
@@ -205,10 +204,12 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
 [[nodiscard]] inline r2::protocol::EncodedFrame make_control_frame(
     const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key,
     const r2::protocol::MessageType type,
-    const std::uint32_t sequence) noexcept {
+    const std::uint32_t sequence,
+    const std::uint64_t source_time_us) noexcept {
     r2::protocol::Frame frame{};
     frame.type = type;
     frame.sequence = sequence;
+    frame.source_time_us = source_time_us;
     frame.payload_length = 0U;
     r2::protocol::EncodedFrame encoded{};
     (void)r2::protocol::encode_authenticated(frame, key, encoded);

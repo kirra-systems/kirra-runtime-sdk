@@ -117,8 +117,7 @@ int main(const int argc, char** argv) {
     PtyPort port{fd};
     snapper::Link<PtyPort> link{port, identity};
     auto config = app_test::make_config(calibrated ? app_test::calibrated_platform()
-                                                   : r2::application::factory_defaults(),
-                                        {});
+                                                   : r2::application::factory_defaults());
     // A shared build machine is not a control loop; do not fault on its pauses.
     config.thresholds.maximum_tick_s = 5.0;
     config.actuation_locked = !calibrated;

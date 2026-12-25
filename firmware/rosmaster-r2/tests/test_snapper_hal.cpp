@@ -11,6 +11,7 @@
 #include "r2/protocol/command_ack.hpp"
 #include "r2/protocol/imu_report.hpp"
 #include "r2/protocol/robot_state.hpp"
+#include "r2/protocol/session.hpp"
 
 #include <algorithm>
 #include <array>
@@ -123,7 +124,7 @@ struct Rig {
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U}};
     std::optional<r2::application::Application> app;
     r2::application::RunnerState runner;
-    std::uint32_t sequence{0U};
+    std::uint32_t sequence{r2::protocol::kSessionFirstSequence};
 
     void run_ms(const int milliseconds) {
         for (int i = 0; i < milliseconds; ++i) {
@@ -140,9 +141,9 @@ struct Rig {
         }
         app.emplace(hal.bundle(link),
                     app_test::make_config(calibrated ? app_test::calibrated_platform()
-                                                     : r2::application::factory_defaults(),
-                                          key));
+                                                     : r2::application::factory_defaults()));
         app->initialize();
+        app->begin_session(key, key);
         return waited;
     }
     void cycle(const int count = 1) {
@@ -158,11 +159,12 @@ struct Rig {
         link.clear();
     }
     void drive() {
-        // Activating without a fresh command is a command timeout.
-        send(app_test::make_motion_frame(key, ++sequence, 0.5F, 0.5F, 1U, true));
-        send(app_test::make_control_frame(key, r2::protocol::MessageType::arm, ++sequence));
-        send(app_test::make_control_frame(key, r2::protocol::MessageType::activate, ++sequence));
-        send(app_test::make_motion_frame(key, ++sequence, 0.5F, 0.5F, 1U, true));
+        send(app_test::make_motion_frame(key, ++sequence, hal.clock().now_us(), 0.5F, 0.5F, 1U, true));
+        send(app_test::make_control_frame(key, r2::protocol::MessageType::arm, ++sequence,
+                                          hal.clock().now_us()));
+        send(app_test::make_control_frame(key, r2::protocol::MessageType::activate, ++sequence,
+                                          hal.clock().now_us()));
+        send(app_test::make_motion_frame(key, ++sequence, hal.clock().now_us(), 0.5F, 0.5F, 1U, true));
     }
     [[nodiscard]] bool active(const Fault fault) const {
         return (app->active_faults() & r2::safety::bit(fault)) != 0U;
@@ -339,7 +341,7 @@ struct Session {
         battery.sample_ = app_test::healthy_battery();
         app.emplace(r2::application::HalBundle{clock, motors, steering, encoders, imu, battery,
                                                stop, watchdog, wire},
-                    app_test::make_config(app_test::calibrated_platform(), {{1U}}));
+                    app_test::make_config(app_test::calibrated_platform()));
         app->initialize();
         app->begin_session(up, down);
         app->tick(0.01);
@@ -422,6 +424,55 @@ void test_session_commands() {
           "a new session stops the old one");
     next.up = old_key;
     check(next.send(MessageType::motion_command, 50U, 0U) == -1, "and its key is dead");
+}
+
+void test_nothing_is_accepted_without_a_session() {
+    using r2::protocol::MessageType;
+    // Never opened, and ended: with the zero key, the last key and any other.
+    for (const bool opened : {false, true}) {
+        for (const std::uint8_t guess : std::array<std::uint8_t, 3U>{{0U, 2U, 7U}}) {
+            Session board;
+            if (opened) {
+                check(board.send(MessageType::arm, 3U, 0U) == 0, "armed in the session");
+                board.app->end_session();
+                board.app->tick(0.01);
+            } else {
+                board.app.emplace(
+                    r2::application::HalBundle{board.clock, board.motors, board.steering,
+                                               board.encoders, board.imu, board.battery,
+                                               board.stop, board.watchdog, board.wire},
+                    app_test::make_config(app_test::calibrated_platform()));
+                board.app->initialize();
+            }
+            check(board.app->safety_state() == SafetyState::standby, "standby without a session");
+            board.up = {{guess}};
+            std::uint32_t sequence = 10U;
+            for (const auto type : {MessageType::arm, MessageType::motion_command,
+                                    MessageType::activate, MessageType::motion_command,
+                                    MessageType::disarm}) {
+                check(board.send(type, sequence++, 0U) == -1 && board.wire.out.empty(),
+                      "no answer without a session");
+                check(board.app->safety_state() == SafetyState::standby &&
+                          !board.app->command_held() && !board.motors.output_enabled(),
+                      "and no effect");
+            }
+            check(board.wire.in.empty(), "the frames were taken off the link");
+        }
+    }
+
+    // Ending a session while driving stops the robot, whatever still arrives.
+    Session board;
+    (void)board.send(MessageType::arm, 3U, 0U);
+    (void)board.send(MessageType::motion_command, 4U, 0U);
+    (void)board.send(MessageType::activate, 5U, 0U);
+    (void)board.send(MessageType::motion_command, 6U, 0U);
+    check(board.app->safety_state() == SafetyState::active, "driving");
+    board.app->end_session();
+    for (std::uint32_t i = 0U; i < 50U; ++i) {
+        (void)board.send(MessageType::motion_command, 7U + i, 0U);
+    }
+    check(board.app->safety_state() == SafetyState::standby && !board.motors.output_enabled(),
+          "a session that ends stops the drive");
 }
 
 void test_robot_state_report() {
@@ -607,6 +658,7 @@ int main() {
     test_buzzer();
     test_clock_does_not_wrap();
     test_session_commands();
+    test_nothing_is_accepted_without_a_session();
     test_robot_state_report();
     test_imu_report();
     test_device_store();
