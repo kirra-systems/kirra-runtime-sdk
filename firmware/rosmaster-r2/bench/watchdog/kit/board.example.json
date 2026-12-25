@@ -1,0 +1,8 @@
+{
+  "jetson": "user@host",
+  "usb_path": "USB port name of the controller, as in /sys/bus/usb/devices",
+  "provision_dir": "folder under the Jetson home with board-provision.bin",
+  "stock_dir": "folder under the Jetson home with the stock flash backup pair",
+  "provision_sha256": "SHA-256 of the 2048-byte key page",
+  "stock_sha256": "SHA-256 of the 262144-byte stock backup"
+}

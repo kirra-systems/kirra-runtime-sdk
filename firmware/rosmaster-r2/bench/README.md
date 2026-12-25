@@ -12,8 +12,9 @@ run the `Application` control loop or the `SafetyManager`.
 |---|---|---|
 | `snapper_bench_encoder` | `LAB3` | Authenticated handshake and encoder reports. No motor or servo code; motion commands are ignored. |
 | `snapper_bench_drive` | `SNPR` | The same handshake, one timed motor or servo pulse at a time, and reports of version, wheel counts, battery, motion sensor and stop key. |
+| `snapper_bench_watchdog` | `SNPR` | The same handshake, with motors and steering locked. Hangs on command so the host can time the watchdog reset. See [`watchdog/README.md`](watchdog/README.md). |
 
-Both use the standalone linker script, which keeps the last two 2 KB flash pages
+All use the standalone linker script, which keeps the last two 2 KB flash pages
 free for the board's key record (`0x0803F000`) and boot journal (`0x0803F800`).
 Each boot uses one of the journal's 1,024 slots. When they run out, the image
 refuses every connection until the board is provisioned again.
@@ -117,4 +118,8 @@ ctest --test-dir BUILD -R r2_bench_tests          # drivers, limits, handshake
 pip install unicorn==2.1.4                        # emulator, CI and workstation only
 cd bench/drive/host
 R2_BENCH_IMAGE=TARGET_BUILD/snapper_bench_drive.bin python3 -m unittest -v test_drive_bench
+cd ../../watchdog/host
+R2_WATCHDOG_IMAGE=TARGET_BUILD/snapper_bench_watchdog.bin python3 -m unittest -v test_watchdog_bench
+cd ../kit
+python3 -m unittest -v test_kit
 ```

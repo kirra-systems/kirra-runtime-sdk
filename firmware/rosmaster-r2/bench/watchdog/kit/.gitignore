@@ -1,0 +1,4 @@
+# Local settings and built kits stay out of the repository.
+board.json
+*.zip
+*.bin

@@ -172,6 +172,25 @@ jobs:
           python3 -m venv /tmp/r2-emulator
           /tmp/r2-emulator/bin/pip install unicorn==2.1.4
           /tmp/r2-emulator/bin/python -m unittest -v test_drive_bench
+      - name: Run the watchdog bench image on an emulated Cortex-M3
+        working-directory: firmware/rosmaster-r2/bench/watchdog/host
+        env:
+          R2_WATCHDOG_IMAGE: /tmp/r2-watchdog/snapper_bench_watchdog.bin
+        run: |
+          # The build type the flash kit's pinned image uses (bench/watchdog/README.md).
+          source="$GITHUB_WORKSPACE/firmware/rosmaster-r2"
+          cmake -S "$source" -B /tmp/r2-watchdog -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_TOOLCHAIN_FILE="$source/cmake/arm-none-eabi-cortex-m3.cmake"
+          cmake --build /tmp/r2-watchdog --parallel --target snapper_bench_watchdog
+          built=$(sha256sum "$R2_WATCHDOG_IMAGE" | cut -d' ' -f1)
+          echo "watchdog image SHA-256: $built"
+          # Another compiler or shared code change gives another image. Not an error:
+          # the kit refuses it until its pins are updated.
+          grep -q "$built" ../kit/layout.py || echo "::warning::this build is not the image pinned in bench/watchdog/kit/layout.py"
+          /tmp/r2-emulator/bin/python -m unittest -v test_watchdog_bench
+      - name: Test the watchdog flash kit on a simulated chip
+        working-directory: firmware/rosmaster-r2/bench/watchdog/kit
+        run: python3 -m unittest -v test_kit
       - name: Run the Snapper driving image on an emulated Cortex-M3
         working-directory: firmware/rosmaster-r2/boards/snapper
         env:

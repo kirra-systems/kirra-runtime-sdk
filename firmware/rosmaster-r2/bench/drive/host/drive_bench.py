@@ -143,6 +143,7 @@ class Board:
         self.sequence = 2
         self.version = self.latest = None
         self.bench = False
+        self.features = 0
 
     def frames(self, seconds):
         until = time.monotonic() + seconds
@@ -154,12 +155,12 @@ class Board:
                 del self.buffer[:end]
                 yield wire
 
-    def connect(self):
-        for _ in range(3):
+    def connect(self, attempts=3, wait=1.5):
+        for _ in range(attempts):
             nonce = os.urandom(16)
             hello = pack(HELLO, 1, nonce + struct.pack("<IIBBH", 0x4B524231, 0, 1, 1, 192), self.root)
             self.port.write(b"\0" + hello)
-            for wire in self.frames(1.5):
+            for wire in self.frames(wait):
                 caps = unpack(wire, self.root)
                 if caps and caps[0] == CAPABILITIES and caps[2][4:20] == nonce:
                     return self.finish(hello, wire, caps[2])
@@ -174,6 +175,7 @@ class Board:
             raise BenchError("board nonce does not verify")
         if caps[52:84] != self.digest:
             raise BenchError(f"wrong image on the board: {caps[52:84].hex()}")
+        self.features = caps[44]
         self.bench = bool(caps[44] & 3)  # it runs timed pulses
         self.version = f"{caps[50]}.{caps[49]}.{caps[48]}"
         prk = mac(caps[4:36], self.root)

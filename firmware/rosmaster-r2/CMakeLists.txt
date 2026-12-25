@@ -146,7 +146,13 @@ if(CMAKE_CROSSCOMPILING)
         "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
         boards/snapper/main.cpp firmware/src/status_led_stm32.cpp)
     target_include_directories(snapper_firmware PRIVATE drivers/include boards/snapper)
-    foreach(bench snapper_bench_encoder snapper_bench_drive snapper_firmware)
+    # Watchdog test for R2-RS-014: locked actuators, hangs on command (bench/watchdog).
+    r2_add_firmware_image(snapper_bench_watchdog
+        "${CMAKE_CURRENT_SOURCE_DIR}/firmware/link/stm32f103rc_bringup.ld"
+        bench/watchdog/main.cpp)
+    target_include_directories(snapper_bench_watchdog PRIVATE drivers/include boards/snapper)
+    foreach(bench snapper_bench_encoder snapper_bench_drive snapper_bench_watchdog
+            snapper_firmware)
         target_compile_definitions(${bench} PRIVATE
             LAB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
             LAB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
@@ -155,6 +161,7 @@ if(CMAKE_CROSSCOMPILING)
     # An 8 MHz core has to finish a handshake inside the 250 ms watchdog.
     target_compile_options(snapper_bench_drive PRIVATE -O2)
     target_compile_options(snapper_firmware PRIVATE -O2)
+    target_compile_options(snapper_bench_watchdog PRIVATE -O2)
 endif()
 
 if(R2_BUILD_TESTS)
