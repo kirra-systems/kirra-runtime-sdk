@@ -195,6 +195,14 @@ void test_locked_even_when_active() {
     check(rig.app->last_left_duty_q15() != 0 && rig.app->last_steering_pulse_us() != 1'500U,
           "and asked for output");
     check(!rig.board.actuated, "but no motor or servo pin moved");
+    int cycles = 4;
+    while (cycles < 200 && !rig.latched(Fault::encoder_implausible)) {
+        rig.drive();
+        cycles += 4;
+    }
+    check(cycles <= 100, "locked wheels do not turn, which is a fault within a second");
+    check(rig.app->safety_state() == SafetyState::fault_latched && !rig.board.actuated,
+          "with no bypass for the lock");
 }
 
 void test_sensors_reach_the_safety_manager() {

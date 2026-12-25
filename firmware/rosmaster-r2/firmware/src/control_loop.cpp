@@ -129,6 +129,9 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
                   config.platform.wheel_gains),
+      wheel_monitor_(static_cast<double>(config.platform.left_starting_effort),
+                     static_cast<double>(config.platform.right_starting_effort)),
+      stagnant_wheels_detectable_(detects_stagnant_wheels(config.platform)),
       actuation_locked_(config.actuation_locked) {}
 
 void Application::initialize() noexcept {
@@ -412,6 +415,12 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     const double plausible_limit = max_speed * thresholds_.encoder_plausibility_factor;
     const double runaway_limit = max_speed * thresholds_.runaway_factor;
 
+    // These counts were made under the output of the previous cycle.
+    constexpr double kFullDuty = 32'767.0;
+    const bool wheels_turn = wheel_monitor_.update(
+        {last_left_duty_q15_ / kFullDuty, left_target_mps_, encoders_.left_delta},
+        {last_right_duty_q15_ / kFullDuty, right_target_mps_, encoders_.right_delta}, dt_s);
+
     safety::SafetyInputs inputs{};
     inputs.emergency_stop_asserted = hal_.emergency_stop.asserted();
     inputs.command_fresh = command_fresh();
@@ -420,7 +429,7 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     inputs.thermal_safe = battery_thermal_safe && imu_thermal_safe;
     inputs.encoder_plausible = std::isfinite(left_mps) && std::isfinite(right_mps) &&
                                std::fabs(left_mps) <= plausible_limit &&
-                               std::fabs(right_mps) <= plausible_limit;
+                               std::fabs(right_mps) <= plausible_limit && wheels_turn;
     // No steering-position feedback seam exists yet; a real potentiometer/encoder
     // would populate this. Absent the sensor there is nothing to contradict, so
     // it reports plausible (the commanded angle is already envelope-bounded).
@@ -439,7 +448,7 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
         std::fabs(left_mps) <= thresholds_.motion_stopped_epsilon_mps &&
         std::fabs(right_mps) <= thresholds_.motion_stopped_epsilon_mps;
     inputs.configuration_valid =
-        valid_configuration(platform_) && platform_.calibrated;
+        valid_configuration(platform_) && platform_.calibrated && stagnant_wheels_detectable_;
     return inputs;
 }
 
@@ -454,7 +463,8 @@ void Application::actuate(const WheelSpeeds& speeds, const double dt_s) noexcept
     requested.yaw_rate_rad_s = 0.0;
     if (safety_.motion_permitted() && command_fresh() &&
         command_.mode == MotionMode::track) {
-        const double velocity = static_cast<double>(command_.velocity_mps);
+        const double asked = static_cast<double>(command_.velocity_mps);
+        const double velocity = std::fabs(asked) < kMinimumSpeedMps ? 0.0 : asked;
         const double curvature = static_cast<double>(command_.curvature_per_m);
         requested.longitudinal_velocity_mps = velocity;
         requested.yaw_rate_rad_s = velocity * curvature;
@@ -473,6 +483,9 @@ void Application::disable_actuators() noexcept {
     hal_.motors.disable();
     hal_.steering.disable();
     controller_.reset();
+    wheel_monitor_.reset();
+    left_target_mps_ = 0.0;
+    right_target_mps_ = 0.0;
     last_left_duty_q15_ = 0;
     last_right_duty_q15_ = 0;
     last_steering_pulse_us_ = platform_.servo_center_us;
@@ -490,6 +503,8 @@ void Application::apply_output(const control::MotionOutput& output) noexcept {
     last_right_duty_q15_ = right_duty;
     last_steering_pulse_us_ = pulse;
     steering_angle_rad_ = output.steering_angle_rad;
+    left_target_mps_ = output.left_target_mps;
+    right_target_mps_ = output.right_target_mps;
 }
 
 double Application::wheel_speed_mps(const std::int32_t delta_counts,

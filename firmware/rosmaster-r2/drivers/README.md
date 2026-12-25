@@ -22,7 +22,11 @@ real encoders, IMU, battery, stop key, clock and watchdog. It cannot move the ro
   configured, whatever the control loop asks for;
 - `kSnapperHarness` in `board_manifest.hpp` has actuation off, and turning it on
   does not compile until real actuators replace the locked ones;
-- the configuration is the uncalibrated factory default, so arming is refused.
+- the configuration is the uncalibrated factory default, so arming is refused;
+- with a calibration it arms, but a drive command latches `encoder_implausible` within
+  about a second. **That is expected:** the control loop asks for effort and the locked
+  wheels do not turn, which is what the check is for. There is deliberately no bypass
+  while the actuators are locked. Press RESET to clear it.
 
 It connects to the Jetson over an authenticated session, checks every command for
 replay and age, and reports its safety state, faults, battery, wheel counts and speed

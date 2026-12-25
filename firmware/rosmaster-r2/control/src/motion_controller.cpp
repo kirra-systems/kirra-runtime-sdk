@@ -112,6 +112,12 @@ double VelocityPid::update(const double target_mps,
         return 0.0;
     }
 
+    if (target_mps * integral_ < 0.0 && target_mps * previous_target_ <= 0.0) {
+        // A new direction: what pushed the wheel the old way must not delay it.
+        integral_ = 0.0;
+    }
+    previous_target_ = target_mps;
+
     const auto error = target_mps - measured_mps;
     const auto derivative = initialized_
                                 ? -(measured_mps - previous_measurement_) / dt_s
@@ -153,6 +159,7 @@ double VelocityPid::update(const double target_mps,
 
 void VelocityPid::reset() noexcept {
     integral_ = 0.0;
+    previous_target_ = 0.0;
     previous_measurement_ = 0.0;
     initialized_ = false;
 }
@@ -239,8 +246,11 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
         requested_curvature = std::tan(steering_angle_rad_) / geometry_.wheelbase_m;
     }
     const auto bounded_yaw_rate = bounded_speed * requested_curvature;
+    // The ramp starts below any standstill threshold, also in a curve. The request
+    // itself was checked above, so a creeping ramp is not a turn on the spot.
+    constexpr double kNoStandstill = 0.0;
     const auto kinematic = kinematics::inverse_ackermann(
-        geometry_, {bounded_speed, bounded_yaw_rate});
+        geometry_, {bounded_speed, bounded_yaw_rate}, kNoStandstill);
     if (kinematic.status != kinematics::KinematicsStatus::ok) {
         reset();
         return {0.0, 0.0, 0.0, kinematic.status};
@@ -254,7 +264,7 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
     const auto applied_yaw_rate =
         bounded_speed * std::tan(steering_angle_rad_) / geometry_.wheelbase_m;
     const auto applied_kinematic = kinematics::inverse_ackermann(
-        geometry_, {bounded_speed, applied_yaw_rate});
+        geometry_, {bounded_speed, applied_yaw_rate}, kNoStandstill);
     if (applied_kinematic.status != kinematics::KinematicsStatus::ok) {
         reset();
         return {0.0, 0.0, 0.0, applied_kinematic.status};
@@ -275,6 +285,8 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
         right_command,
         steering_angle_rad_,
         kinematics::KinematicsStatus::ok,
+        applied_kinematic.value.left_rear_velocity_mps,
+        applied_kinematic.value.right_rear_velocity_mps,
     };
 }
 

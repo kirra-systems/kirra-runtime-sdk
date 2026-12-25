@@ -146,6 +146,7 @@ public:
     // Simple proportional + feed-forward wheel gains so a nonzero body command
     // yields a nonzero duty in the happy-path assertion.
     platform.wheel_gains.left = platform.wheel_gains.right = {1.0, 0.0, 0.0, 1.0, 0.0};
+    platform.left_starting_effort = platform.right_starting_effort = 0.02F;
     return platform;
 }
 

@@ -23,6 +23,8 @@ CALIBRATION = {
     "left_encoder_counts_per_revolution": 835, "right_encoder_counts_per_revolution": 835,
     "command_timeout_ms": 100,
     **{f"{side}_{gain}": 0.5 for side in ("left", "right") for gain in calibration.GAINS},
+    "left_integral": 5.0, "right_integral": 5.0,
+    "left_starting_effort": 0.1, "right_starting_effort": 0.08,
 }
 
 from test_drive_bench import KEY, Emulator, GPIOB, GPIOC, Port, TIM1, TIM8, Uc  # noqa: E402

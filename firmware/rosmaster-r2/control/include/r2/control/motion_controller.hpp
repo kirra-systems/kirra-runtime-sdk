@@ -58,6 +58,7 @@ public:
 private:
     PidGains gains_;
     double integral_{0.0};
+    double previous_target_{0.0};
     double previous_measurement_{0.0};
     bool initialized_{false};
     bool gains_valid_{false};
@@ -68,6 +69,9 @@ struct MotionOutput {
     double right_motor_command;
     double steering_angle_rad;
     kinematics::KinematicsStatus status;
+    // The speed asked of each wheel, after shaping and steering.
+    double left_target_mps{0.0};
+    double right_target_mps{0.0};
 };
 
 class MotionController {

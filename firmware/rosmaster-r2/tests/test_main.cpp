@@ -109,6 +109,8 @@ r2::application::PlatformConfiguration calibrated_configuration() {
     configuration.right_encoder_counts_per_revolution = 835U;
     configuration.wheel_gains.left = {0.5, 1.0, 0.0, 0.25, 2.0};
     configuration.wheel_gains.right = {0.75, 1.0, 0.0, 0.25, 2.0};
+    configuration.left_starting_effort = 0.12F;
+    configuration.right_starting_effort = 0.06F;
     return configuration;
 }
 
@@ -489,6 +491,13 @@ void test_configuration_rollback() {
     CHECK(loaded.servo_left_is_shorter);
     CHECK(loaded.wheel_gains.left.anti_windup == 2.0);
     CHECK(loaded.wheel_gains.right.proportional == 0.75);
+    CHECK(loaded.left_starting_effort == 0.12F && loaded.right_starting_effort == 0.06F);
+    for (const float effort : {0.0F, -0.1F, 0.96F, NAN}) {
+        // Not measured, or its trip effort is more than the motor command can be.
+        auto unmeasured = configuration;
+        unmeasured.right_starting_effort = effort;
+        CHECK(!r2::application::valid_configuration(unmeasured));
+    }
     auto unusable = configuration;
     unusable.wheel_gains.right = {};
     CHECK(!r2::application::valid_configuration(unusable));
@@ -1186,11 +1195,42 @@ struct DriveRig {
     }
 
     void drive() {
-        transport.push(app_test::make_motion_frame(key, sequence++, 0.5F, 1.0F, 1U, true));
+        transport.push(
+            app_test::make_motion_frame(key, sequence++, speed_mps, curvature, 1U, true));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
+        encoders.sample_.left_delta = left_wheel.turn(motors.left_, left_encoder);
+        encoders.sample_.right_delta = right_wheel.turn(motors.right_, right_encoder);
     }
+    void drive(const int cycles) {
+        for (int cycle = 0; cycle < cycles; ++cycle) {
+            drive();
+        }
+    }
+    [[nodiscard]] bool latched(const r2::safety::Fault fault) const {
+        return (app.latched_faults() & r2::safety::bit(fault)) != 0U;
+    }
+
+    // Follows its duty with a 0.1 s lag. Full duty is 2 m/s, 64 counts a cycle.
+    struct Wheel {
+        double speed{0.0};
+        double position{0.0};
+        std::int32_t turn(const std::int16_t duty, const double encoder) noexcept {
+            speed += 0.1 * (duty * 64.0 / 32'767.0 - speed);
+            const double before = std::floor(position);
+            position += speed;
+            return static_cast<std::int32_t>(encoder * (std::floor(position) - before));
+        }
+    };
+    Wheel left_wheel{};
+    Wheel right_wheel{};
+    // What the encoder counts of it: 1 is healthy, 0 dead, -1 reversed.
+    static constexpr double kHealthy = 1.0;
+    double left_encoder{kHealthy};
+    double right_encoder{kHealthy};
+    float speed_mps{0.5F};
+    float curvature{1.0F};
 
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U, 2U, 3U}};
     std::uint32_t sequence{3U};
@@ -1233,6 +1273,153 @@ void test_battery_limits() {
     CHECK(state_after(9.0F, 200) != r2::safety::SafetyState::active);
     CHECK(state_after(12.6F, 200) == r2::safety::SafetyState::active);
     CHECK(state_after(14.0F, 200) != r2::safety::SafetyState::active);
+}
+
+// Feeds the monitor until it objects. Returns that cycle, or 0 if it never does.
+template <class Left, class Right>
+int objects_after(const Left left, const Right right, const int cycles = 300) {
+    r2::safety::WheelMonitor monitor{0.10, 0.20};
+    for (int cycle = 1; cycle <= cycles; ++cycle) {
+        if (!monitor.update(left(cycle), right(cycle), 0.01)) {
+            return cycle;
+        }
+    }
+    return 0;
+}
+
+void test_wheel_monitor() {
+    using r2::safety::WheelCycle;
+    const auto wheel = [](const double effort, const double target, const std::int32_t counts) {
+        return [=](int) { return WheelCycle{effort, target, counts}; };
+    };
+    const auto turning = wheel(0.3, 0.2, 8);
+    const auto resting = wheel(0.0, 0.0, 0);
+
+    CHECK(objects_after(turning, turning) == 0);
+    CHECK(objects_after(resting, resting) == 0);
+    // Stagnant: 200 ms at the trip effort, for each wheel and its own starting effort.
+    CHECK(objects_after(wheel(0.16, 0.2, 0), resting) == 20);
+    CHECK(objects_after(resting, wheel(0.25, 0.2, 0)) == 20);
+    CHECK(objects_after(resting, wheel(-0.25, -0.2, 0)) == 20);
+    CHECK(objects_after(wheel(0.14, 0.2, 0), resting) == 0);
+    CHECK(objects_after(resting, wheel(0.24, 0.2, 0)) == 0);
+    CHECK(objects_after(wheel(0.5, 0.2, 0), wheel(0.5, 0.2, 0)) == 20);
+    // An edge that flickers by a few counts is not progress.
+    const auto flicker = [](const int cycle) {
+        return WheelCycle{0.16, 0.2, cycle == 1 ? 3 : (cycle % 2 == 0 ? -6 : 6)};
+    };
+    CHECK(objects_after(flicker, turning) == 20);
+    // Nor does an effort that jumps about with it hide it for long.
+    const auto jumping = [](const int cycle) {
+        return WheelCycle{cycle % 3 == 0 ? 0.05 : 0.3, 0.2, 0};
+    };
+    CHECK(objects_after(jumping, turning) > 0 && objects_after(jumping, turning) <= 60);
+    // Left behind: too little effort to be stagnant, but the other wheel turns.
+    CHECK(objects_after(wheel(0.05, 0.2, 0), turning) == 120);
+    CHECK(objects_after(turning, wheel(0.05, 0.2, 0)) == 120);
+    CHECK(objects_after(wheel(0.05, 0.02, 0), turning) == 0);  // may stand still
+    // The tightest R2 turn: the inner wheel makes half the counts of the outer one.
+    CHECK(objects_after(wheel(0.05, 0.03, 1), wheel(0.05, 0.06, 2)) == 0);
+    // Reversed: against target and effort. 128 counts at 8 a cycle.
+    CHECK(objects_after(wheel(0.3, 0.2, -8), turning) == 16);
+    CHECK(objects_after(turning, wheel(-0.3, -0.2, 8)) == 16);
+    // Braking: still rolling forward, asked to go forward, pushed back.
+    CHECK(objects_after(wheel(-0.3, 0.2, 8), wheel(-0.3, 0.2, 8)) == 0);
+}
+
+void test_bad_encoders_stop_the_drive() {
+    using r2::safety::Fault;
+    using r2::safety::SafetyState;
+    constexpr double kGood = DriveRig::kHealthy;
+    {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.drive(300);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        rig.speed_mps = -0.5F;  // braking, then the other way
+        rig.drive(300);
+        rig.speed_mps = 0.0F;
+        rig.drive(300);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        CHECK(rig.app.active_faults() == 0U);
+    }
+    struct Bad {
+        double left;
+        double right;
+    };
+    for (const Bad bad : {Bad{0.0, kGood}, Bad{kGood, 0.0}, Bad{0.0, 0.0}, Bad{-kGood, kGood},
+                          Bad{kGood, -kGood}}) {
+        for (const bool while_moving : {false, true}) {
+            DriveRig rig{app_test::calibrated_platform()};
+            if (while_moving) {
+                rig.drive(100);
+                CHECK(rig.app.safety_state() == SafetyState::active);
+            }
+            rig.left_encoder = bad.left;
+            rig.right_encoder = bad.right;
+            rig.drive(60);
+            CHECK(rig.latched(Fault::encoder_implausible));
+            CHECK(rig.app.safety_state() == SafetyState::fault_latched);
+            CHECK(rig.app.bridge_disabled() && !rig.motors.output_enabled());
+            CHECK(rig.motors.left_ == 0 && rig.motors.right_ == 0);
+            rig.left_encoder = rig.right_encoder = kGood;
+            rig.drive(100);
+            CHECK(rig.app.safety_state() == SafetyState::fault_latched);  // until a reset
+        }
+    }
+}
+
+void test_calibration_must_reveal_a_stagnant_wheel() {
+    const auto good = app_test::calibrated_platform();
+    CHECK(r2::application::detects_stagnant_wheels(good));
+    const auto refuses = [](const r2::application::PlatformConfiguration& platform) {
+        DriveRig rig{platform};
+        rig.drive(5);
+        return !r2::application::detects_stagnant_wheels(platform) &&
+               rig.latched(r2::safety::Fault::configuration_invalid) &&
+               !rig.motors.output_enabled();
+    };
+    auto weak = good;
+    weak.wheel_gains.left = {0.1, 0.1, 0.0, 0.1, 0.0};
+    CHECK(refuses(weak));
+    weak = good;
+    weak.wheel_gains.right = {0.1, 0.1, 0.0, 0.1, 0.0};
+    CHECK(refuses(weak));
+    weak = good;
+    weak.right_starting_effort = 0.5F;  // more than the gains reach in time
+    CHECK(refuses(weak));
+    weak = good;
+    weak.left_starting_effort = 0.96F;  // no room for the trip effort
+    CHECK(refuses(weak));
+}
+
+void test_slow_and_curved_starts() {
+    DriveRig slow{app_test::calibrated_platform()};
+    slow.speed_mps = 0.04F;  // below the lowest speed: a stop
+    slow.drive(100);
+    CHECK(slow.app.last_left_duty_q15() == 0 && slow.app.last_right_duty_q15() == 0);
+
+    // A gentle ramp in a tight curve creeps before it moves; it must not be taken for
+    // a turn on the spot and start over each cycle.
+    r2::control::MotionLimits limits{0.5, 0.3, 0.3, 2.4, 3.0};
+    const r2::control::PidGains gains{1.0, 0.0, 0.0, 1.0, 0.0};
+    r2::control::MotionController controller{
+        {0.2354, 0.1911, 0.0333375, 0.68}, limits, {gains, gains}};
+    r2::control::MotionOutput output{};
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        output = controller.update({0.05, 0.05 * 3.4}, 0.0, 0.0, 0.01);
+    }
+    CHECK(near(output.left_target_mps + output.right_target_mps, 0.1, 1.0e-9));
+    CHECK(output.steering_angle_rad > 0.6);
+}
+
+void test_reversing_drops_the_old_push() {
+    r2::control::VelocityPid pid{{0.0, 5.0, 0.0, 0.0, 0.0}};
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        (void)pid.update(0.1, 0.0, 0.01, -1.0, 1.0);
+    }
+    CHECK(pid.update(0.1, 0.0, 0.01, -1.0, 1.0) > 0.4);
+    (void)pid.update(-0.1, 0.0, 0.01, -1.0, 1.0);
+    CHECK(pid.update(-0.1, 0.0, 0.01, -1.0, 1.0) < 0.0);
 }
 
 // ── Application runner (#968) ───────────────────────────────────────────────
@@ -1358,6 +1545,11 @@ int main() {
     test_control_loop_gating();
     test_steering_direction();
     test_battery_limits();
+    test_wheel_monitor();
+    test_bad_encoders_stop_the_drive();
+    test_calibration_must_reveal_a_stagnant_wheel();
+    test_slow_and_curved_starts();
+    test_reversing_drops_the_old_push();
     test_application_runner();
     test_safe_hal_immobilized();
     test_heartbeat();

@@ -85,6 +85,7 @@ python3 drive_bench.py motor M1 200 --ms 1000 --sha256 DIGEST --provision RECORD
 | 2b | M1, M4 and steering | `identify`, 10 forward turns of the left wheel by hand, `identify`, the same for the right, `identify` | Which count moves, its sign, and the difference. **Done 2026-12-25: left is M1, +8251; right is M4, +8237.** That fits 825 per turn (8,250), not the stock firmware's 836 (8,360). The wheel sensors are expected to share the motor plugs, so this cannot be done unplugged. |
 | 3 | as in 2b | `motor M1 -400`, then down in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
 | 4 | as in 2b | `motor M4 400`, then up in steps of 20 until it turns | Direction (forward expected), and the value where it starts to move. |
+| 4b | as in 3 and 4 | none | The starting effort for `calibration.py`: (value where it starts to move - 444) / 556, at least 0.01, for each wheel. Wheels-up values are too low to drive with; it has to be measured again on the ground. |
 | 5 | as in 2b | `servo S1 1500`, then `servo S1 1600` | That S1 moves it, and which way. The stock firmware's center is about 1490. If nothing moves, stop: the plug is not on S1. |
 | 6 | as in 2b | 1500, then steps of 25 µs either way | The pulse where the linkage nears its stop, on each side. |
 

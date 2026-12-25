@@ -7,6 +7,10 @@
 
 The page belongs at 0x0803A000 or 0x0803A800. The board uses the valid copy with
 the higher generation. This tool never touches a board.
+
+The board also refuses to arm if the gains are too weak to notice a wheel that does
+not turn: at 0.05 m/s, on the inside of the tightest turn, each wheel's command must
+reach its starting effort + 0.05 within one second (detects_stagnant_wheels).
 """
 import json
 import math
@@ -14,7 +18,7 @@ import pathlib
 import struct
 import sys
 
-MAGIC, SCHEMA, SIZE, PAGE = 0x32433252, 2, 120, 2048
+MAGIC, SCHEMA, SIZE, PAGE = 0x32433252, 3, 120, 2048
 GAINS = ("proportional", "integral", "derivative", "feedforward", "anti_windup")
 # Name, struct format, lowest, highest. Same order and ranges as the firmware.
 FIELDS = (
@@ -35,7 +39,12 @@ FIELDS = (
     ("left_encoder_counts_per_revolution", "I", 1, 2**32 - 1),
     ("right_encoder_counts_per_revolution", "I", 1, 2**32 - 1),
     ("command_timeout_ms", "H", 20, 1000),
-) + tuple((f"{side}_{gain}", "f", 0.0, 10_000.0) for side in ("left", "right") for gain in GAINS)
+) + tuple((f"{side}_{gain}", "f", 0.0, 10_000.0) for side in ("left", "right") for gain in GAINS) + (
+    # Fraction of the full motor command at which the wheel just starts to turn, on the
+    # ground. The board needs 0.05 more than this to tell a wheel that is not turning.
+    ("left_starting_effort", "f", 0.01, 0.95),
+    ("right_starting_effort", "f", 0.01, 0.95),
+)
 LAYOUT = "<IHH" + "".join(kind for _, kind, _, _ in FIELDS)
 assert struct.calcsize(LAYOUT) + 4 <= SIZE
 

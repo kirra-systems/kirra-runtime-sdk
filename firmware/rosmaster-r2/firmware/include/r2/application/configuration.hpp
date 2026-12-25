@@ -8,7 +8,7 @@
 
 namespace r2::application {
 
-inline constexpr std::uint16_t kConfigurationSchema = 2U;
+inline constexpr std::uint16_t kConfigurationSchema = 3U;
 inline constexpr std::size_t kConfigurationImageBytes = 120U;
 inline constexpr std::size_t kConfigurationSlotBytes = 2'048U;
 
@@ -35,10 +35,21 @@ struct PlatformConfiguration {
     std::uint32_t right_encoder_counts_per_revolution{0U};
     std::uint16_t command_timeout_ms{100U};
     control::WheelPidGains wheel_gains{};
+    // The motor command (0 to 1) at which each wheel just starts to turn, loaded.
+    float left_starting_effort{0.0F};
+    float right_starting_effort{0.0F};
 };
+
+// The lowest speed the vehicle is driven at. A slower command is a stop.
+inline constexpr double kMinimumSpeedMps = 0.05;
 
 [[nodiscard]] PlatformConfiguration factory_defaults() noexcept;
 [[nodiscard]] bool valid_configuration(const PlatformConfiguration& configuration) noexcept;
+
+// Whether the speed loops push hard enough for safety::WheelMonitor to notice a wheel
+// that does not turn: at kMinimumSpeedMps, on the inside of the tightest turn, each
+// must reach its trip effort within WheelMonitor::kReachS. Slow; call it once.
+[[nodiscard]] bool detects_stagnant_wheels(const PlatformConfiguration& configuration) noexcept;
 
 struct ConfigurationSlotAddresses {
     std::uint32_t a;

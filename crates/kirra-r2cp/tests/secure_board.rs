@@ -57,6 +57,7 @@ fn simulator() -> Option<&'static Path> {
                 "firmware/src/runner.cpp",
                 "firmware/src/configuration.cpp",
                 "safety/src/safety_manager.cpp",
+                "safety/src/wheel_monitor.cpp",
                 "protocol/src/wire.cpp",
                 "protocol/src/command_ack.cpp",
                 "kinematics/src/ackermann.cpp",

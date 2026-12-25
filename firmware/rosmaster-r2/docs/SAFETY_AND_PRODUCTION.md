@@ -157,6 +157,20 @@ control loop could mask a dead safety/link service.
 - **Encoder:** illegal quadrature/error input where available, impossible delta,
   stagnant encoder under sustained effort, left/right residual versus commanded
   curvature.
+  `safety::WheelMonitor` latches `encoder_implausible`, for each rear wheel, on:
+  - 200 ms at 5 points or more above the wheel's starting effort with less than 8 net
+    counts;
+  - less than 8 net counts in 1.2 s while the wheel is asked to move and the other
+    one makes 64, whatever the effort. In the tightest R2 turn the inner wheel still
+    makes half the counts of the outer one, which is 32;
+  - 128 counts against both its target and its effort. Braking opposes only the effort.
+
+  A blocked wheel or rolling back on a slope looks the same and latches too. The board
+  refuses to arm when a wheel's starting effort is not measured, or its gains could not
+  reach the first limit within one second at 0.05 m/s, the lowest speed driven (a slower
+  command is a stop). `simulation/wheel_monitor_sim.cpp` checks all of this with dead,
+  reversed and flickering encoders. Measure the starting effort on the ground: false
+  trips begin when a wheel needs about 3 points more than its calibration says.
 - **Steering:** feedback-versus-command residual and rate when feedback exists;
   without feedback only output pulse integrity can be checked.
 - **Slip:** compare rear differential/yaw model with gyro yaw; increase odometry

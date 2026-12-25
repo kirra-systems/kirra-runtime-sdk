@@ -25,6 +25,7 @@
 #include "r2/protocol/command_ack.hpp"
 #include "r2/protocol/wire.hpp"
 #include "r2/safety/safety_manager.hpp"
+#include "r2/safety/wheel_monitor.hpp"
 
 #include <array>
 #include <cstdint>
@@ -198,6 +199,8 @@ private:
     std::array<std::uint8_t, protocol::kMacKeySize> link_key_;
     safety::SafetyManager safety_{};
     control::MotionController controller_;
+    safety::WheelMonitor wheel_monitor_;
+    bool stagnant_wheels_detectable_;
     MotionCommand command_{};
     bool command_valid_{false};
     std::uint64_t last_command_us_{0U};
@@ -216,6 +219,8 @@ private:
     std::int16_t last_left_duty_q15_{0};
     std::int16_t last_right_duty_q15_{0};
     std::uint16_t last_steering_pulse_us_{0U};
+    double left_target_mps_{0.0};
+    double right_target_mps_{0.0};
     bool bridge_disabled_{true};
 };
 
