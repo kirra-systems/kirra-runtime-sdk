@@ -8,8 +8,8 @@ a time — each individually reasonable, the sum not.
 
 So it is checked rather than trusted:
 
-  * `sim.rs`, `handshake.rs`, `lib.rs`, `pty.rs` must contain NO `unsafe` block.
-    These are the codec, the framing, the handshake evaluator and the PTY
+  * Every other file (PURE below) must contain NO `unsafe` block.
+    These are the codec, the framing, the handshakes and the PTY
     binding — the parts a differential test compares against the firmware's
     normative `wire.cpp`, and the parts a reviewer reads for safety logic.
   * `link.rs` may contain unsafe only inside the three named ioctl wrappers,
@@ -27,7 +27,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent.parent / "crates" / "kirra-r2cp" / "src"
 
 # Files that must be entirely free of unsafe blocks.
-PURE = ("lib.rs", "sim.rs", "handshake.rs", "pty.rs")
+PURE = ("lib.rs", "sim.rs", "handshake.rs", "secure.rs", "robot_state.rs", "pty.rs")
 
 # The only functions allowed to contain one, and what each is for.
 ALLOWED_IOCTL_FNS = {

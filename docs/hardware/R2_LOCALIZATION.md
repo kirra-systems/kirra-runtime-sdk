@@ -19,7 +19,9 @@ small Kirra pieces. None of them can command motion.
 Add to `/etc/kirra/robot.env`, the file the `kirra-consumer` unit reads
 (NOT `kirra.env`, which is the verifier's). The scale is the measured one from
 `robot/install/env.template`; odometry needs `KIRRA_DRIVE_MODE=r2_ackermann`
-in the same file:
+in the same file. With a Snapper board (`r2cp`), use
+`firmware/rosmaster-r2/drivers/README.md` instead, which also needs
+`KIRRA_R2_WHEELBASE_M`:
 
 ```bash
 sudo grep -E "DRIVE_MODE|ODOM" /etc/kirra/robot.env   # expect r2_ackermann

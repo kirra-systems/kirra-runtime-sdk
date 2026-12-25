@@ -24,6 +24,8 @@ inline constexpr std::size_t kCommandAckPayloadSize = 28U;
 // coerced: a result the receiver does not understand is not evidence that a
 // command succeeded, and mapping it to the nearest known code would turn "I do
 // not know what happened" into "accepted".
+// The width of the wire field.
+// NOLINTNEXTLINE(performance-enum-size)
 enum class AckResult : std::uint16_t {
     accepted = 0U,
     // Honoured in MODIFIED form, tightened against the calibrated envelope.

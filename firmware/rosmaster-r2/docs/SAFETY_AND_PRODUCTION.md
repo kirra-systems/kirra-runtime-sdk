@@ -56,8 +56,10 @@ pipeline:
    servo before any drive decision; motion is issued only while
    `motion_permitted()` AND a fresh TRACK command is held; every other reachable
    state drives the body command to zero so the jerk-limited controller
-   decelerates to rest with the bridge still braking. The steering angle maps to
-   the servo pulse through the calibrated `servo_minimum/center/maximum_us`.
+   decelerates to rest under speed control, holding its steering angle until the
+   ramp reaches zero. A hard cut lets the wheels coast. The steering angle maps to
+   the servo pulse through the calibrated `servo_minimum/center/maximum_us` and
+   `servo_left_is_shorter`.
 
 Consequently an uncalibrated or invalid configuration raises
 `configuration_invalid` and immobilizes the platform (arming is refused, the
@@ -86,6 +88,8 @@ seams (asserted e-stop, invalid battery/IMU samples, a silent transport, disable
 actuators). A driverless boot therefore lands directly in a latched-safe,
 bridge-disabled state: the platform is immobilized until real, healthy peripherals
 are wired in one seam at a time. This is asserted by the host tests.
+`snapper_firmware` is the next stage: real sensors and link, still-locked actuators
+(`drivers/README.md`).
 
 ## Fault policy
 

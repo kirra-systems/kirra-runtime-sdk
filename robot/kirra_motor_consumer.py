@@ -545,6 +545,10 @@ def main() -> int:
     r2cp_command_timeout_ms = (
         _req_int("KIRRA_R2CP_COMMAND_TIMEOUT_MS") if drive_mode == DRIVE_MODE_R2CP else 0
     )
+    # Which board, and which firmware on it. No unauthenticated fallback: with
+    # either unset the consumer refuses to start.
+    r2cp_provision = _req("KIRRA_R2CP_PROVISION") if drive_mode == DRIVE_MODE_R2CP else ""
+    r2cp_image = _req("KIRRA_R2CP_IMAGE_SHA256") if drive_mode == DRIVE_MODE_R2CP else ""
     r2_cal = None
     r2_matcher = None  # closed-loop speed matcher (r2 mode + KIRRA_R2_CLOSED_LOOP)
     if drive_mode == DRIVE_MODE_R2:
@@ -591,9 +595,10 @@ def main() -> int:
     # command forward indefinitely. Ackermann dead-reckoning: forward travel from
     # the mean rear-wheel distance, heading from the STEERING angle (never the
     # per-wheel encoder difference — the R2's independent rear motors differ ~34%
-    # at equal PWM and would fabricate phantom yaw). r2 mode only.
+    # at equal PWM and would fabricate phantom yaw). In r2cp mode the counts and
+    # the steering angle come from the board's own reports (snapper_feed.py).
     odom_enabled = (
-        drive_mode == DRIVE_MODE_R2
+        drive_mode in (DRIVE_MODE_R2, DRIVE_MODE_R2CP)
         and (os.environ.get("KIRRA_R2_ODOM_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
     )
     odom_m_per_tick = _req_float("KIRRA_R2_M_PER_TICK") if odom_enabled else 0.0
@@ -616,6 +621,26 @@ def main() -> int:
     if odom_enabled and odom_period_ms <= 0:
         print("FATAL: KIRRA_R2_ODOM_PERIOD_MS must be > 0", file=sys.stderr)
         return 2
+    # What else a Snapper board reports while it drives. All opt-in, r2cp only.
+    board_odom = None
+    imu_enabled = False
+    fleet_folder = fleet_robot_id = ""
+    if drive_mode == DRIVE_MODE_R2CP:
+        import snapper_feed
+
+        imu_enabled = (os.environ.get("KIRRA_R2_IMU_ENABLED") or "").strip().lower() in (
+            "1", "true", "yes", "on"
+        )
+        fleet_folder = (os.environ.get("KIRRA_CONTROLLER_REPORT_DIR") or "").strip()
+        if fleet_folder:
+            fleet_robot_id = _req("KIRRA_ROBOT_ID").strip()
+        if odom_enabled:
+            try:
+                board_odom = snapper_feed.BoardOdometry(
+                    odom_m_per_tick, _req_float("KIRRA_R2_WHEELBASE_M"))
+            except ValueError as e:
+                print(f"FATAL: board odometry: {e}", file=sys.stderr)
+                return 2
 
     topic = os.environ.get("KIRRA_RELEASE_TOPIC", "/kirra/release")
 
@@ -683,7 +708,8 @@ def main() -> int:
         # Same .so the verify core already loaded — one dlopen, one library.
         r2cp_lib = r2cp_mod.bind(consumer.lib)
         try:
-            r2cp_link = r2cp_mod.open(r2cp_lib, motor_port, r2cp_handshake_timeout_ms)
+            r2cp_link = r2cp_mod.open_secure(
+                r2cp_lib, motor_port, r2cp_handshake_timeout_ms, r2cp_provision, r2cp_image)
         except r2cp_mod.R2cpError as e:
             # Exit CLASS matters: kirra-consumer.service carries
             # RestartPreventExitStatus=2, so returning 2 here for a peer that
@@ -709,6 +735,7 @@ def main() -> int:
             r2cp_link.activate(r2cp_command_timeout_ms)
         except r2cp_mod.R2cpError as e:
             print(f"FATAL: R2CP peer would not arm: {e}", file=sys.stderr)
+            print(f"board report: {r2cp_link.board_report()}", file=sys.stderr)
             print("motion output remains unavailable", file=sys.stderr)
             r2cp_link.send_stop(1_000_000, 0)
             r2cp_link.close()
@@ -811,8 +838,13 @@ def main() -> int:
             )
             return 2
 
+    stopping = False  # set by the first safe_stop; the board is not re-armed after it
+    standing = False  # r2cp: the board said it was idle and has accepted no release since
+
     def safe_stop() -> None:
         # SS-002 shutdown guarantee: command zero, best-effort, idempotent.
+        nonlocal stopping
+        stopping = True
         try:
             if drive_mode == DRIVE_MODE_R2CP:
                 # Best-effort: True means the bytes were written, NOT that
@@ -850,8 +882,10 @@ def main() -> int:
     cl_debug_ctr = 0  # throttle counter for the closed-loop debug log
     last_delta_rad = 0.0  # steering angle of the last actuation (odom heading source)
 
-    def actuate(linear: float, angular: float) -> None:
-        nonlocal cl_debug_ctr, last_delta_rad
+    def actuate(linear: float, angular: float, released: bool = False) -> None:
+        # `released` marks a frame the verify core just released, as opposed to the
+        # liveness clock's slow-down ramp. Only r2cp mode looks at it.
+        nonlocal cl_debug_ctr, last_delta_rad, standing
         if rx_debug:
             # Reaching here means the core RELEASED — a refusal never calls
             # actuate. This is the release boundary, not a decision point.
@@ -861,27 +895,50 @@ def main() -> int:
         if drive_mode == DRIVE_MODE_R2CP:
             # 🔴 TRANSPORT ONLY. `linear`/`angular` are what the verify core
             # already released; nothing here decides, clamps or authorizes.
-            # Exactly one MOTION_COMMAND per call — the release boundary is
-            # upstream, and a refused release never reaches this function.
+            # One MOTION_COMMAND per call, sent once more only if an idle board
+            # had to be armed for it. The release boundary is upstream, and a
+            # refused release never reaches this function.
             #
             # Curvature from angular/linear: at a standstill there is no
             # kinematic curvature to express, so a stop carries zero rather
             # than an infinity the peer would refuse as non-finite.
+            if standing and not released:
+                linear = angular = 0.0  # nothing to slow down; the ramp must not start it
             curvature = (angular / linear) if abs(linear) > 1e-6 else 0.0
-            ack = r2cp_link.command(
-                velocity_mps=linear,
-                curvature_per_m=curvature,
-                acceleration_limit_mps2=stop_decel_mps2,
-                jerk_limit_mps3=0.0,
-                valid_for_us=max(control_period_ms * missed_periods, 20) * 1000,
-                command_id=_next_command_id(),
-                source_time_us=_now_us(),
-                timeout_ms=r2cp_command_timeout_ms,
-            )
-            if not ack.accepted:
-                # A refusal is an expected operating condition (disarmed,
-                # stale, replayed), not a link fault — surfaced, never
-                # retried, and never worked around.
+            made_us = _now_us()
+
+            def send():
+                return r2cp_link.command(
+                    velocity_mps=linear,
+                    curvature_per_m=curvature,
+                    acceleration_limit_mps2=stop_decel_mps2,
+                    jerk_limit_mps3=0.0,
+                    valid_for_us=max(control_period_ms * missed_periods, 20) * 1000,
+                    command_id=_next_command_id(),
+                    source_time_us=made_us,  # also when sent again: the board judges its age
+                    timeout_ms=r2cp_command_timeout_ms,
+                )
+
+            ack = send()
+            standing = standing or ack.can_arm
+            if (ack.can_arm and released and abs(linear) > 1e-6 and not stopping):
+                # The board goes idle whenever commands pause, and always between
+                # the arming check at startup and the first release. Arm it again
+                # for a release that asks for motion. The slow-down ramp never
+                # does, and a faulted board or a pressed stop key is not `can_arm`.
+                try:
+                    r2cp_link.activate(r2cp_command_timeout_ms)
+                except r2cp_mod.R2cpError as e:
+                    print(f"R2CP board would not arm again: {e}", file=sys.stderr)
+                    return
+                if stopping:
+                    return
+                ack = send()  # refused if arming took too long; the next release drives
+            if ack.accepted:
+                standing = standing and not released
+            else:
+                # A refusal is an expected operating condition (faulted, stale,
+                # replayed), not a link fault: surfaced, never worked around.
                 print(f"R2CP command refused: result={ack.result} "
                       f"safety_state={ack.safety_state} "
                       f"timed_out={ack.timed_out}", file=sys.stderr)
@@ -961,7 +1018,7 @@ def main() -> int:
     # one configured value means the two can never drift apart.
     frame_handler = make_frame_handler(
         consumer,
-        actuate,
+        lambda linear, angular: actuate(linear, angular, released=True),
         warn=node.get_logger().warn,
         error=node.get_logger().error,
         clock_guard=ClockStepGuard(maximum_token_lifetime_ms),
@@ -1033,6 +1090,8 @@ def main() -> int:
         _tick_handler = make_tick_handler(consumer, actuate)
     node.create_timer(control_period_ms / 1000.0, _tick_handler)
 
+    fleet = None  # Live Fleet reporter (r2cp mode, opt-in)
+
     # R2 wheel-odometry publisher (opt-in). Reads the rear-wheel encoders each
     # period and publishes an Ackermann dead-reckoning pose so the planner sees
     # the ego advance and stops at the goal. Read-only w.r.t. actuation — never
@@ -1041,6 +1100,31 @@ def main() -> int:
         from nav_msgs.msg import Odometry  # robot-only dep; imported under the gate
 
         odom_pub = node.create_publisher(Odometry, odom_topic, 10)
+
+        def publish_odom(pose, speed_mps: float, turn_rate_rad_s: float) -> None:
+            msg = Odometry()
+            msg.header.stamp = node.get_clock().now().to_msg()
+            msg.header.frame_id = odom_frame
+            msg.child_frame_id = odom_child_frame
+            msg.pose.pose.position.x = pose.x_m
+            msg.pose.pose.position.y = pose.y_m
+            qz, qw = yaw_to_quaternion_zw(pose.yaw_rad)
+            msg.pose.pose.orientation.z = qz
+            msg.pose.pose.orientation.w = qw
+            msg.twist.twist.linear.x = speed_mps
+            msg.twist.twist.angular.z = turn_rate_rad_s
+            # Honest covariance: this is UN-fused wheel dead-reckoning, loosely
+            # trusted. A modest diagonal (x,y,yaw / vx,wz) tells a downstream
+            # estimator not to treat it as ground truth; occy ignores it. The
+            # unset DOF rows stay 0 (planar robot). Indices: 6x6 row-major.
+            msg.pose.covariance[0] = 0.02   # x
+            msg.pose.covariance[7] = 0.02   # y
+            msg.pose.covariance[35] = 0.05  # yaw
+            msg.twist.covariance[0] = 0.05  # vx
+            msg.twist.covariance[35] = 0.10  # wz
+            odom_pub.publish(msg)
+
+    if odom_enabled and drive_mode == DRIVE_MODE_R2:
         odom_state = odom_zero()
         odom_debug = (os.environ.get("KIRRA_R2_ODOM_DEBUG") or "").strip().lower() in (
             "1", "true", "yes", "on"
@@ -1076,27 +1160,7 @@ def main() -> int:
             # Signed forward speed: project the step onto the entry heading.
             forward = dist if (dx * math.cos(prev.yaw_rad) + dy * math.sin(prev.yaw_rad)) >= 0.0 else -dist
             dyaw = _wrap_angle(cur.yaw_rad - prev.yaw_rad)  # correct across the ±pi seam
-            msg = Odometry()
-            msg.header.stamp = node.get_clock().now().to_msg()
-            msg.header.frame_id = odom_frame
-            msg.child_frame_id = odom_child_frame
-            msg.pose.pose.position.x = cur.x_m
-            msg.pose.pose.position.y = cur.y_m
-            qz, qw = yaw_to_quaternion_zw(cur.yaw_rad)
-            msg.pose.pose.orientation.z = qz
-            msg.pose.pose.orientation.w = qw
-            msg.twist.twist.linear.x = forward / dt
-            msg.twist.twist.angular.z = dyaw / dt
-            # Honest covariance: this is UN-fused wheel dead-reckoning, loosely
-            # trusted. A modest diagonal (x,y,yaw / vx,wz) tells a downstream
-            # estimator not to treat it as ground truth; occy ignores it. The
-            # unset DOF rows stay 0 (planar robot). Indices: 6x6 row-major.
-            msg.pose.covariance[0] = 0.02   # x
-            msg.pose.covariance[7] = 0.02   # y
-            msg.pose.covariance[35] = 0.05  # yaw
-            msg.twist.covariance[0] = 0.05  # vx
-            msg.twist.covariance[35] = 0.10  # wz
-            odom_pub.publish(msg)
+            publish_odom(cur, forward / dt, dyaw / dt)
 
         node.create_timer(odom_period_ms / 1000.0, on_odom_timer)
         node.get_logger().info(
@@ -1104,6 +1168,59 @@ def main() -> int:
             f"(m/tick={odom_m_per_tick}, wheelbase={r2_cal.wheelbase_m} m; Ackermann "
             f"dead-reckoning: heading from steering, distance from mean rear encoder)."
         )
+
+    # Pass the board's reports on. This process holds the only connection to the
+    # board, so nothing else can. Read-only w.r.t. actuation, and a fault here is
+    # reported once and skipped: it must never end or delay the drive loop.
+    if drive_mode == DRIVE_MODE_R2CP and (odom_enabled or imu_enabled or fleet_folder):
+        imu_pub = None
+        if imu_enabled:
+            from sensor_msgs.msg import Imu
+
+            imu_pub = node.create_publisher(
+                Imu, os.environ.get("KIRRA_R2_IMU_TOPIC", "/imu/data"), 10)
+        if fleet_folder:
+            try:
+                fleet = snapper_feed.FleetReporter(
+                    fleet_folder, fleet_robot_id, info.firmware_version(), r2cp_image)
+            except (OSError, ValueError) as e:
+                node.get_logger().error(f"not reporting to Live Fleet: {e}")
+        imu_time_us = None
+        feed_failed = False
+
+        def on_board_timer() -> None:
+            nonlocal imu_time_us, feed_failed
+            try:
+                report = r2cp_link.board_report()
+                if fleet is not None:
+                    fleet.update(report)
+                moved = board_odom.update(report) if board_odom is not None else None
+                if moved is not None:
+                    publish_odom(*moved)
+                reading = report["imu"] if report and imu_pub is not None else None
+                if reading and reading["time_us"] != imu_time_us:
+                    imu_time_us = reading["time_us"]
+                    msg = Imu()
+                    msg.header.stamp = node.get_clock().now().to_msg()
+                    # The sensor's own axes. How it is mounted is not measured yet.
+                    msg.header.frame_id = "imu_link"
+                    msg.orientation_covariance[0] = -1.0  # no orientation
+                    a, r = msg.linear_acceleration, msg.angular_velocity
+                    a.x, a.y, a.z = reading["acceleration"]
+                    r.x, r.y, r.z = reading["rotation"]
+                    imu_pub.publish(msg)
+                feed_failed = False
+            except Exception as e:  # noqa: BLE001
+                if not feed_failed:
+                    node.get_logger().error(f"board report not passed on: {e}")
+                feed_failed = True
+
+        # The board sends its state every 100 ms and its motion sensor every 20 ms.
+        node.create_timer(0.02, on_board_timer)
+        node.get_logger().info(
+            f"board reports: odometry {odom_topic if odom_enabled else 'off'}, "
+            f"motion sensor {'on' if imu_enabled else 'off'}, "
+            f"Live Fleet {'on' if fleet is not None else 'off'}")
 
     # Guaranteed stop on any exit path (SIGINT / SIGTERM / exception / normal).
     # Same double-shutdown class as the publisher's hardware finding: shutdown
@@ -1130,6 +1247,8 @@ def main() -> int:
     finally:
         # Belt-and-braces: even a panic/spin-exit stops the wheels.
         safe_stop()
+        if fleet is not None:
+            fleet.close()
         try:
             node.destroy_node()
         except Exception:  # noqa: BLE001

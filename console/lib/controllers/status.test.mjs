@@ -26,6 +26,28 @@ test('250 ms stale boundary, observer expiry, disconnect, clock skew and saved s
   assert.equal(summarize({...sample, key:'private'}, 'r2-bench', 1250).key, undefined)
 })
 
+test('Snapper shows its version, and readings only while live', () => {
+  const snapper = { ...sample, firmware: 'Snapper', firmware_version: '0.1.0',
+    readings: { battery_v: 11.5, imu: 'running', stop_key: false } }
+  const read = (extra = {}, now = 1249) => summarize({ ...snapper, ...extra }, 'r2-bench', now)
+  assert.equal(read().firmware_version, '0.1.0')
+  assert.deepEqual(read().readings, { battery_v: 11.5, imu: 'running', stop_key: false })
+  assert.equal(read({ readings: { battery_v: 11.5, imu: 'running', stop_key: true } }).readings.stop_key, true)
+  assert.equal(read({ readings: { battery_v: 11.5, imu: 'running', stop_key: 'no' } }).readings.stop_key, null)
+  assert.equal(read({ monitoring: false }).readings, null)
+  assert.equal(read({}, 2200).readings, null)
+  assert.equal(read({ readings: { battery_v: 'x', imu: 'running' } }).readings.battery_v, null)
+  assert.equal(read({ readings: { battery_v: 11.5, imu: '<b>' } }).readings, null)
+  const driving = { state: 'fault_latched', faults: ['configuration_invalid'], actuation_locked: true, speed_mps: null }
+  assert.deepEqual(read({ readings: { ...snapper.readings, ...driving, extra: 1 } }).readings, { ...snapper.readings, ...driving })
+  assert.equal(read({ readings: { ...snapper.readings, ...driving, speed_mps: -0.2 } }).readings.speed_mps, -0.2)
+  for (const wrong of [{ state: 'flying' }, { faults: 'none' }, { faults: [1] }])
+    assert.deepEqual(read({ readings: { ...snapper.readings, ...driving, ...wrong } }).readings, snapper.readings)
+  assert.equal(read({ firmware_version: '1; drop' }).firmware_version, null)
+  assert.equal(read({ session: null }), null)
+  assert.equal(summarize(sample, 'r2-bench', 1249).readings, null)
+})
+
 test('imported Doctor observation and matching physical trace reach the read-only route', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'controller-test-'))
   t.after(() => rm(dir, {recursive:true, force:true}))

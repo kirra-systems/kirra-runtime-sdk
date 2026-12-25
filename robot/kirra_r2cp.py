@@ -38,6 +38,7 @@ boot must NOT, or reconnecting it would leave the unit dead until someone runs
 from __future__ import annotations
 
 import ctypes
+import json
 from dataclasses import dataclass
 
 # Status classes, mirrored from the Rust side. These are CLASSES, not protocol
@@ -104,6 +105,10 @@ class PeerInfo:
             f"max_frame={self.maximum_frame} semver={self.firmware_semver}"
         )
 
+    def firmware_version(self) -> str:
+        semver = self.firmware_semver
+        return f"{semver >> 16}.{semver >> 8 & 0xFF}.{semver & 0xFF}"
+
 
 @dataclass(frozen=True)
 class Ack:
@@ -116,12 +121,16 @@ class Ack:
     `result` and `safety_state` are DIAGNOSTICS. Their values are bound in
     PROTOCOL.md §COMMAND_ACK, but they are interpreted in Rust, and this layer
     must not grow a second opinion about what a code means.
+
+    `can_arm` is that interpretation for one question: the command was refused only
+    because the board is idle, with no fault, so `activate()` may be tried.
     """
 
     accepted: bool
     safety_state: int
     result: int
     timed_out: bool
+    can_arm: bool = False
 
 
 class _PeerInfoStruct(ctypes.Structure):
@@ -141,6 +150,7 @@ class _AckStruct(ctypes.Structure):
         ("safety_state", ctypes.c_uint8),
         ("result", ctypes.c_uint16),
         ("timed_out", ctypes.c_uint8),
+        ("can_arm", ctypes.c_uint8),
     ]
 
 
@@ -157,6 +167,18 @@ def bind(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.c_char_p,  # device path
         ctypes.c_uint16,  # handshake timeout ms
         ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.kirra_r2cp_open_secure.restype = ctypes.c_int32
+    lib.kirra_r2cp_open_secure.argtypes = [
+        ctypes.c_char_p,  # device path
+        ctypes.c_uint16,  # timeout ms
+        ctypes.c_char_p,  # provision record path
+        ctypes.c_char_p,  # image SHA-256, hex
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.kirra_r2cp_board_report.restype = ctypes.c_int32
+    lib.kirra_r2cp_board_report.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,
     ]
     lib.kirra_r2cp_activate.restype = ctypes.c_int32
     lib.kirra_r2cp_activate.argtypes = [ctypes.c_void_p, ctypes.c_uint16]
@@ -230,6 +252,16 @@ class R2cpLink:
             exclusive=bool(out.exclusive),
         )
 
+    def board_report(self) -> dict | None:
+        """The board's latest authenticated report, or None.
+
+        Safety state and faults by name, wheel counts and speed, battery, motion
+        sensor, session, board time and `age_ms`. The text is composed in Rust; nothing is interpreted here.
+        """
+        out = ctypes.create_string_buffer(2048)
+        length = self._lib.kirra_r2cp_board_report(self._handle, out, len(out))
+        return json.loads(out.value) if length > 0 else None
+
     def activate(self, timeout_ms: int) -> None:
         """ARM then ACTIVATE. Raises on refusal — never a silent no-op."""
         status = self._lib.kirra_r2cp_activate(self._handle, ctypes.c_uint16(timeout_ms))
@@ -254,6 +286,9 @@ class R2cpLink:
         `Ack` with `accepted=False` rather than an exception, because a peer
         refusing a command is an expected operating condition (disarmed,
         stale, replayed) and not a link failure.
+
+        `source_time_us` is when the command was made (`time.monotonic_ns() // 1000`).
+        To send it again, pass the first time again, so its real age counts.
         """
         out = _AckStruct()
         self._lib.kirra_r2cp_command(
@@ -273,6 +308,7 @@ class R2cpLink:
             safety_state=int(out.safety_state),
             result=int(out.result),
             timed_out=bool(out.timed_out),
+            can_arm=bool(out.can_arm),
         )
 
     def send_stop(self, valid_for_us: int, source_time_us: int) -> bool:
@@ -324,6 +360,27 @@ def open(lib: ctypes.CDLL, device: str, handshake_timeout_ms: int) -> R2cpLink: 
     status = lib.kirra_r2cp_open(
         device.encode("utf-8"),
         ctypes.c_uint16(handshake_timeout_ms),
+        ctypes.byref(handle),
+    )
+    if status != 0 or not handle:
+        _raise(lib, status, device)
+    return R2cpLink(lib, handle, device)
+
+
+def open_secure(lib: ctypes.CDLL, device: str, timeout_ms: int,
+                provision: str, image_sha256: str) -> R2cpLink:
+    """Like `open`, for a real board: every message is authenticated.
+
+    `provision` is the path of the board's provision record; its key is read
+    in Rust and never reaches Python. A board running any image other than
+    `image_sha256` is refused.
+    """
+    handle = ctypes.c_void_p()
+    status = lib.kirra_r2cp_open_secure(
+        device.encode("utf-8"),
+        ctypes.c_uint16(timeout_ms),
+        provision.encode("utf-8"),
+        image_sha256.encode("utf-8"),
         ctypes.byref(handle),
     )
     if status != 0 or not handle:

@@ -7,6 +7,8 @@
 namespace r2::control {
 namespace {
 
+constexpr double kStandstillMps = 0.02;
+
 [[nodiscard]] bool valid_positive(const double value) noexcept {
     return std::isfinite(value) && value > 0.0;
 }
@@ -219,10 +221,23 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
 
     const auto bounded_speed =
         speed_limiter_.update(requested.longitudinal_velocity_mps, dt_s);
-    const auto requested_curvature =
-        std::abs(requested.longitudinal_velocity_mps) > 1.0e-3
-            ? requested.yaw_rate_rad_s / requested.longitudinal_velocity_mps
-            : 0.0;
+    const auto stopping = std::abs(requested.longitudinal_velocity_mps) <= 1.0e-3;
+    if (stopping && bounded_speed == 0.0 &&
+        std::abs(measured_left_mps) <= kStandstillMps &&
+        std::abs(measured_right_mps) <= kStandstillMps) {
+        // At rest: a leftover integral must not keep pushing the motors.
+        left_pid_.reset();
+        right_pid_.reset();
+    }
+    // While slowing down for a stop, keep the current steering angle so the
+    // vehicle stays on its arc. It centers once the ramp has reached zero.
+    auto requested_curvature = 0.0;
+    if (!stopping) {
+        requested_curvature =
+            requested.yaw_rate_rad_s / requested.longitudinal_velocity_mps;
+    } else if (bounded_speed != 0.0) {
+        requested_curvature = std::tan(steering_angle_rad_) / geometry_.wheelbase_m;
+    }
     const auto bounded_yaw_rate = bounded_speed * requested_curvature;
     const auto kinematic = kinematics::inverse_ackermann(
         geometry_, {bounded_speed, bounded_yaw_rate});

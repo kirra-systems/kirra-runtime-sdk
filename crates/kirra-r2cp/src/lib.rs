@@ -37,11 +37,9 @@
 //!   the bridge sent the bytes. It says nothing about whether the KIRRA checker
 //!   authorized the motion they encode. ADR-0033's token-verifying consumer
 //!   remains the authorization boundary; see `ROADMAP.md` §Deployment reality.
-//! * **No MAC yet.** `encode_authenticated`/`decode_authenticated` are a named
-//!   phase gate on the firmware side pending a reviewed, target-benchmarked
-//!   HMAC. This crate encodes and decodes the UNAUTHENTICATED path and
+//! * **No silent downgrade.** [`decode`] is the UNAUTHENTICATED path and
 //!   *refuses* a tagged frame with [`DecodeError::AuthRequired`], exactly as
-//!   `wire.cpp`'s `decode()` does — fail-closed, never a silent pass-through.
+//!   `wire.cpp`'s `decode()` does. Tagged frames go through `secure.rs`.
 
 // `deny`, not `forbid`, for exactly ONE reason: claiming TIOCEXCL on the serial
 // port is an ioctl, and there is no safe wrapper for it. `forbid` cannot be
@@ -54,7 +52,7 @@
 // per ioctl — claim (`TIOCEXCL`), read back (`TIOCGEXCL`) and release
 // (`TIOCNXCL`) — each a single call with a SAFETY comment. Nothing else in the
 // crate is exempt: the codec (`lib.rs`), the simulated MCU's rules (`sim.rs`),
-// the handshake evaluator (`handshake.rs`) and the PTY binding (`pty.rs`)
+// the handshakes (`handshake.rs`, `secure.rs`) and the PTY binding (`pty.rs`)
 // contain no `unsafe` at all, and a `--no-default-features` build — which drops
 // `link.rs` and `pty.rs` — has none anywhere.
 //
@@ -159,6 +157,8 @@ pub enum DecodeError {
     /// The frame carries AUTH_TAG. The unauthenticated path fails closed and
     /// never releases the payload — same contract as `wire.cpp::decode`.
     AuthRequired,
+    /// `decode_authenticated` found no tag, or one that does not verify.
+    AuthFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,24 +275,33 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, DecodeError> {
     if frame.flags & !KNOWN_FLAG_MASK != 0 {
         return Err(DecodeError::InvalidFlags);
     }
-    let n = frame.payload.len();
-    let body_len = HEADER_SIZE + n;
-    let mut decoded = Vec::with_capacity(body_len + CRC_SIZE);
+    Ok(seal(body(frame, frame.flags, 0)))
+}
+
+/// Header and payload. `tag_len` counts toward the length field only.
+fn body(frame: &Frame, flags: u8, tag_len: usize) -> Vec<u8> {
+    let n = frame.payload.len() + tag_len;
+    let mut decoded = Vec::with_capacity(HEADER_SIZE + n + CRC_SIZE);
     decoded.extend_from_slice(&MAGIC.to_le_bytes());
     decoded.push(PROTOCOL_MAJOR);
     decoded.push(PROTOCOL_MINOR);
     decoded.push(frame.message_type as u8);
-    decoded.push(frame.flags);
+    decoded.push(flags);
     decoded.extend_from_slice(&(n as u16).to_le_bytes());
     decoded.extend_from_slice(&frame.sequence.to_le_bytes());
     decoded.extend_from_slice(&frame.source_time_us.to_le_bytes());
     decoded.extend_from_slice(&frame.payload);
-    let crc = crc32c(&decoded[..body_len]);
+    decoded
+}
+
+/// Append the CRC, COBS-encode and terminate.
+fn seal(mut decoded: Vec<u8>) -> Vec<u8> {
+    let crc = crc32c(&decoded);
     decoded.extend_from_slice(&crc.to_le_bytes());
 
     let mut out = cobs_encode(&decoded);
     out.push(0);
-    Ok(out)
+    out
 }
 
 /// Decode one COBS-delimited frame (WITHOUT its trailing `0x00`).
@@ -303,13 +312,24 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, DecodeError> {
 /// # Errors
 /// See [`DecodeError`].
 pub fn decode(encoded: &[u8]) -> Result<Frame, DecodeError> {
+    let (_, frame) = parse(encoded)?;
+    // AUTH_TAG on the unauthenticated path is a REFUSAL, not a downgrade.
+    if frame.flags & FLAG_AUTH_TAG != 0 {
+        return Err(DecodeError::AuthRequired);
+    }
+    Ok(frame)
+}
+
+/// Everything [`decode`] checks except AUTH_TAG, plus the bytes a tag covers and
+/// the tag itself (header and whole payload).
+fn parse(encoded: &[u8]) -> Result<(Vec<u8>, Frame), DecodeError> {
     if encoded.is_empty() {
         return Err(DecodeError::Empty);
     }
     if encoded.len() > MAX_ENCODED_FRAME {
         return Err(DecodeError::Oversized);
     }
-    let decoded = cobs_decode(encoded).ok_or(DecodeError::MalformedCobs)?;
+    let mut decoded = cobs_decode(encoded).ok_or(DecodeError::MalformedCobs)?;
     if decoded.len() < HEADER_SIZE + CRC_SIZE {
         return Err(DecodeError::InvalidLength);
     }
@@ -338,11 +358,7 @@ pub fn decode(encoded: &[u8]) -> Result<Frame, DecodeError> {
         return Err(DecodeError::InvalidFlags);
     }
     let message_type = MessageType::from_u8(decoded[4]).ok_or(DecodeError::UnknownMessage)?;
-    // AUTH_TAG on the unauthenticated path is a REFUSAL, not a downgrade.
-    if flags & FLAG_AUTH_TAG != 0 {
-        return Err(DecodeError::AuthRequired);
-    }
-    Ok(Frame {
+    let frame = Frame {
         message_type,
         flags,
         sequence: u32::from_le_bytes([decoded[8], decoded[9], decoded[10], decoded[11]]),
@@ -357,7 +373,9 @@ pub fn decode(encoded: &[u8]) -> Result<Frame, DecodeError> {
             decoded[19],
         ]),
         payload: decoded[HEADER_SIZE..body_len].to_vec(),
-    })
+    };
+    decoded.truncate(body_len);
+    Ok((decoded, frame))
 }
 
 /// Split a byte stream on `0x00` delimiters, yielding candidate frames.
@@ -447,6 +465,9 @@ impl FrameReader {
 
 pub mod command_ack;
 pub mod handshake;
+pub mod robot_state;
+#[cfg(feature = "secure")]
+pub mod secure;
 pub mod sim;
 
 #[cfg(feature = "pty")]

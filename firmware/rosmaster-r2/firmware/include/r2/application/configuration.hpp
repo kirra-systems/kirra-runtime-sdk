@@ -1,5 +1,6 @@
 #pragma once
 
+#include "r2/control/motion_controller.hpp"
 #include "r2/hal/interfaces.hpp"
 
 #include <cstddef>
@@ -7,8 +8,8 @@
 
 namespace r2::application {
 
-inline constexpr std::uint16_t kConfigurationSchema = 1U;
-inline constexpr std::size_t kConfigurationImageBytes = 80U;
+inline constexpr std::uint16_t kConfigurationSchema = 2U;
+inline constexpr std::size_t kConfigurationImageBytes = 120U;
 inline constexpr std::size_t kConfigurationSlotBytes = 2'048U;
 
 struct PlatformConfiguration {
@@ -28,9 +29,12 @@ struct PlatformConfiguration {
     std::uint16_t servo_minimum_us{0U};
     std::uint16_t servo_center_us{0U};
     std::uint16_t servo_maximum_us{0U};
+    // A positive (left) steering angle needs a pulse shorter than the center.
+    bool servo_left_is_shorter{false};
     std::uint32_t left_encoder_counts_per_revolution{0U};
     std::uint32_t right_encoder_counts_per_revolution{0U};
     std::uint16_t command_timeout_ms{100U};
+    control::WheelPidGains wheel_gains{};
 };
 
 [[nodiscard]] PlatformConfiguration factory_defaults() noexcept;

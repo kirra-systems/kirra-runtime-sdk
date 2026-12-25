@@ -1,5 +1,6 @@
 """R2 controller discovery from the serial owner's observations (no serial I/O)."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -121,6 +122,8 @@ def owner(port):
         kind = "stock consumer"
     elif Path(h.exe).name == "lab3_bridge" and auth["consumer_active"] is False:
         kind = "LAB3 bench bridge"
+    elif "snapper_monitor.py" in map(os.path.basename, h.cmdline.split()[:3]) and auth["consumer_active"] is False:
+        kind = "Snapper monitor"
     else:
         return None
     # PID + kernel start time distinguish reuse; device inode catches re-enumeration.
@@ -196,6 +199,32 @@ def stock_rx():
     return False
 
 
+def snapper_report(pid):
+    """The monitor's own authenticated session: published now, for the image it was told to expect."""
+    argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode().rstrip("\0").split("\0")
+    option = {}
+    for i, arg in enumerate(argv):
+        name, equals, value = arg.partition("=")
+        if name in ("--output-dir", "--robot-id", "--sha256"):
+            option[name] = value if equals else argv[i + 1]
+    path = Path(os.readlink(f"/proc/{pid}/cwd"), option["--output-dir"], option["--robot-id"] + ".json")
+    report = json.loads(regular_bytes(path))
+    age = time.time_ns() // 1_000_000 - (report["last_report_ms"] or 0)
+    if (report["firmware"] != "Snapper" or report["monitoring"] is not True or not 0 <= age < 1000
+            or report["session"]["digest"] != option["--sha256"]):
+        raise ValueError("monitor has no live session")
+    return report
+
+
+def live_snapper(pid):
+    a = snapper_report(pid)
+    time.sleep(0.30)
+    b = snapper_report(pid)
+    if a["session"] != b["session"] or b["last_report_ms"] <= a["last_report_ms"]:
+        raise ValueError("reports are not advancing")
+    return "Snapper", b["capabilities"], dict(b["session"], version=b["firmware_version"], readings=b["readings"])
+
+
 def live(port):
     who = owner(port)
     unknown = ("unknown", [], {})
@@ -215,6 +244,11 @@ def live(port):
             return unknown
         result = ("stock V3.6.5" if banner else "stock-compatible (patch unknown)",
                   ["four-channel encoder reports"], {"basis": "current invocation banner and ROS diagnostics" if banner else "ROS diagnostics"})
+    elif kind == "Snapper monitor":
+        try:
+            result = live_snapper(pid)
+        except (KeyError, IndexError, TypeError):
+            return unknown
     else:
         fd = active_log(parent)
         if fd is None:
@@ -242,6 +276,11 @@ def run(ctx):
     info = f"{scope}: {identity}"
     if identity == "LAB3":
         info += f" (boot {evidence['boot']}, attempt {evidence['attempt']}, SHA-256 {evidence['digest']})"
+    elif identity == "Snapper":
+        volts, imu = evidence["readings"]["battery_v"], evidence["readings"]["imu"]
+        info += (f" {evidence['version']} (boot {evidence['boot']}, attempt {evidence['attempt']}, SHA-256 "
+                 f"{evidence['digest']}); battery {'no reading' if volts is None else f'{volts:.1f} V'}; "
+                 f"motion sensor {imu}")
     elif "basis" in evidence:
         info += f" ({evidence['basis']})"
     info += "; motor actuation and steering untested"

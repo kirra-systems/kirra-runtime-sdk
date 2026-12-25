@@ -24,6 +24,10 @@
 //! end of `/dev/myserial` is a *vendor* MCU that does not speak R2CP, and
 //! writing R2CP frames into a vendor command parser is undefined behaviour on
 //! a board wired to motors.
+//!
+//! [`SerialLink::handshake_secure`] is the gate for a real board. From then on
+//! every frame in both directions is authenticated (see [`crate::secure`]), and
+//! plain frames are refused.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -32,10 +36,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout};
-use nix::sys::termios::{cfmakeraw, cfsetspeed, tcgetattr, tcsetattr, BaudRate, SetArg};
+pub use nix::sys::termios::BaudRate;
+use nix::sys::termios::{cfmakeraw, cfsetspeed, tcgetattr, tcsetattr, SetArg};
 
+use crate::command_ack::AckResult;
 use crate::handshake::{evaluate_hello_response, HandshakeError, Hello, Peer};
-use crate::sim::{MotionCommand, MODE_STOP, MODE_TRACK};
+use crate::robot_state::{BoardReport, ImuReading, RobotState};
+use crate::secure::{self, Board, Key, Probe, SecureError, Session};
+use crate::sim::{MotionCommand, MODE_HOLD_ZERO, MODE_STOP, MODE_TRACK};
 use crate::{decode, encode, Frame, FrameReader, MessageType, MAX_PAYLOAD};
 
 /// Frames read from the peer, and the runs the framer had to discard.
@@ -173,7 +181,19 @@ pub struct SerialLink {
     /// Kernel-CONFIRMED exclusive mode, read back after the claim. A caller
     /// may only tell an operator the port is exclusive when this is true.
     exclusive: bool,
+    /// Set by [`Self::handshake_secure`]. While present, only authenticated
+    /// frames are sent or accepted.
+    session: Option<Session>,
+    /// The board's latest ROBOT_STATE and when it arrived.
+    robot_state: Option<(RobotState, u64, Instant)>,
+    /// The latest IMU report and the board time of it. `None` inside it means the
+    /// sensor has no reading.
+    imu: Option<(ImuReading, u64)>,
+    board: Option<Board>,
 }
+
+/// A received run of bytes between delimiters.
+type Candidate = Vec<u8>;
 
 impl SerialLink {
     /// Open `device` and put it in raw mode. `baud` is applied when `Some`;
@@ -211,6 +231,10 @@ impl SerialLink {
             consecutive_undecodable: 0,
             fault: None,
             exclusive: false,
+            session: None,
+            robot_state: None,
+            imu: None,
+            board: None,
         };
 
         // Exclusivity is claimed HERE — after the descriptor exists and the
@@ -288,11 +312,120 @@ impl SerialLink {
     pub fn send(&mut self, mut frame: Frame) -> io::Result<u32> {
         let seq = self.take_sequence();
         frame.sequence = seq;
-        let bytes = encode(&frame)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+        let now_us = monotonic_us()?;
+        let bytes = match &self.session {
+            Some(session) => session.seal(frame, now_us),
+            None => encode(&frame),
+        }
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
         self.port.write_all(&bytes)?;
         self.port.flush()?;
         Ok(seq)
+    }
+
+    /// Wait until `deadline` for bytes. `None` means nothing arrived or the
+    /// device went away; [`Self::fault`] tells those apart.
+    fn read_candidates(&mut self, deadline: Instant) -> io::Result<Option<Vec<Candidate>>> {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        let mut fds = [PollFd::new(self.port.as_fd(), PollFlags::POLLIN)];
+        let ms = u16::try_from(left).unwrap_or(u16::MAX);
+        if nix::poll::poll(&mut fds, PollTimeout::from(ms)).map_err(io::Error::from)? == 0 {
+            return Ok(None);
+        }
+        let mut chunk = [0u8; 512];
+        let n = match self.port.read(&mut chunk) {
+            // EOF and EIO both mean the device went away. On a real link
+            // that is a cable pull, a USB re-enumeration or an MCU reset —
+            // in every case the peer's state is now unknown, so the
+            // identification is dropped and a fresh handshake is required.
+            Ok(0) => {
+                self.invalidate(LinkFault::Disconnected);
+                return Ok(None);
+            }
+            Ok(n) => n,
+            Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => {
+                self.invalidate(LinkFault::Disconnected);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Some(self.reader.push(&chunk[..n])))
+    }
+
+    /// Decode one candidate. ROBOT_STATE is kept for [`Self::robot_state`].
+    fn absorb(&mut self, candidate: &[u8], out: &mut Received) -> io::Result<()> {
+        let now_us = monotonic_us()?;
+        let decoded = match &mut self.session {
+            Some(session) => session.open(candidate, now_us),
+            None => decode(candidate).ok(),
+        };
+        let Some(frame) = decoded else {
+            out.undecodable += 1;
+            self.consecutive_undecodable += 1;
+            if self.consecutive_undecodable >= FRAMING_FAILURE_THRESHOLD {
+                self.invalidate(LinkFault::FramingLost {
+                    consecutive: self.consecutive_undecodable,
+                });
+            }
+            return Ok(());
+        };
+        // A good frame proves the ends still agree on where frames begin, so
+        // the streak is sustained failure, not a lifetime total.
+        self.consecutive_undecodable = 0;
+        if self.session.is_some() && frame.message_type == MessageType::RobotState {
+            if let Some(state) = RobotState::parse(&frame.payload) {
+                self.robot_state = Some((state, frame.source_time_us, Instant::now()));
+            }
+            return Ok(());
+        }
+        if self.session.is_some() && frame.message_type == MessageType::Imu {
+            self.imu = ImuReading::parse(&frame.payload).map(|imu| (imu, frame.source_time_us));
+            return Ok(());
+        }
+        out.frames.push(frame);
+        Ok(())
+    }
+
+    /// Take in everything that has already arrived, without waiting. Reports pile
+    /// up between commands; anything but a report is a late answer and is dropped.
+    ///
+    /// # Errors
+    /// Propagates read failures.
+    pub fn drain(&mut self) -> io::Result<()> {
+        // Bounded, so a flood cannot hold the caller here.
+        for _ in 0..32 {
+            let Some(candidates) = self.read_candidates(Instant::now())? else {
+                break;
+            };
+            let mut dropped = Received::default();
+            for candidate in &candidates {
+                self.absorb(candidate, &mut dropped)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The latest authenticated ROBOT_STATE and its age.
+    #[must_use]
+    pub fn robot_state(&self) -> Option<(RobotState, Duration)> {
+        self.robot_state.map(|(state, _, at)| (state, at.elapsed()))
+    }
+
+    /// The latest ROBOT_STATE with the latest IMU reading and who sent them.
+    #[must_use]
+    pub fn board_report(&self) -> Option<BoardReport> {
+        let (state, state_time_us, at) = self.robot_state?;
+        let board = self.board?;
+        Some(BoardReport {
+            boot: board.boot,
+            attempt: board.attempt,
+            state,
+            state_time_us,
+            age_ms: u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            imu: self.imu,
+        })
     }
 
     /// Read for up to `timeout_ms`, returning whatever frames completed.
@@ -303,50 +436,11 @@ impl SerialLink {
         let mut out = Received::default();
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         while Instant::now() < deadline {
-            let left = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis();
-            let mut fds = [PollFd::new(self.port.as_fd(), PollFlags::POLLIN)];
-            let ms = u16::try_from(left).unwrap_or(u16::MAX);
-            if nix::poll::poll(&mut fds, PollTimeout::from(ms)).map_err(io::Error::from)? == 0 {
+            let Some(candidates) = self.read_candidates(deadline)? else {
                 break;
-            }
-            let mut chunk = [0u8; 512];
-            let n = match self.port.read(&mut chunk) {
-                // EOF and EIO both mean the device went away. On a real link
-                // that is a cable pull, a USB re-enumeration or an MCU reset —
-                // in every case the peer's state is now unknown, so the
-                // identification is dropped and a fresh handshake is required.
-                Ok(0) => {
-                    self.invalidate(LinkFault::Disconnected);
-                    break;
-                }
-                Ok(n) => n,
-                Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => {
-                    self.invalidate(LinkFault::Disconnected);
-                    break;
-                }
-                Err(e) => return Err(e),
             };
-            for candidate in self.reader.push(&chunk[..n]) {
-                match decode(&candidate) {
-                    Ok(f) => {
-                        // A good frame proves the ends still agree on where
-                        // frames begin, so the streak is sustained failure,
-                        // not a lifetime total.
-                        self.consecutive_undecodable = 0;
-                        out.frames.push(f);
-                    }
-                    Err(_) => {
-                        out.undecodable += 1;
-                        self.consecutive_undecodable += 1;
-                        if self.consecutive_undecodable >= FRAMING_FAILURE_THRESHOLD {
-                            self.invalidate(LinkFault::FramingLost {
-                                consecutive: self.consecutive_undecodable,
-                            });
-                        }
-                    }
-                }
+            for candidate in &candidates {
+                self.absorb(candidate, &mut out)?;
             }
             if !out.frames.is_empty() {
                 break;
@@ -369,10 +463,7 @@ impl SerialLink {
     /// purpose: there is no weaker fallback nonce, because a predictable one
     /// silently converts the gate into theatre.
     pub fn handshake_fresh(&mut self, timeout_ms: u16) -> Result<Peer, LinkError> {
-        let mut nonce = [0u8; 16];
-        let mut urandom = File::open("/dev/urandom")?;
-        urandom.read_exact(&mut nonce)?;
-        self.handshake(nonce, timeout_ms)
+        self.handshake(fresh_nonce()?, timeout_ms)
     }
 
     /// Probe the peer and refuse unless it answers acceptably.
@@ -425,31 +516,150 @@ impl SerialLink {
         if self.peer.is_none() {
             return Err(LinkError::NotHandshaken);
         }
-        for ty in [MessageType::Arm, MessageType::Activate] {
-            let seq = self.send(Frame::new(ty, 0, 0))?;
-            let got = self.receive(timeout_ms)?;
-            if !got.frames.iter().any(|f| {
-                f.message_type == MessageType::CommandAcknowledgement
-                    && ack_received_sequence(f) == Some(seq)
-                    && ack_result(f) == Some(crate::command_ack::AckResult::Accepted.as_u16())
-            }) {
-                return Err(LinkError::NotAcknowledged(ty));
+        self.request(MessageType::Arm, timeout_ms)?;
+        if self.session.is_some() {
+            // The board activates only on top of a fresh command. It answers
+            // this one `disarmed`: held, not executed.
+            self.drain()?;
+            let hold = MotionCommand {
+                mode: MODE_HOLD_ZERO,
+                valid_for_us: 1_000_000,
+                ..STOP
+            };
+            let frame = Frame::new(MessageType::MotionCommand, 0, 0).with_payload(&hold.encode());
+            let seq = self.send(frame)?;
+            if self.await_ack(seq, timeout_ms)?.is_none() {
+                return Err(LinkError::NotAcknowledged(MessageType::MotionCommand));
             }
         }
-        Ok(())
+        self.request(MessageType::Activate, timeout_ms)
+    }
+
+    /// Send one control frame that must be acknowledged as accepted.
+    fn request(&mut self, ty: MessageType, timeout_ms: u16) -> Result<(), LinkError> {
+        let seq = self.send(Frame::new(ty, 0, 0))?;
+        let ack = self.await_ack(seq, timeout_ms)?;
+        if ack.as_ref().and_then(ack_result) == Some(AckResult::Accepted.as_u16()) {
+            Ok(())
+        } else {
+            Err(LinkError::NotAcknowledged(ty))
+        }
+    }
+
+    /// Wait for the acknowledgement of `sequence`, passing over other frames.
+    ///
+    /// # Errors
+    /// Propagates read failures.
+    pub fn await_ack(&mut self, sequence: u32, timeout_ms: u16) -> io::Result<Option<Frame>> {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        while Instant::now() < deadline {
+            let Some(candidates) = self.read_candidates(deadline)? else {
+                break;
+            };
+            let mut got = Received::default();
+            for candidate in &candidates {
+                self.absorb(candidate, &mut got)?;
+            }
+            if let Some(ack) = got
+                .frames
+                .into_iter()
+                .find(|f| ack_received_sequence(f) == Some(sequence))
+            {
+                return Ok(Some(ack));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Identify a real board and open an authenticated session with it.
+    ///
+    /// Succeeds only when the board proves `device_key`, runs exactly `image` and
+    /// has sent its first ROBOT_STATE, which also sets the clock for commands.
+    ///
+    /// # Errors
+    /// [`LinkError::Handshake`] with `NoResponse` when nothing authentic
+    /// answered, [`LinkError::Secure`] when the board was refused.
+    pub fn handshake_secure(
+        &mut self,
+        device_key: &Key,
+        image: &Key,
+        timeout_ms: u16,
+    ) -> Result<Board, LinkError> {
+        self.peer = None;
+        self.session = None;
+        self.robot_state = None;
+        self.imu = None;
+        self.board = None;
+        self.reader = FrameReader::new();
+        self.consecutive_undecodable = 0;
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+
+        let probe = Probe::new(device_key, fresh_nonce()?);
+        self.port.write_all(&[0])?; // end whatever the board was receiving
+        self.port.write_all(probe.wire())?;
+        let mut pending = None;
+        while pending.is_none() {
+            let Some(candidates) = self.read_candidates(deadline)? else {
+                return Err(LinkError::Handshake(HandshakeError::NoResponse));
+            };
+            pending = candidates
+                .iter()
+                .find_map(|c| probe.answer(device_key, image, c))
+                .transpose()
+                .map_err(LinkError::Secure)?;
+        }
+        let mut pending = pending.expect("the loop ends with an answer");
+        self.port.write_all(&pending.confirmation())?;
+
+        let board = pending.board;
+        self.board = Some(board);
+        let mut confirmed = false;
+        while !confirmed {
+            let Some(candidates) = self.read_candidates(deadline)? else {
+                return Err(LinkError::Secure(SecureError::NotConfirmed));
+            };
+            confirmed = candidates.iter().any(|c| pending.confirmed_by(c));
+        }
+        self.session = Some(pending.into_session());
+        self.next_sequence = secure::HANDSHAKE_SEQUENCES + 1;
+        self.fault = None;
+        while self.robot_state.is_none() {
+            let Some(candidates) = self.read_candidates(deadline)? else {
+                return Err(LinkError::Secure(SecureError::NoReports));
+            };
+            for candidate in &candidates {
+                self.absorb(candidate, &mut Received::default())?;
+            }
+        }
+        self.peer = Some(Peer {
+            implementation_id: secure::SNAPPER_ID,
+            firmware_semver: board.version,
+            maximum_frame: MAX_PAYLOAD as u16,
+            agreed_major: 1,
+        });
+        Ok(board)
     }
 
     /// Send one MOTION_COMMAND. `velocity_mps`/`curvature_per_m` are the
     /// values the governor already released — this transports them, it does
     /// not decide them.
     ///
+    /// `source_time_us` is when the command was made, on the system's monotonic
+    /// clock; zero means now. An authenticated session converts it to the board's
+    /// own time, which the board measures the command's age by. To send a command
+    /// again, pass its first time again.
+    ///
     /// # Errors
-    /// [`LinkError::NotHandshaken`] before a handshake; write failures.
+    /// [`LinkError::NotHandshaken`] before a handshake; link failures.
     pub fn send_motion(
         &mut self,
         cmd: &MotionCommand,
         source_time_us: u64,
     ) -> Result<u32, LinkError> {
+        if self.session.is_some() {
+            // Late reports first: they carry the clock, and a gone device.
+            self.drain()?;
+        }
         if self.peer.is_none() {
             return Err(LinkError::NotHandshaken);
         }
@@ -488,18 +698,36 @@ impl SerialLink {
     /// Write failures only.
     pub fn send_stop(&mut self, valid_for_us: u32, source_time_us: u64) -> io::Result<u32> {
         let cmd = MotionCommand {
-            command_id: 0,
             valid_for_us,
-            velocity_mps: 0.0,
-            curvature_per_m: 0.0,
-            acceleration_limit_mps2: 0.0,
-            jerk_limit_mps3: 0.0,
-            mode: MODE_STOP,
+            ..STOP
         };
         let frame =
             Frame::new(MessageType::MotionCommand, 0, source_time_us).with_payload(&cmd.encode());
         self.send(frame)
     }
+}
+
+const STOP: MotionCommand = MotionCommand {
+    command_id: 0,
+    valid_for_us: 0,
+    velocity_mps: 0.0,
+    curvature_per_m: 0.0,
+    acceleration_limit_mps2: 0.0,
+    jerk_limit_mps3: 0.0,
+    mode: MODE_STOP,
+};
+
+/// Microseconds on the system's monotonic clock, the one a caller's
+/// `source_time_us` is read from.
+fn monotonic_us() -> io::Result<u64> {
+    let now = nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC)?;
+    u64::try_from(Duration::from(now).as_micros()).map_err(io::Error::other)
+}
+
+fn fresh_nonce() -> io::Result<[u8; 16]> {
+    let mut nonce = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    Ok(nonce)
 }
 
 /// `received_sequence` from a COMMAND_ACK payload, or `None` if the frame is
@@ -539,6 +767,8 @@ pub fn ack_safety_state(frame: &Frame) -> Option<u8> {
 pub enum LinkError {
     Io(io::Error),
     Handshake(HandshakeError),
+    /// A board that proved its key was refused.
+    Secure(SecureError),
     /// A command was attempted before the peer was identified.
     NotHandshaken,
     NotAcknowledged(MessageType),
@@ -561,6 +791,11 @@ impl std::fmt::Display for LinkError {
                  refusing to send it frames"
             ),
             LinkError::Handshake(e) => write!(f, "R2CP handshake refused: {e:?}"),
+            LinkError::Secure(SecureError::WrongImage { reported }) => {
+                write!(f, "the board runs another image: ")?;
+                reported.iter().try_for_each(|b| write!(f, "{b:02x}"))
+            }
+            LinkError::Secure(e) => write!(f, "secure session refused: {e:?}"),
             LinkError::NotHandshaken => write!(
                 f,
                 "command attempted before a successful handshake (fail-closed)"

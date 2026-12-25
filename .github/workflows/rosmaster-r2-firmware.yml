@@ -54,7 +54,7 @@ jobs:
       - name: cppcheck
         run: >
           cppcheck --enable=warning,style,performance,portability
-          --error-exitcode=1 --inline-suppr --std=c++17
+          --error-exitcode=1 --inline-suppr --suppress='*:*/bench/encoder/*' --std=c++17
           -Ifirmware/rosmaster-r2/hal/include
           -Ifirmware/rosmaster-r2/kinematics/include
           -Ifirmware/rosmaster-r2/control/include
@@ -63,6 +63,7 @@ jobs:
           -Ifirmware/rosmaster-r2/safety/include
           -Ifirmware/rosmaster-r2/firmware/include
           -Ifirmware/rosmaster-r2/bootloader/include
+          -Ifirmware/rosmaster-r2/drivers/include
           firmware/rosmaster-r2/hal
           firmware/rosmaster-r2/kinematics
           firmware/rosmaster-r2/control
@@ -71,6 +72,8 @@ jobs:
           firmware/rosmaster-r2/safety
           firmware/rosmaster-r2/firmware
           firmware/rosmaster-r2/bootloader
+          firmware/rosmaster-r2/drivers
+          firmware/rosmaster-r2/bench/drive
       - name: API documentation
         working-directory: firmware/rosmaster-r2
         run: doxygen Doxyfile
@@ -160,3 +163,16 @@ jobs:
           # is exceeded — the 104 KiB slot is a hard exit criterion.
           test "${flash}" -le 106496
           test "${ram}" -le 49152
+      - name: Run the drive bench image on an emulated Cortex-M3
+        working-directory: firmware/rosmaster-r2/bench/drive/host
+        env:
+          R2_BENCH_IMAGE: /tmp/r2-target/snapper_bench_drive.bin
+        run: |
+          python3 -m venv /tmp/r2-emulator
+          /tmp/r2-emulator/bin/pip install unicorn==2.1.4
+          /tmp/r2-emulator/bin/python -m unittest -v test_drive_bench
+      - name: Run the Snapper driving image on an emulated Cortex-M3
+        working-directory: firmware/rosmaster-r2/boards/snapper
+        env:
+          R2_SNAPPER_IMAGE: /tmp/r2-target/snapper_firmware.bin
+        run: /tmp/r2-emulator/bin/python -m unittest -v test_image

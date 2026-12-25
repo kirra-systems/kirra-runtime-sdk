@@ -12,10 +12,14 @@ description = "Host-side R2CP v1 codec — the Jetson half of the MCU link"
 # dependencies, so they stay portable and are the parts a differential test
 # compares against `wire.cpp`. Only the PTY BINDING needs an OS.
 default = ["pty"]
-pty = ["dep:nix"]
+pty = ["dep:nix", "secure"]
+# The authenticated session (`secure.rs`). Pure, but it needs SHA-256.
+secure = ["dep:hmac", "dep:sha2"]
 
 [dependencies]
-nix = { version = "0.31.3", features = ["term", "poll"], optional = true }
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+nix = { version = "0.31.3", features = ["term", "poll", "time"], optional = true }
 
 [dev-dependencies]
 # The tests act as the BRIDGE: they open the PTY's device path and need the same

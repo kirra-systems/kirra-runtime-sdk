@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -542,6 +543,72 @@ def test_controller_report_observer_tracks_held_silence_and_close():
         assert rows[1]["window"] == {"reports": 3, "mean_ms": 42, "max_ms": 43}
         assert rows[1]["last_report_ms"] == rows[2]["last_report_ms"]
         assert rows[-1]["last_report_ms"] is None and rows[-1]["session"]["digest"] == pin
+
+
+def test_snapper_monitor_reports_identity_readings_and_silence():
+    import snapper_monitor
+
+    class Board:
+        version, digest = "0.1.0", bytes(range(32))
+        reports = 8
+
+        def connect(self):
+            return 5, 1
+
+        def frames(self, _seconds):
+            time.sleep(0.03)
+            if self.reports:
+                self.reports -= 1
+                yield b"report"
+            yield b"other frame"
+
+        def telemetry(self, wire):
+            return dict(battery_v=11.5, imu="running", stop_key=False) if wire == b"report" else None
+
+    rows = []
+    with patch.object(snapper_monitor, "SILENT_S", 0.15), patch("builtins.print"):
+        snapper_monitor.watch(Board(), rows.append)
+    live, closed = rows[-2], rows[-1]
+    assert live["firmware"] == "Snapper" and live["firmware_version"] == "0.1.0"
+    assert live["session"] == {"digest": Board.digest.hex(), "boot": 5, "attempt": 1}
+    assert live["readings"] == {"battery_v": 11.5, "imu": "running", "stop_key": False} and live["monitoring"] is True
+    assert closed["monitoring"] is False and closed["heartbeat_ms"] is None and closed["last_report_ms"] is None
+    assert closed["verified_ms"] == live["verified_ms"] and closed["window"]["reports"] == 8
+
+
+def test_controller_snapper_requires_a_live_matching_monitor():
+    digest = "ab" * 32
+    base = dict(firmware="Snapper", firmware_version="0.1.0", monitoring=True, capabilities=["battery voltage"],
+                session=dict(digest=digest, boot=5, attempt=1), readings=dict(battery_v=11.5, imu="running"))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "r2.json"
+        # A real process with the monitor's arguments, so /proc is read for real.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "snapper_monitor.py",
+                                  "--output-dir", tmp, "--robot-id=r2", "--sha256", digest])
+        try:
+            who = ("Snapper monitor", child.pid, 1, 2, 3, 4)
+            now = time.time_ns() // 1_000_000
+
+            def look(first, second):
+                """Doctor's result when the report changes between its two reads."""
+                path.write_text(json.dumps({**base, "last_report_ms": now - 20, **first}))
+                follow = json.dumps({**base, "last_report_ms": now, **second})
+                with patch.object(controller, "owner", return_value=who), \
+                        patch.object(time, "sleep", lambda _: path.write_text(follow)):
+                    return controller.run({"env": {}, "robot_env": {}})
+
+            result = look({}, {})
+            assert result["metadata"]["firmware"] == "Snapper"
+            info = result["details"][0]["info"]
+            assert "Snapper 0.1.0 (boot 5" in info and "battery 11.5 V; motion sensor running" in info
+            session = base["session"]
+            for first, second in (({}, {"last_report_ms": now - 20}), ({"last_report_ms": now - 5000}, {}),
+                                  ({"monitoring": False}, {}), ({}, {"session": dict(session, attempt=2)}),
+                                  ({"session": dict(session, digest="cd" * 32)}, {}), ({"firmware": "LAB3"}, {})):
+                assert look(first, second)["metadata"]["firmware"] == "unknown", (first, second)
+        finally:
+            child.kill()
+            child.wait()
 
 
 def _run_all() -> int:

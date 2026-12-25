@@ -96,6 +96,21 @@ def test_r2_calibration_is_required_not_defaulted():
               f"{key} is a per-robot MEASUREMENT and must be required")
 
 
+def test_r2cp_needs_the_board_and_image_but_no_calibration():
+    env = {k: "1" for k in c.ALWAYS_REQUIRED + (c.FFI_KEY,) + c.R2CP_REQUIRED}
+    env["KIRRA_DRIVE_MODE"] = c.MODE_R2CP
+    check(c.sufficient_for_actuation(env), f"missing={c.missing_keys(env)}")
+    for key in ("KIRRA_R2CP_PROVISION", "KIRRA_R2CP_IMAGE_SHA256"):
+        without = {k: v for k, v in env.items() if k != key}
+        check(c.missing_keys(without) == [key], f"{key} must be required in r2cp mode")
+    env.update(KIRRA_R2_ODOM_ENABLED="1", KIRRA_CONTROLLER_REPORT_DIR="/run/x")
+    want = ["KIRRA_R2_M_PER_TICK", "KIRRA_R2_WHEELBASE_M", "KIRRA_ROBOT_ID"]
+    check(c.missing_keys(env) == want, "reporting from the board needs its own keys")
+    check(not set(want) & set(c.inapplicable_keys(env)), "which then do apply")
+    check(not set(c.R2CP_REQUIRED[1:]) & set(c.required_keys(LIVE_R2)),
+          "the vendor-board mode must not need r2cp keys")
+
+
 def test_blank_counts_as_missing():
     env = dict(LIVE_R2, KIRRA_MOTOR_PORT="   ")
     check("KIRRA_MOTOR_PORT" in c.missing_keys(env), "whitespace is not a value")

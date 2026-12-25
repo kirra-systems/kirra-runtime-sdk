@@ -1091,6 +1091,13 @@ jobs:
           python3 robot/r2cp_purity_test.py
           python3 robot/consumer_config_contract_test.py
           python3 -m compileall -q robot/kirra_r2cp.py robot/kirra_motor_consumer.py
+      - name: Snapper link end to end, Python against the real firmware code
+        # The firmware's own handshake, control loop and safety manager on a pty.
+        run: |
+          cargo build -p kirra-consumer-ffi --locked
+          cargo build -p kirra-release-token --bin kirra_ros_release_mint --locked
+          cargo test -p kirra-r2cp --locked --test secure_board
+          python3 robot/snapper_link_test.py
 
   parko-safety:
     name: Parko Safety Tests (no ROS, no ORT)
