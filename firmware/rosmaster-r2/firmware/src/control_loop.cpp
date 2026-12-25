@@ -43,6 +43,10 @@ constexpr double kTwoPi = 6.283185307179586;
     return value;
 }
 
+[[nodiscard]] bool usable_limit(const float limit, const float minimum) noexcept {
+    return std::isfinite(limit) && (limit == 0.0F || limit >= minimum);
+}
+
 [[nodiscard]] kinematics::VehicleGeometry geometry_from(
     const PlatformConfiguration& configuration) noexcept {
     kinematics::VehicleGeometry geometry{};
@@ -98,8 +102,8 @@ bool decode_motion_command(const protocol::Frame& frame, MotionCommand& out) noe
     decoded.mode = static_cast<MotionMode>(raw_mode);
     if (!std::isfinite(decoded.velocity_mps) ||
         !std::isfinite(decoded.curvature_per_m) ||
-        !std::isfinite(decoded.acceleration_limit_mps2) ||
-        !std::isfinite(decoded.jerk_limit_mps3)) {
+        !usable_limit(decoded.acceleration_limit_mps2, kMinimumAccelerationLimitMps2) ||
+        !usable_limit(decoded.jerk_limit_mps3, kMinimumJerkLimitMps3)) {
         return false;
     }
     out = decoded;
@@ -125,11 +129,13 @@ Application::Application(const HalBundle& hal, const ApplicationConfig& config) 
     : hal_(hal),
       platform_(config.platform),
       thresholds_(config.thresholds),
-      link_key_(config.link_key),
       controller_(geometry_from(config.platform),
                   limits_from(config.platform),
                   config.platform.wheel_gains),
-      actuation_locked_(config.actuation_locked) {}
+      wheel_monitor_({static_cast<double>(config.platform.left_starting_effort),
+                      static_cast<double>(config.platform.right_starting_effort)}),
+      actuation_locked_(config.actuation_locked),
+      stagnant_wheels_detectable_(detects_stagnant_wheels(config.platform)) {}
 
 void Application::initialize() noexcept {
     safety_.begin_self_test();
@@ -173,6 +179,9 @@ void Application::drain_transport(bool& link_corrupt) noexcept {
         if (length == 0U) {
             return;
         }
+        if (!session_open_) {
+            continue;  // nobody to trust, so nothing is even looked at
+        }
         protocol::Frame frame{};
         const protocol::DecodeStatus status = protocol::decode_authenticated(
             buffer.data(), length, link_key_, frame);
@@ -210,6 +219,8 @@ void Application::begin_session(
 
 void Application::end_session() noexcept {
     session_open_ = false;
+    link_key_.fill(0U);
+    reply_key_.fill(0U);
     command_valid_ = false;
     (void)safety_.disarm();
 }
@@ -291,11 +302,9 @@ void Application::send_imu() noexcept {
     send(frame);
 }
 
-// Outside a session there is no shared clock, so only reception time counts.
 bool Application::recent(const protocol::Frame& frame,
                          const std::uint64_t limit_us) const noexcept {
-    return !session_open_ || (frame.source_time_us <= now_us_ &&
-                              now_us_ - frame.source_time_us <= limit_us);
+    return frame.source_time_us <= now_us_ && now_us_ - frame.source_time_us <= limit_us;
 }
 
 protocol::AckResult Application::refusal() const noexcept {
@@ -314,7 +323,7 @@ protocol::AckResult Application::accept_motion(const protocol::Frame& frame) noe
     }
     command_ = decoded;
     command_valid_ = true;
-    last_command_us_ = session_open_ ? frame.source_time_us : now_us_;
+    last_command_us_ = frame.source_time_us;
     if (safety_.state() != safety::SafetyState::active) {
         return refusal();
     }
@@ -340,7 +349,7 @@ protocol::AckResult Application::handle_frame(const protocol::Frame& frame) noex
     }
     if (frame.type == MessageType::activate) {
         // Without a fresh command the next evaluate() would stop again at once.
-        if (session_open_ && !command_fresh()) {
+        if (!command_fresh()) {
             return AckResult::disarmed;
         }
         return safety_.activate() ? AckResult::accepted : refusal();
@@ -412,6 +421,12 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     const double plausible_limit = max_speed * thresholds_.encoder_plausibility_factor;
     const double runaway_limit = max_speed * thresholds_.runaway_factor;
 
+    // These counts were made under the output of the previous cycle.
+    constexpr double kFullDuty = 32'767.0;
+    const bool wheels_turn = wheel_monitor_.update(
+        {last_left_duty_q15_ / kFullDuty, left_target_mps_, encoders_.left_delta},
+        {last_right_duty_q15_ / kFullDuty, right_target_mps_, encoders_.right_delta}, dt_s);
+
     safety::SafetyInputs inputs{};
     inputs.emergency_stop_asserted = hal_.emergency_stop.asserted();
     inputs.command_fresh = command_fresh();
@@ -420,7 +435,7 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
     inputs.thermal_safe = battery_thermal_safe && imu_thermal_safe;
     inputs.encoder_plausible = std::isfinite(left_mps) && std::isfinite(right_mps) &&
                                std::fabs(left_mps) <= plausible_limit &&
-                               std::fabs(right_mps) <= plausible_limit;
+                               std::fabs(right_mps) <= plausible_limit && wheels_turn;
     // No steering-position feedback seam exists yet; a real potentiometer/encoder
     // would populate this. Absent the sensor there is nothing to contradict, so
     // it reports plausible (the commanded angle is already envelope-bounded).
@@ -430,16 +445,13 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
         std::fabs(left_mps) > runaway_limit || std::fabs(right_mps) > runaway_limit;
     inputs.control_deadline_met = dt_s > 0.0 && dt_s <= thresholds_.maximum_tick_s;
     inputs.communication_healthy = !link_corrupt;
-    // No dedicated brownout/PVD comparator seam yet; the target must wire the
-    // supply-rail monitor here. Reported stable until that seam exists.
-    inputs.supply_stable = true;
-    // The independent watchdog is serviced at the head of every tick.
-    inputs.watchdog_healthy = true;
+    inputs.supply_stable = hal_.supply.stable();
+    inputs.watchdog_healthy = hal_.watchdog.healthy();
     inputs.motion_stopped =
         std::fabs(left_mps) <= thresholds_.motion_stopped_epsilon_mps &&
         std::fabs(right_mps) <= thresholds_.motion_stopped_epsilon_mps;
     inputs.configuration_valid =
-        valid_configuration(platform_) && platform_.calibrated;
+        valid_configuration(platform_) && platform_.calibrated && stagnant_wheels_detectable_;
     return inputs;
 }
 
@@ -452,19 +464,28 @@ void Application::actuate(const WheelSpeeds& speeds, const double dt_s) noexcept
     kinematics::BodyCommand requested{};
     requested.longitudinal_velocity_mps = 0.0;
     requested.yaw_rate_rad_s = 0.0;
+    control::RequestedLimits limits{};
     if (safety_.motion_permitted() && command_fresh() &&
         command_.mode == MotionMode::track) {
-        const double velocity = static_cast<double>(command_.velocity_mps);
+        const double asked = static_cast<double>(command_.velocity_mps);
+        const double velocity = std::fabs(asked) < kMinimumSpeedMps ? 0.0 : asked;
         const double curvature = static_cast<double>(command_.curvature_per_m);
         requested.longitudinal_velocity_mps = velocity;
         requested.yaw_rate_rad_s = velocity * curvature;
+        if (command_.acceleration_limit_mps2 > 0.0F) {
+            limits.acceleration_mps2 = static_cast<double>(command_.acceleration_limit_mps2);
+        }
+        if (command_.jerk_limit_mps3 > 0.0F) {
+            limits.jerk_mps3 = static_cast<double>(command_.jerk_limit_mps3);
+        }
     }
     // Every other reachable state (armed hold, controlled-stop deceleration,
     // STOP/HOLD_ZERO, or a stale command) drives the requested body command to
     // zero so the jerk-limited controller decelerates to rest under speed
-    // control, on the steering angle it had.
+    // control, on the steering angle it had. Only a fresh TRACK command brings limits
+    // of its own, so none of those stops can be softened.
     const control::MotionOutput output =
-        controller_.update(requested, speeds.left_mps, speeds.right_mps, dt_s);
+        controller_.update(requested, speeds.left_mps, speeds.right_mps, dt_s, limits);
     apply_output(output);
     bridge_disabled_ = false;
 }
@@ -473,6 +494,9 @@ void Application::disable_actuators() noexcept {
     hal_.motors.disable();
     hal_.steering.disable();
     controller_.reset();
+    wheel_monitor_.reset();
+    left_target_mps_ = 0.0;
+    right_target_mps_ = 0.0;
     last_left_duty_q15_ = 0;
     last_right_duty_q15_ = 0;
     last_steering_pulse_us_ = platform_.servo_center_us;
@@ -490,6 +514,8 @@ void Application::apply_output(const control::MotionOutput& output) noexcept {
     last_right_duty_q15_ = right_duty;
     last_steering_pulse_us_ = pulse;
     steering_angle_rad_ = output.steering_angle_rad;
+    left_target_mps_ = output.left_target_mps;
+    right_target_mps_ = output.right_target_mps;
 }
 
 double Application::wheel_speed_mps(const std::int32_t delta_counts,

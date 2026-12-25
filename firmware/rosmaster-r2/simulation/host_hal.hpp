@@ -71,7 +71,15 @@ public:
 class TestWatchdog final : public r2::hal::IndependentWatchdog {
 public:
     void service() noexcept override { ++services_; }
+    bool healthy() noexcept override { return healthy_; }
     std::uint32_t services_{0U};
+    bool healthy_{true};
+};
+
+class TestSupply final : public r2::hal::SupplyMonitor {
+public:
+    bool stable() noexcept override { return stable_; }
+    bool stable_{true};
 };
 
 class TestTransport final : public r2::hal::Transport {
@@ -146,16 +154,15 @@ public:
     // Simple proportional + feed-forward wheel gains so a nonzero body command
     // yields a nonzero duty in the happy-path assertion.
     platform.wheel_gains.left = platform.wheel_gains.right = {1.0, 0.0, 0.0, 1.0, 0.0};
+    platform.left_starting_effort = platform.right_starting_effort = 0.02F;
     return platform;
 }
 
 [[nodiscard]] inline r2::application::ApplicationConfig make_config(
-    const r2::application::PlatformConfiguration& platform,
-    const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key) noexcept {
+    const r2::application::PlatformConfiguration& platform) noexcept {
     r2::application::ApplicationConfig config{};
     config.platform = platform;
     config.thresholds = r2::application::default_thresholds();
-    config.link_key = key;
     return config;
 }
 
@@ -174,21 +181,24 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
 [[nodiscard]] inline r2::protocol::EncodedFrame make_motion_frame(
     const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key,
     const std::uint32_t sequence,
+    const std::uint64_t source_time_us,
     const float velocity,
     const float curvature,
     const std::uint8_t mode,
-    const bool authenticate) noexcept {
+    const bool authenticate,
+    const float acceleration_limit = 0.0F,
+    const float jerk_limit = 0.0F) noexcept {
     r2::protocol::Frame frame{};
     frame.type = r2::protocol::MessageType::motion_command;
     frame.sequence = sequence;
-    frame.source_time_us = 0U;
+    frame.source_time_us = source_time_us;
     std::array<std::uint8_t, r2::application::kMotionCommandPayloadBytes> payload{};
     put_u32_le(&payload[0], sequence);       // command_id
     put_u32_le(&payload[4], 100'000U);       // valid_for_us (100 ms)
     put_f32_le(&payload[8], velocity);
     put_f32_le(&payload[12], curvature);
-    put_f32_le(&payload[16], 2.0F);          // acceleration_limit_mps2
-    put_f32_le(&payload[20], 10.0F);         // jerk_limit_mps3
+    put_f32_le(&payload[16], acceleration_limit);
+    put_f32_le(&payload[20], jerk_limit);
     payload[24] = mode;
     frame.payload_length = static_cast<std::uint16_t>(payload.size());
     std::memcpy(frame.payload.data(), payload.data(), payload.size());
@@ -204,10 +214,12 @@ inline void put_f32_le(std::uint8_t* out, const float value) noexcept {
 [[nodiscard]] inline r2::protocol::EncodedFrame make_control_frame(
     const std::array<std::uint8_t, r2::protocol::kMacKeySize>& key,
     const r2::protocol::MessageType type,
-    const std::uint32_t sequence) noexcept {
+    const std::uint32_t sequence,
+    const std::uint64_t source_time_us) noexcept {
     r2::protocol::Frame frame{};
     frame.type = type;
     frame.sequence = sequence;
+    frame.source_time_us = source_time_us;
     frame.payload_length = 0U;
     r2::protocol::EncodedFrame encoded{};
     (void)r2::protocol::encode_authenticated(frame, key, encoded);

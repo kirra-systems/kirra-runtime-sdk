@@ -1,7 +1,9 @@
 #include "r2/application/configuration.hpp"
 
+#include "r2/control/motion_controller.hpp"
 #include "r2/hal/interfaces.hpp"
 #include "r2/protocol/wire.hpp"
+#include "r2/safety/wheel_monitor.hpp"
 
 #include <array>
 #include <cmath>
@@ -15,6 +17,7 @@ namespace {
 
 constexpr std::uint32_t kConfigurationMagic = 0x3243'3252U;
 constexpr std::size_t kGainsOffset = 68U;
+constexpr std::size_t kStartingEffortOffset = 108U;
 constexpr std::uint32_t kCalibratedFlag = 1U;
 constexpr std::uint32_t kServoReversedFlag = 2U;
 constexpr std::size_t kCrcOffset = kConfigurationImageBytes - sizeof(std::uint32_t);
@@ -91,6 +94,8 @@ void put_float(std::uint8_t* output, const float value) noexcept {
             offset += sizeof(float);
         }
     }
+    put_float(&image[kStartingEffortOffset], configuration.left_starting_effort);
+    put_float(&image[kStartingEffortOffset + 4U], configuration.right_starting_effort);
     put_u32(&image[kCrcOffset], protocol::crc32c(image.data(), kCrcOffset));
     return image;
 }
@@ -132,6 +137,8 @@ void put_float(std::uint8_t* output, const float value) noexcept {
             offset += sizeof(float);
         }
     }
+    candidate.left_starting_effort = get_float(&image[kStartingEffortOffset]);
+    candidate.right_starting_effort = get_float(&image[kStartingEffortOffset + 4U]);
     if (!valid_configuration(candidate)) {
         return false;
     }
@@ -153,6 +160,11 @@ void put_float(std::uint8_t* output, const float value) noexcept {
     return usable(gains.proportional) && usable(gains.integral) && usable(gains.derivative) &&
            usable(gains.feedforward) && usable(gains.anti_windup) &&
            (gains.proportional > 0.0 || gains.integral > 0.0 || gains.feedforward > 0.0);
+}
+
+// A real effort whose trip effort is still within the full command.
+[[nodiscard]] bool usable_starting_effort(const float effort) noexcept {
+    return in_range(effort, 0.01F, static_cast<float>(1.0 - safety::WheelMonitor::kTripMargin));
 }
 
 [[nodiscard]] bool generation_is_newer(const std::uint32_t candidate,
@@ -193,7 +205,43 @@ bool valid_configuration(const PlatformConfiguration& configuration) noexcept {
            configuration.left_encoder_counts_per_revolution > 0U &&
            configuration.right_encoder_counts_per_revolution > 0U &&
            usable_gains(configuration.wheel_gains.left) &&
-           usable_gains(configuration.wheel_gains.right);
+           usable_gains(configuration.wheel_gains.right) &&
+           usable_starting_effort(configuration.left_starting_effort) &&
+           usable_starting_effort(configuration.right_starting_effort);
+}
+
+bool detects_stagnant_wheels(const PlatformConfiguration& configuration) noexcept {
+    constexpr double kCycleS = 0.01;
+    constexpr int kCycles = static_cast<int>(safety::WheelMonitor::kReachS / kCycleS);
+    const double tightest = static_cast<double>(configuration.rear_track_m) /
+                            (2.0 * static_cast<double>(configuration.wheelbase_m)) *
+                            std::tan(static_cast<double>(configuration.maximum_steering_angle_rad));
+    const double slowest = 1.0 - tightest;
+    if (!valid_configuration(configuration) || !configuration.calibrated ||
+        kMinimumSpeedMps * slowest < safety::WheelMonitor::kMovingMps ||
+        static_cast<double>(configuration.maximum_speed_mps) < kMinimumSpeedMps) {
+        return false;
+    }
+    control::JerkLimitedAxis speed{{
+        static_cast<double>(configuration.maximum_speed_mps),
+        static_cast<double>(configuration.maximum_acceleration_mps2),
+        static_cast<double>(configuration.maximum_deceleration_mps2),
+        static_cast<double>(configuration.maximum_jerk_mps3),
+        static_cast<double>(configuration.maximum_steering_rate_rad_s),
+    }};
+    control::VelocityPid left{configuration.wheel_gains.left};
+    control::VelocityPid right{configuration.wheel_gains.right};
+    double left_effort = 0.0;
+    double right_effort = 0.0;
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
+        const double target = speed.update(kMinimumSpeedMps, kCycleS) * slowest;
+        left_effort = left.update(target, 0.0, kCycleS, -1.0, 1.0);
+        right_effort = right.update(target, 0.0, kCycleS, -1.0, 1.0);
+    }
+    return left_effort >= static_cast<double>(configuration.left_starting_effort) +
+                              safety::WheelMonitor::kTripMargin &&
+           right_effort >= static_cast<double>(configuration.right_starting_effort) +
+                               safety::WheelMonitor::kTripMargin;
 }
 
 ConfigurationStore::ConfigurationStore(hal::PersistentStorage& storage,

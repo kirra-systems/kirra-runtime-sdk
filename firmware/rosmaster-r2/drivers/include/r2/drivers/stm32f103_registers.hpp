@@ -28,6 +28,10 @@ inline constexpr std::uintptr_t kRccControl = 0x4002'1000U;
 inline constexpr std::uintptr_t kRccConfig = 0x4002'1004U;
 inline constexpr std::uintptr_t kApb2Enable = 0x4002'1018U;
 inline constexpr std::uintptr_t kApb1Enable = 0x4002'101CU;
+inline constexpr std::uintptr_t kRccStatus = 0x4002'1024U;
+inline constexpr std::uintptr_t kPowerControl = 0x4000'7000U;
+inline constexpr std::uintptr_t kPowerStatus = 0x4000'7004U;
+inline constexpr std::uintptr_t kExti = 0x4001'0400U;
 inline constexpr std::uintptr_t kAfioMapr = 0x4001'0004U;
 inline constexpr std::uintptr_t kGpioA = 0x4001'0800U;
 inline constexpr std::uintptr_t kGpioB = 0x4001'0C00U;
@@ -85,6 +89,11 @@ inline constexpr std::uintptr_t kAdcDr = 0x4CU;
 inline constexpr std::uintptr_t kIwdgPrescaler = 0x04U;
 inline constexpr std::uintptr_t kIwdgReload = 0x08U;
 inline constexpr std::uintptr_t kIwdgStatus = 0x0CU;
+
+// External interrupt offsets.
+inline constexpr std::uintptr_t kExtiImr = 0x00U;
+inline constexpr std::uintptr_t kExtiRtsr = 0x08U;
+inline constexpr std::uintptr_t kExtiPr = 0x14U;
 
 // USART offsets.
 inline constexpr std::uintptr_t kUsartSr = 0x00U;

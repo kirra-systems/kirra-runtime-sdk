@@ -11,6 +11,7 @@
 #include "r2/protocol/command_ack.hpp"
 #include "r2/protocol/imu_report.hpp"
 #include "r2/protocol/robot_state.hpp"
+#include "r2/protocol/session.hpp"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,7 @@ struct Board {
     std::uint8_t reply{0U};
     std::uint32_t battery_raw{3'700U};  // 12.0 V
     bool key_down{false};
+    bool lsi_works{true};
     bool actuated{false};  // a motor or servo pin was ever driven
 
     Board() {
@@ -73,9 +75,20 @@ struct Board {
         if (a == reg::kGpioD + reg::kIdr) {
             return key_down ? 0U : 4U;
         }
+        if (a == reg::kRccStatus) {  // the oscillator is ready at once
+            return words[a] | (lsi_works ? (words[a] & 1U) << 1U : 0U);
+        }
         return words[a];
     }
     void write(const std::uintptr_t a, const std::uint32_t v) {
+        if (a == reg::kExti + reg::kExtiPr) {  // writing 1 clears
+            words[a] &= ~v;
+            return;
+        }
+        if (a == reg::kRccStatus && (v & 1U << 24U) != 0U) {
+            words[a] = v & 0x00FF'FFFFU;  // forgets the reset causes
+            return;
+        }
         words[a] = v;
         if (a == reg::kSpi2 + reg::kSpiDr) {
             spi(v);
@@ -123,7 +136,7 @@ struct Rig {
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U}};
     std::optional<r2::application::Application> app;
     r2::application::RunnerState runner;
-    std::uint32_t sequence{0U};
+    std::uint32_t sequence{r2::protocol::kSessionFirstSequence};
 
     void run_ms(const int milliseconds) {
         for (int i = 0; i < milliseconds; ++i) {
@@ -140,9 +153,9 @@ struct Rig {
         }
         app.emplace(hal.bundle(link),
                     app_test::make_config(calibrated ? app_test::calibrated_platform()
-                                                     : r2::application::factory_defaults(),
-                                          key));
+                                                     : r2::application::factory_defaults()));
         app->initialize();
+        app->begin_session(key, key);
         return waited;
     }
     void cycle(const int count = 1) {
@@ -158,11 +171,12 @@ struct Rig {
         link.clear();
     }
     void drive() {
-        // Activating without a fresh command is a command timeout.
-        send(app_test::make_motion_frame(key, ++sequence, 0.5F, 0.5F, 1U, true));
-        send(app_test::make_control_frame(key, r2::protocol::MessageType::arm, ++sequence));
-        send(app_test::make_control_frame(key, r2::protocol::MessageType::activate, ++sequence));
-        send(app_test::make_motion_frame(key, ++sequence, 0.5F, 0.5F, 1U, true));
+        send(app_test::make_motion_frame(key, ++sequence, hal.clock().now_us(), 0.5F, 0.5F, 1U, true));
+        send(app_test::make_control_frame(key, r2::protocol::MessageType::arm, ++sequence,
+                                          hal.clock().now_us()));
+        send(app_test::make_control_frame(key, r2::protocol::MessageType::activate, ++sequence,
+                                          hal.clock().now_us()));
+        send(app_test::make_motion_frame(key, ++sequence, hal.clock().now_us(), 0.5F, 0.5F, 1U, true));
     }
     [[nodiscard]] bool active(const Fault fault) const {
         return (app->active_faults() & r2::safety::bit(fault)) != 0U;
@@ -195,6 +209,14 @@ void test_locked_even_when_active() {
     check(rig.app->last_left_duty_q15() != 0 && rig.app->last_steering_pulse_us() != 1'500U,
           "and asked for output");
     check(!rig.board.actuated, "but no motor or servo pin moved");
+    int cycles = 4;
+    while (cycles < 200 && !rig.latched(Fault::encoder_implausible)) {
+        rig.drive();
+        cycles += 4;
+    }
+    check(cycles <= 100, "locked wheels do not turn, which is a fault within a second");
+    check(rig.app->safety_state() == SafetyState::fault_latched && !rig.board.actuated,
+          "with no bypass for the lock");
 }
 
 void test_sensors_reach_the_safety_manager() {
@@ -239,6 +261,50 @@ void test_sensors_reach_the_safety_manager() {
         check(rig.latched(Fault::emergency_stop) && rig.active(Fault::emergency_stop),
               "the stop key holds after release");
     }
+}
+
+void test_supply_and_watchdog_are_measured() {
+    const auto faults = [](const auto& before, const auto& after) {
+        Rig rig;
+        before(rig.board.words, rig.board);
+        (void)rig.boot(true);
+        rig.cycle(3);
+        after(rig.board.words, rig.board);
+        rig.cycle(3);
+        check(!rig.board.actuated, "nothing was driven");
+        return (rig.latched(Fault::brownout) ? 1 : 0) +
+               (rig.latched(Fault::watchdog_precursor) ? 2 : 0);
+    };
+    const auto nothing = [](auto&, Board&) {};
+    constexpr std::uint32_t kLine = 1U << 16U;
+    check(faults(nothing, nothing) == 0, "a good supply and watchdog");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kPowerStatus] = 4U; }) == 1,
+          "a low supply is a brownout");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kExti + reg::kExtiPr] = kLine; }) == 1,
+          "so is a dip between two cycles");
+    check(faults([](auto& words, Board&) { words[reg::kExti + reg::kExtiPr] = kLine; }, nothing) == 0,
+          "an edge from before the detector was on is not");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kPowerControl] = 0U; }) == 1,
+          "a detector that is off is not a good supply");
+    check(faults([](auto& words, Board&) { words[reg::kRccStatus] = 1U << 29U; }, nothing) == 2,
+          "a reset by the watchdog is a fault");
+    check(faults([](auto& words, Board&) { words[reg::kRccStatus] = 1U << 26U | 1U << 27U; },
+                 nothing) == 0,
+          "a power-up or RESET is not");
+    check(faults([](auto&, Board& board) { board.lsi_works = false; }, nothing) == 2,
+          "a watchdog without its oscillator is a fault");
+    check(faults(nothing, [](auto& words, Board&) {
+              words[reg::kIwdg + reg::kIwdgReload] = 4'095U;
+          }) == 2,
+          "so are settings that changed");
+
+    // The next reset clears the cause.
+    Board board;
+    board.words[reg::kRccStatus] = 1U << 29U;
+    r2::drivers::WatchdogStm32<Board> first{board};
+    check(first.start() && !first.healthy(), "the watchdog caused this reset");
+    r2::drivers::WatchdogStm32<Board> second{board};
+    check(second.start() && second.healthy(), "but not the next one");
 }
 
 void test_loop_feeds_the_watchdog_and_checks_its_pace() {
@@ -323,6 +389,7 @@ struct Session {
     app_test::TestBattery battery;
     app_test::TestEstop stop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     std::array<std::uint8_t, r2::protocol::kMacKeySize> up{{2U}}, down{{3U}};
     std::optional<r2::application::Application> app;
 
@@ -330,8 +397,8 @@ struct Session {
         imu.sample_ = app_test::healthy_imu();
         battery.sample_ = app_test::healthy_battery();
         app.emplace(r2::application::HalBundle{clock, motors, steering, encoders, imu, battery,
-                                               stop, watchdog, wire},
-                    app_test::make_config(app_test::calibrated_platform(), {{1U}}));
+                                               stop, watchdog, wire, supply},
+                    app_test::make_config(app_test::calibrated_platform()));
         app->initialize();
         app->begin_session(up, down);
         app->tick(0.01);
@@ -414,6 +481,55 @@ void test_session_commands() {
           "a new session stops the old one");
     next.up = old_key;
     check(next.send(MessageType::motion_command, 50U, 0U) == -1, "and its key is dead");
+}
+
+void test_nothing_is_accepted_without_a_session() {
+    using r2::protocol::MessageType;
+    // Never opened, and ended: with the zero key, the last key and any other.
+    for (const bool opened : {false, true}) {
+        for (const std::uint8_t guess : std::array<std::uint8_t, 3U>{{0U, 2U, 7U}}) {
+            Session board;
+            if (opened) {
+                check(board.send(MessageType::arm, 3U, 0U) == 0, "armed in the session");
+                board.app->end_session();
+                board.app->tick(0.01);
+            } else {
+                board.app.emplace(
+                    r2::application::HalBundle{board.clock, board.motors, board.steering,
+                                               board.encoders, board.imu, board.battery,
+                                               board.stop, board.watchdog, board.wire, board.supply},
+                    app_test::make_config(app_test::calibrated_platform()));
+                board.app->initialize();
+            }
+            check(board.app->safety_state() == SafetyState::standby, "standby without a session");
+            board.up = {{guess}};
+            std::uint32_t sequence = 10U;
+            for (const auto type : {MessageType::arm, MessageType::motion_command,
+                                    MessageType::activate, MessageType::motion_command,
+                                    MessageType::disarm}) {
+                check(board.send(type, sequence++, 0U) == -1 && board.wire.out.empty(),
+                      "no answer without a session");
+                check(board.app->safety_state() == SafetyState::standby &&
+                          !board.app->command_held() && !board.motors.output_enabled(),
+                      "and no effect");
+            }
+            check(board.wire.in.empty(), "the frames were taken off the link");
+        }
+    }
+
+    // Ending a session while driving stops the robot, whatever still arrives.
+    Session board;
+    (void)board.send(MessageType::arm, 3U, 0U);
+    (void)board.send(MessageType::motion_command, 4U, 0U);
+    (void)board.send(MessageType::activate, 5U, 0U);
+    (void)board.send(MessageType::motion_command, 6U, 0U);
+    check(board.app->safety_state() == SafetyState::active, "driving");
+    board.app->end_session();
+    for (std::uint32_t i = 0U; i < 50U; ++i) {
+        (void)board.send(MessageType::motion_command, 7U + i, 0U);
+    }
+    check(board.app->safety_state() == SafetyState::standby && !board.motors.output_enabled(),
+          "a session that ends stops the drive");
 }
 
 void test_robot_state_report() {
@@ -595,10 +711,12 @@ int main() {
     test_image_configuration_refuses_to_arm();
     test_locked_even_when_active();
     test_sensors_reach_the_safety_manager();
+    test_supply_and_watchdog_are_measured();
     test_loop_feeds_the_watchdog_and_checks_its_pace();
     test_buzzer();
     test_clock_does_not_wrap();
     test_session_commands();
+    test_nothing_is_accepted_without_a_session();
     test_robot_state_report();
     test_imu_report();
     test_device_store();

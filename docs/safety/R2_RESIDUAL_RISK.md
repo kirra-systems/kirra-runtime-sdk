@@ -95,7 +95,8 @@ explicit R2 disposition.* All 17 appear exactly once below.
 
 **Assertion B (residual → source):** *every residual-risk row resolves to either
 an applicable HARA hazard or an explicitly identified ODD/SOTIF limitation, with
-the source and rationale recorded.*
+the source and rationale recorded.* The motor-board rows in §5.1 are a separate,
+explicitly identified source.
 
 Assertion B is stated in that two-branch form deliberately. Its single-branch
 predecessor — "every residual resolves to an applicable HARA hazard" — **fails
@@ -331,6 +332,46 @@ register's job is to make the boundary visible and let that review decide.
 | **Evidence** | `docs/safety/R2_ODD.md` §2.4; AOU-VRU-RATE-001. |
 | **Open verification** | A pedestrian producer at rate would allow arming the bound (#1217). |
 
+### 5.1 Motor board: what the hardware cannot measure
+
+These rows come from the Snapper firmware for the YB-ERF01-V3.0 motor board (#1592
+item 5), not from the HARA walk. `HARA.md` has no hazard for the motor board's power or
+watchdog. They are a third source of residuals, a **measurement limitation of the
+board**, and are recorded here so that they are not lost. Whether they need a HARA
+hazard is a safety-review decision.
+
+**Scope.** Snapper's motors and steering are locked and it is not the deployed drive
+path, so none of these can move the robot today. Each needs a ruling before the
+actuators are unlocked.
+
+Common to all five rows (servo and 5 V supplies share one):
+
+- **Credited mitigations:** the encoder checks (`safety::WheelMonitor`), the averaged
+  battery limits, the MCU 3.3 V supply monitor and the independent watchdog are
+  **IMPLEMENTED, NOT VERIFIED** (host and emulator tests only). The hardware e-stop is
+  **SPECIFIED, NOT IMPLEMENTED**, credited at zero.
+- **Credited AOUs:** AOU-R2-SUPERVISION-001.
+- **S / E / C after mitigation:** proposed S1 / E2 / C2, not yet reviewed. For the
+  watchdog S1 / E1 / C3, as for R2-RS-004.
+- **Evidence:** `firmware/rosmaster-r2/docs/SAFETY_AND_PRODUCTION.md` (Supply and
+  watchdog); `firmware/rosmaster-r2/docs/HARDWARE_REFERENCE.md`, which found no public
+  evidence of current or thermal sensing on this board.
+
+The hardware answers are proposals. None is designed, and free MCU pins, voltages and
+ratings must be checked on the board first.
+
+| Row | Not measured | What can still happen | Detection | Proposed hardware answer | Disposition |
+|---|---|---|---|---|---|
+| **R2-RS-010** | Servo supply and 5 V supply | The servo weakens or lets go and the robot leaves its commanded path. There is no steering feedback to show it. | **NOT DETECTED** | A voltage divider from each supply to a spare ADC input, or a voltage supervisor on each with its output on a GPIO. A steering position sensor would also catch the effect. | **REQUIRES FURTHER MITIGATION** |
+| **R2-RS-011** | Motor driver supply | The drivers lose or regain power while the battery reads normal, for example behind a switch, fuse or future e-stop contact. The robot coasts, or drive returns unexpectedly. | **DETECTED BY CONSEQUENCE** when a driven wheel stops turning (encoder checks); not at standstill | A voltage divider to a spare ADC input, taken at the motor driver's supply pin, after any switch, fuse or e-stop contact. | **REQUIRES FURTHER MITIGATION** |
+| **R2-RS-012** | Motor current | A stalled or shorted motor overheats its winding, driver or wiring. | **DETECTED BY CONSEQUENCE** for a wheel that stops; **NOT DETECTED** for an overload that still turns | A current sensor for each motor (shunt with amplifier, or Hall sensor) to the ADC, plus a comparator that cuts the drive without software. A correctly rated fuse as backup. | **REQUIRES FURTHER MITIGATION** |
+| **R2-RS-013** | Battery dips shorter than the 0.3 s average | A weak battery or loose connector goes unnoticed until it resets the MCU, which looks like a normal power-up. | **NOT DETECTED**, unless the dip also pulls the 3.3 V supply below about 2.9 V | A comparator on the battery voltage that latches a fault input. The MCU's ADC analog watchdog, sampling fast, may do part of this without new hardware. More bulk capacitance if dips are found. | **REQUIRES FURTHER MITIGATION** |
+| **R2-RS-014** | The watchdog's countdown | The watchdog is set up and its oscillator runs, but it does not reset a hung MCU. The motors keep their last output. | **NOT DETECTED**; only its settings, oscillator and last reset cause can be read | An external window watchdog that resets the MCU and cuts the motor drivers on its own. Until then, a bench test that stops servicing the watchdog and times the reset. | **BLOCKED ON VERIFICATION** |
+
+**Open verification.** The rows above share one bench session with a scope: supply
+voltages and motor current during starts, stalls and reversals, and the time from the
+last watchdog service to motor outputs off.
+
 ---
 
 ## 6. Summary
@@ -339,12 +380,12 @@ register's job is to make the boundary visible and let that review decide.
 |---|---|
 | ACCEPTED | **none** |
 | PENDING ACCEPTANCE | R2-RS-005, R2-RS-006, R2-RS-007, R2-RS-008, R2-RS-009 |
-| REQUIRES FURTHER MITIGATION | R2-RS-004 |
-| BLOCKED ON VERIFICATION | R2-RS-001, R2-RS-002, R2-RS-003 |
+| REQUIRES FURTHER MITIGATION | R2-RS-004; R2-RS-010 to R2-RS-013 (before motor unlock) |
+| BLOCKED ON VERIFICATION | R2-RS-001, R2-RS-002, R2-RS-003; R2-RS-014 (before motor unlock) |
 
 Two observations worth carrying out of the walk.
 
-**The BLOCKED rows are all one hardware session.** R2-RS-001, -002 and -003
+**The deployed path's BLOCKED rows are all one hardware session.** R2-RS-001, -002 and -003
 close on bench measurements and one config change, all of which belong to the
 Rev A session (#1216). They are not open-ended.
 
@@ -377,4 +418,5 @@ action is needed.
 - `docs/safety/SAFE_STATE_SPECIFICATION.md` SS-002 — the liveness ramp credited in R2-RS-004
 - `docs/hardware/R2_ESTOP_SPEC.md` — specified, not implemented
 - `docs/adr/0033-actuation-authority-ros-r2-topology.md` — the release chokepoint
-- Issues #1220 (this register), #1216 (Rev A measurements), #1219 (numeric provenance), #1217 (perception depth)
+- `firmware/rosmaster-r2/docs/SAFETY_AND_PRODUCTION.md` — what the motor board measures (§5.1)
+- Issues #1592 (motor unlock blockers), #1220 (this register), #1216 (Rev A measurements), #1219 (numeric provenance), #1217 (perception depth)

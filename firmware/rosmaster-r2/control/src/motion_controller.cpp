@@ -36,12 +36,14 @@ constexpr double kStandstillMps = 0.02;
 JerkLimitedAxis::JerkLimitedAxis(const MotionLimits& limits) noexcept : limits_(limits) {}
 
 double JerkLimitedAxis::update(const double requested_velocity_mps,
-                               const double dt_s) noexcept {
+                               const double dt_s,
+                               const RequestedLimits& requested) noexcept {
     if (!std::isfinite(requested_velocity_mps) || !valid_positive(dt_s) ||
         !valid_positive(limits_.maximum_speed_mps) ||
         !valid_positive(limits_.maximum_acceleration_mps2) ||
         !valid_positive(limits_.maximum_deceleration_mps2) ||
-        !valid_positive(limits_.maximum_jerk_mps3)) {
+        !valid_positive(limits_.maximum_jerk_mps3) ||
+        !(requested.acceleration_mps2 > 0.0) || !(requested.jerk_mps3 > 0.0)) {
         reset();
         return 0.0;
     }
@@ -59,15 +61,25 @@ double JerkLimitedAxis::update(const double requested_velocity_mps,
     const auto accelerating =
         std::abs(target) > std::abs(velocity_mps_) &&
         target * velocity_mps_ >= 0.0;
-    const auto acceleration_limit = accelerating
-                                        ? limits_.maximum_acceleration_mps2
-                                        : limits_.maximum_deceleration_mps2;
+    const auto acceleration_limit =
+        std::min(accelerating ? limits_.maximum_acceleration_mps2
+                              : limits_.maximum_deceleration_mps2,
+                 requested.acceleration_mps2);
     const auto bounded_acceleration =
         std::clamp(requested_acceleration, -acceleration_limit, acceleration_limit);
-    acceleration_mps2_ = approach(
-        acceleration_mps2_,
-        bounded_acceleration,
-        limits_.maximum_jerk_mps3 * dt_s);
+    // A requested jerk limit slows how fast acceleration builds up. Easing off uses the
+    // calibrated one, or a gentle command would keep the vehicle speeding up after it
+    // was asked to slow down.
+    const auto calibrated_step = limits_.maximum_jerk_mps3 * dt_s;
+    const auto step = std::min(limits_.maximum_jerk_mps3, requested.jerk_mps3) * dt_s;
+    const auto turning = acceleration_mps2_ * bounded_acceleration < 0.0;
+    const auto easing =
+        turning || std::abs(acceleration_mps2_) > std::abs(bounded_acceleration);
+    acceleration_mps2_ = approach(acceleration_mps2_, bounded_acceleration,
+                                  easing ? calibrated_step : step);
+    if (turning && acceleration_mps2_ * bounded_acceleration > 0.0) {
+        acceleration_mps2_ = std::clamp(acceleration_mps2_, -step, step);
+    }
 
     const auto previous_error = target - velocity_mps_;
     const auto candidate = velocity_mps_ + acceleration_mps2_ * dt_s;
@@ -112,6 +124,12 @@ double VelocityPid::update(const double target_mps,
         return 0.0;
     }
 
+    if (target_mps * integral_ < 0.0 && target_mps * previous_target_ <= 0.0) {
+        // A new direction: what pushed the wheel the old way must not delay it.
+        integral_ = 0.0;
+    }
+    previous_target_ = target_mps;
+
     const auto error = target_mps - measured_mps;
     const auto derivative = initialized_
                                 ? -(measured_mps - previous_measurement_) / dt_s
@@ -153,6 +171,7 @@ double VelocityPid::update(const double target_mps,
 
 void VelocityPid::reset() noexcept {
     integral_ = 0.0;
+    previous_target_ = 0.0;
     previous_measurement_ = 0.0;
     initialized_ = false;
 }
@@ -187,7 +206,8 @@ MotionController::MotionController(const kinematics::VehicleGeometry& geometry,
 MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
                                       const double measured_left_mps,
                                       const double measured_right_mps,
-                                      const double dt_s) noexcept {
+                                      const double dt_s,
+                                      const RequestedLimits& limits) noexcept {
     if (!configuration_valid_) {
         reset();
         return {
@@ -220,7 +240,7 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
     }
 
     const auto bounded_speed =
-        speed_limiter_.update(requested.longitudinal_velocity_mps, dt_s);
+        speed_limiter_.update(requested.longitudinal_velocity_mps, dt_s, limits);
     const auto stopping = std::abs(requested.longitudinal_velocity_mps) <= 1.0e-3;
     if (stopping && bounded_speed == 0.0 &&
         std::abs(measured_left_mps) <= kStandstillMps &&
@@ -239,8 +259,11 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
         requested_curvature = std::tan(steering_angle_rad_) / geometry_.wheelbase_m;
     }
     const auto bounded_yaw_rate = bounded_speed * requested_curvature;
+    // The ramp starts below any standstill threshold, also in a curve. The request
+    // itself was checked above, so a creeping ramp is not a turn on the spot.
+    constexpr double kNoStandstill = 0.0;
     const auto kinematic = kinematics::inverse_ackermann(
-        geometry_, {bounded_speed, bounded_yaw_rate});
+        geometry_, {bounded_speed, bounded_yaw_rate}, kNoStandstill);
     if (kinematic.status != kinematics::KinematicsStatus::ok) {
         reset();
         return {0.0, 0.0, 0.0, kinematic.status};
@@ -254,7 +277,7 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
     const auto applied_yaw_rate =
         bounded_speed * std::tan(steering_angle_rad_) / geometry_.wheelbase_m;
     const auto applied_kinematic = kinematics::inverse_ackermann(
-        geometry_, {bounded_speed, applied_yaw_rate});
+        geometry_, {bounded_speed, applied_yaw_rate}, kNoStandstill);
     if (applied_kinematic.status != kinematics::KinematicsStatus::ok) {
         reset();
         return {0.0, 0.0, 0.0, applied_kinematic.status};
@@ -275,6 +298,8 @@ MotionOutput MotionController::update(const kinematics::BodyCommand& requested,
         right_command,
         steering_angle_rad_,
         kinematics::KinematicsStatus::ok,
+        applied_kinematic.value.left_rear_velocity_mps,
+        applied_kinematic.value.right_rear_velocity_mps,
     };
 }
 

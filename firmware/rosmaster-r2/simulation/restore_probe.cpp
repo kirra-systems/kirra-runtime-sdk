@@ -39,17 +39,22 @@ int main(int argc, char** argv) {
     app_test::TestBattery battery;
     app_test::TestEstop estop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     app_test::TestTransport transport;
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
     const std::array<std::uint8_t, r2::protocol::kMacKeySize> bench_key{};
     r2::application::Application app{
-        {clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
-        app_test::make_config(platform, bench_key)};
+        {clock, motors, steering, encoders, imu, battery, estop, watchdog, transport, supply},
+        app_test::make_config(platform)};
     app.initialize();
+    app.begin_session(bench_key, bench_key);
     if (control) {
-        transport.push(app_test::make_control_frame(bench_key, r2::protocol::MessageType::arm, 1));
-        transport.push(app_test::make_control_frame(bench_key, r2::protocol::MessageType::activate, 2));
+        // Activation needs a command first. The first cycle is 10 ms from now.
+        const auto now = clock.now_us();
+        transport.push(app_test::make_control_frame(bench_key, r2::protocol::MessageType::arm, 3, now));
+        transport.push(app_test::make_motion_frame(bench_key, 4, now, 0.F, 0.F, 2, true));
+        transport.push(app_test::make_control_frame(bench_key, r2::protocol::MessageType::activate, 5, now));
     }
     Wheel left, right;
     const double meters_per_tick = 6.283185307 * platform.wheel_radius_m /
@@ -66,9 +71,9 @@ int main(int argc, char** argv) {
         encoders.sample_.left_delta = left.sample(motors.left_, meters_per_tick);
         encoders.sample_.right_delta = right.sample(motors.right_, meters_per_tick);
         encoders.sample_.captured_at_us = clock.now_us();
-        const auto command_id = step + 3;
+        const auto command_id = step + 6;
         if (!missing_command || step != 50) {
-            transport.push(app_test::make_motion_frame(bench_key, command_id, 0.2F, 0.F, 1, true));
+            transport.push(app_test::make_motion_frame(bench_key, command_id, clock.now_us(), 0.2F, 0.F, 1, true));
         }
         app.tick(0.01);
         transport.clear();

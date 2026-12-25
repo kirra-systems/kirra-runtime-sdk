@@ -2,7 +2,7 @@
 
 // Snapper's hardware seams for the Application (YB-ERF01-V3.0 board).
 //
-// Real: clock, watchdog, wheel encoders, IMU, battery and stop key.
+// Real: clock, watchdog, supply, wheel encoders, IMU, battery and stop key.
 // Locked: motors and steering. No code path here can hand a motor or servo pin
 // to a timer, whatever the control loop asks for.
 // The serial link is separate, in link.hpp.
@@ -16,6 +16,7 @@
 #include "r2/drivers/motor_bridge.hpp"
 #include "r2/drivers/stm32f103_registers.hpp"
 #include "r2/drivers/stop_key.hpp"
+#include "r2/drivers/supply_monitor.hpp"
 #include "r2/drivers/tick_clock.hpp"
 #include "r2/drivers/watchdog.hpp"
 #include "r2/hal/board_manifest.hpp"
@@ -47,6 +48,7 @@ public:
           imu_(bus, clock_, apb1_hz),
           battery_(bus, clock_, clock_hz),
           stop_key_(bus),
+          supply_(bus),
           buzzer_(bus),
           bus_(bus) {}
 
@@ -68,6 +70,7 @@ public:
     // invalid instead.
     [[nodiscard]] bool initialize() noexcept {
         hold_motors_off();
+        supply_.initialize();
         encoders_.initialize();
         (void)battery_.initialize();
         imu_.initialize();
@@ -113,7 +116,7 @@ public:
 
     [[nodiscard]] r2::application::HalBundle bundle(r2::hal::Transport& link) noexcept {
         return {clock_,   locked_motors_, locked_steering_, encoders_, imu_,
-                battery_, stop_key_,      watchdog_,        link};
+                battery_, stop_key_,      watchdog_,        link,      supply_};
     }
 
 private:
@@ -127,6 +130,7 @@ private:
     r2::drivers::ImuIcm20948<Bus> imu_;
     r2::drivers::BatteryMonitorStm32<Bus> battery_;
     r2::drivers::StopKeyStm32<Bus> stop_key_;
+    r2::drivers::SupplyMonitorStm32<Bus> supply_;
     r2::drivers::BuzzerStm32<Bus> buzzer_;
     r2::drivers::Alerts alerts_;
     Bus& bus_;

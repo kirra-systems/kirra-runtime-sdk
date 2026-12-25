@@ -23,6 +23,8 @@ CALIBRATION = {
     "left_encoder_counts_per_revolution": 835, "right_encoder_counts_per_revolution": 835,
     "command_timeout_ms": 100,
     **{f"{side}_{gain}": 0.5 for side in ("left", "right") for gain in calibration.GAINS},
+    "left_integral": 5.0, "right_integral": 5.0,
+    "left_starting_effort": 0.1, "right_starting_effort": 0.08,
 }
 
 from test_drive_bench import KEY, Emulator, GPIOB, GPIOC, Port, TIM1, TIM8, Uc  # noqa: E402
@@ -124,6 +126,17 @@ class SnapperImage(unittest.TestCase):
         report = self.report()
         self.assertTrue(report["stop_key"])
         self.assertIn("emergency_stop", report["faults"])
+
+    def test_supply_and_watchdog_faults_are_reported(self):
+        regs = self.emulator.regs
+        regs[0x40021024] = 1 << 29  # the watchdog caused this reset
+        self.connect()
+        faults = self.report()["faults"]
+        self.assertIn("watchdog_precursor", faults)
+        self.assertNotIn("brownout", faults)
+        self.assertEqual(regs[0x40021024] >> 29 & 1, 0)  # RESET clears it
+        regs[0x40010414] = 1 << 16  # the supply dipped between two cycles
+        self.assertIn("brownout", self.report()["faults"])
 
     def test_stored_calibration(self):
         flash = self.emulator.cpu

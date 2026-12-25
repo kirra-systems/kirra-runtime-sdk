@@ -109,6 +109,8 @@ r2::application::PlatformConfiguration calibrated_configuration() {
     configuration.right_encoder_counts_per_revolution = 835U;
     configuration.wheel_gains.left = {0.5, 1.0, 0.0, 0.25, 2.0};
     configuration.wheel_gains.right = {0.75, 1.0, 0.0, 0.25, 2.0};
+    configuration.left_starting_effort = 0.12F;
+    configuration.right_starting_effort = 0.06F;
     return configuration;
 }
 
@@ -489,6 +491,13 @@ void test_configuration_rollback() {
     CHECK(loaded.servo_left_is_shorter);
     CHECK(loaded.wheel_gains.left.anti_windup == 2.0);
     CHECK(loaded.wheel_gains.right.proportional == 0.75);
+    CHECK(loaded.left_starting_effort == 0.12F && loaded.right_starting_effort == 0.06F);
+    for (const float effort : {0.0F, -0.1F, 0.96F, NAN}) {
+        // Not measured, or its trip effort is more than the motor command can be.
+        auto unmeasured = configuration;
+        unmeasured.right_starting_effort = effort;
+        CHECK(!r2::application::valid_configuration(unmeasured));
+    }
     auto unusable = configuration;
     unusable.wheel_gains.right = {};
     CHECK(!r2::application::valid_configuration(unusable));
@@ -945,7 +954,7 @@ void test_control_loop_decode() {
     // Well-formed TRACK command decodes with faithful fields.
     {
         const r2::protocol::EncodedFrame enc =
-            app_test::make_motion_frame(key, 7U, 1.25F, 0.5F, 1U, true);
+            app_test::make_motion_frame(key, 7U, 0U, 1.25F, 0.5F, 1U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -960,7 +969,7 @@ void test_control_loop_decode() {
     // Unknown mode byte is rejected.
     {
         const r2::protocol::EncodedFrame enc =
-            app_test::make_motion_frame(key, 8U, 1.0F, 0.0F, 3U, true);
+            app_test::make_motion_frame(key, 8U, 0U, 1.0F, 0.0F, 3U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -971,7 +980,7 @@ void test_control_loop_decode() {
     // Non-finite velocity is rejected.
     {
         const r2::protocol::EncodedFrame enc = app_test::make_motion_frame(
-            key, 9U, std::numeric_limits<float>::quiet_NaN(), 0.0F, 1U, true);
+            key, 9U, 0U, std::numeric_limits<float>::quiet_NaN(), 0.0F, 1U, true);
         r2::protocol::Frame frame{};
         CHECK(r2::protocol::decode_authenticated(enc.bytes.data(), enc.length, key,
                                                  frame) == r2::protocol::DecodeStatus::ok);
@@ -1010,27 +1019,30 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
+        app.begin_session(key, key);
         CHECK(app.safety_state() == r2::safety::SafetyState::standby);
 
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
         CHECK(watchdog.services_ == 1U);
 
         clock.advance(kDtUs);
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
-        transport.push(app_test::make_motion_frame(key, 3U, 1.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
+        transport.push(
+            app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::active);
         CHECK(app.command_held());
@@ -1061,23 +1073,25 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
 
         clock.advance(kDtUs);
         estop.asserted_ = true;
         transport.clear();
-        transport.push(app_test::make_motion_frame(key, 2U, 1.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1098,6 +1112,7 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
@@ -1108,18 +1123,19 @@ void test_control_loop_gating() {
         }
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
-            hal, app_test::make_config(app_test::calibrated_platform(), key)};
+            hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
+        app.begin_session(key, key);
 
         // One tick carrying an authenticated arm (accepted) alongside a plaintext
         // high-velocity motion command and a wrong-key motion command (both
         // dropped). Only commands that survive decode_authenticated reach the
         // state machine, so arm takes effect while neither forged command is held.
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
-        transport.push(app_test::make_motion_frame(key, 2U, 5.0F, 0.0F, 1U, false));
-        transport.push(app_test::make_motion_frame(wrong_key, 3U, 5.0F, 0.0F, 1U, true));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 5.0F, 0.0F, 1U, false));
+        transport.push(app_test::make_motion_frame(wrong_key, 5U, clock.now_, 5.0F, 0.0F, 1U, true));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::armed);
         CHECK(!app.command_held());
@@ -1137,6 +1153,7 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
@@ -1145,10 +1162,11 @@ void test_control_loop_gating() {
         uncalibrated.calibrated = false;
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
-        r2::application::Application app{hal, app_test::make_config(uncalibrated, key)};
+                                             battery, estop,  watchdog, transport, supply};
+        r2::application::Application app{hal, app_test::make_config(uncalibrated)};
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1159,7 +1177,7 @@ void test_control_loop_gating() {
         // A subsequent activate cannot lift the latch.
         clock.advance(kDtUs);
         transport.clear();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 4U, clock.now_));
         app.tick(kDt);
         CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
         CHECK(app.bridge_disabled());
@@ -1171,29 +1189,66 @@ struct DriveRig {
     static constexpr std::uint64_t kTickUs = 10'000U;
 
     explicit DriveRig(const r2::application::PlatformConfiguration& platform)
-        : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
-              app_test::make_config(platform, key)} {
+        : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport, supply},
+              app_test::make_config(platform)} {
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
         app.initialize();
-        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+        app.begin_session(key, key);
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
-        transport.push(
-            app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
+        transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 0.0F, 0.0F, 2U, true));
+        transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U,
+                                                    clock.now_));
         drive();
     }
 
     void drive() {
-        transport.push(app_test::make_motion_frame(key, sequence++, 0.5F, 1.0F, 1U, true));
+        transport.push(app_test::make_motion_frame(key, sequence++, clock.now_, speed_mps,
+                                                   curvature, mode, true, acceleration_limit,
+                                                   jerk_limit));
         app.tick(0.01);
         clock.advance(kTickUs);
         transport.clear();
+        encoders.sample_.left_delta = left_wheel.turn(motors.left_, left_encoder);
+        encoders.sample_.right_delta = right_wheel.turn(motors.right_, right_encoder);
+    }
+    void drive(const int cycles) {
+        for (int cycle = 0; cycle < cycles; ++cycle) {
+            drive();
+        }
+    }
+    [[nodiscard]] bool latched(const r2::safety::Fault fault) const {
+        return (app.latched_faults() & r2::safety::bit(fault)) != 0U;
     }
 
+    // Follows its duty with a 0.1 s lag. Full duty is 2 m/s, 64 counts a cycle.
+    struct Wheel {
+        double speed{0.0};
+        double position{0.0};
+        std::int32_t turn(const std::int16_t duty, const double encoder) noexcept {
+            speed += 0.1 * (duty * 64.0 / 32'767.0 - speed);
+            const double before = std::floor(position);
+            position += speed;
+            return static_cast<std::int32_t>(encoder * (std::floor(position) - before));
+        }
+    };
+    Wheel left_wheel{};
+    Wheel right_wheel{};
+    // What the encoder counts of it: 1 is healthy, 0 dead, -1 reversed.
+    static constexpr double kHealthy = 1.0;
+    double left_encoder{kHealthy};
+    double right_encoder{kHealthy};
+    float speed_mps{0.5F};
+    float curvature{1.0F};
+    std::uint8_t mode{1U};
+    float acceleration_limit{0.0F};
+    float jerk_limit{0.0F};
+
     std::array<std::uint8_t, r2::protocol::kMacKeySize> key{{1U, 2U, 3U}};
-    std::uint32_t sequence{3U};
+    std::uint32_t sequence{6U};
     app_test::TestClock clock{};
     app_test::TestMotors motors{};
     app_test::TestSteering steering{};
@@ -1202,6 +1257,7 @@ struct DriveRig {
     app_test::TestBattery battery{};
     app_test::TestEstop estop{};
     app_test::TestWatchdog watchdog{};
+    app_test::TestSupply supply{};
     app_test::TestTransport transport{};
     r2::application::Application app;
 };
@@ -1235,6 +1291,295 @@ void test_battery_limits() {
     CHECK(state_after(14.0F, 200) != r2::safety::SafetyState::active);
 }
 
+void test_requested_limits_only_tighten() {
+    constexpr double kDt = 0.01;
+    constexpr double kNone = std::numeric_limits<double>::infinity();
+    const r2::control::MotionLimits board{2.0, 1.0, 1.5, 10.0, 3.0};
+    struct Asked {
+        double acceleration;
+        double jerk;
+    };
+    for (const Asked asked : {Asked{kNone, kNone}, Asked{0.3, kNone}, Asked{kNone, 1.0},
+                              Asked{0.3, 1.0}, Asked{50.0, 500.0}}) {
+        r2::control::JerkLimitedAxis axis{board};
+        r2::control::JerkLimitedAxis plain{board};
+        double before = 0.0;
+        double acceleration_before = 0.0;
+        for (int cycle = 0; cycle < 3'000; ++cycle) {
+            const double target = cycle < 1'000 ? 0.8 : (cycle < 2'000 ? 0.2 : -0.6);
+            const double now =
+                axis.update(target, kDt, {asked.acceleration, asked.jerk});
+            const double reference = plain.update(target, kDt);
+            const double acceleration = axis.acceleration_mps2();
+            CHECK(std::abs(now - before) / kDt <=
+                  std::min(asked.acceleration, cycle < 1'000 ? 1.0 : 1.5) + 1.0e-9);
+            if (std::abs(acceleration) > std::abs(acceleration_before)) {
+                CHECK(std::abs(acceleration - acceleration_before) / kDt <=
+                      std::min(asked.jerk, 10.0) + 1.0e-6);
+            }
+            if (asked.acceleration >= 50.0 && asked.jerk >= 500.0) {
+                CHECK(now == reference);  // asking for more changes nothing
+            }
+            before = now;
+            acceleration_before = acceleration;
+        }
+        CHECK(near(axis.velocity_mps(), -0.6, 1.0e-9));
+    }
+
+    // Asked to slow down while speeding up hard: a gentle command must not make the
+    // vehicle keep speeding up for longer than the calibrated jerk does.
+    r2::control::JerkLimitedAxis axis{board};
+    r2::control::JerkLimitedAxis plain{board};
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        (void)axis.update(2.0, kDt);
+        (void)plain.update(2.0, kDt);
+    }
+    double fastest = 0.0;
+    double plain_fastest = 0.0;
+    for (int cycle = 0; cycle < 500; ++cycle) {
+        fastest = std::max(fastest, axis.update(0.1, kDt, {0.1, 1.0}));
+        plain_fastest = std::max(plain_fastest, plain.update(0.1, kDt));
+    }
+    CHECK(fastest <= plain_fastest + 1.0e-9);
+
+    for (const double bad : {0.0, -1.0, static_cast<double>(NAN)}) {
+        CHECK(axis.update(1.0, kDt, {bad, 1.0}) == 0.0);
+        CHECK(axis.update(1.0, kDt, {1.0, bad}) == 0.0);
+    }
+}
+
+// Cycles until the motors are asked for nothing.
+int cycles_to_stop(DriveRig& rig) {
+    for (int cycle = 1; cycle <= 1'000; ++cycle) {
+        rig.drive();
+        if (rig.app.last_left_duty_q15() == 0 && rig.app.last_right_duty_q15() == 0) {
+            return cycle;
+        }
+    }
+    return 0;
+}
+
+void test_command_limits_reach_the_motors() {
+    using r2::safety::SafetyState;
+    const auto duty_after = [](const float acceleration, const float jerk) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.acceleration_limit = acceleration;
+        rig.jerk_limit = jerk;
+        rig.drive(20);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        return rig.app.last_left_duty_q15();
+    };
+    const auto board = duty_after(0.0F, 0.0F);  // zero: the calibrated limits
+    CHECK(board > 0);
+    CHECK(duty_after(9.0F, 90.0F) == board);  // more than those is not given
+    CHECK(duty_after(0.3F, 0.0F) < board / 2 && duty_after(0.3F, 0.0F) > 0);
+    CHECK(duty_after(0.0F, 2.0F) < board / 2 && duty_after(0.0F, 2.0F) > 0);
+
+    // A TRACK command to stand still keeps its gentle limits. STOP, HOLD_ZERO and a
+    // command stream that ends stop at the calibrated deceleration.
+    const auto stop_time = [](const std::uint8_t mode, const float limit) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.drive(200);
+        rig.mode = mode;
+        rig.speed_mps = 0.0F;
+        rig.acceleration_limit = limit;
+        return cycles_to_stop(rig);
+    };
+    const int quick = stop_time(0U, 0.0F);
+    CHECK(quick > 0);
+    CHECK(stop_time(1U, 0.2F) > 2 * quick);
+    CHECK(stop_time(0U, 0.2F) == quick && stop_time(2U, 0.2F) == quick);
+
+    const auto silent_stop = [](const float limit) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.curvature = 0.0F;
+        rig.drive(200);
+        rig.acceleration_limit = limit;
+        rig.drive();
+        rig.key[0] ^= 1U;  // nothing the board accepts from here on
+        return cycles_to_stop(rig);
+    };
+    CHECK(silent_stop(0.2F) > 0 && silent_stop(0.2F) <= silent_stop(0.0F) + 1);
+
+    // Negative, or too gentle for the encoder checks: refused, not rounded.
+    for (const float limit : {-1.0F, 0.09F, NAN}) {
+        for (const bool jerk : {false, true}) {
+            DriveRig rig{app_test::calibrated_platform()};
+            (jerk ? rig.jerk_limit : rig.acceleration_limit) = limit;
+            rig.drive(100);  // the board hears no usable command and times out
+            CHECK(rig.app.safety_state() == SafetyState::standby);
+            CHECK(rig.app.last_left_duty_q15() == 0 && rig.app.latched_faults() == 0U);
+        }
+    }
+}
+
+// Feeds the monitor until it objects. Returns that cycle, or 0 if it never does.
+template <class Left, class Right>
+int objects_after(const Left left, const Right right, const int cycles = 300) {
+    r2::safety::WheelMonitor monitor{{0.10, 0.20}};
+    for (int cycle = 1; cycle <= cycles; ++cycle) {
+        if (!monitor.update(left(cycle), right(cycle), 0.01)) {
+            return cycle;
+        }
+    }
+    return 0;
+}
+
+void test_wheel_monitor() {
+    using r2::safety::WheelCycle;
+    const auto wheel = [](const double effort, const double target, const std::int32_t counts) {
+        return [=](int) { return WheelCycle{effort, target, counts}; };
+    };
+    const auto turning = wheel(0.3, 0.2, 8);
+    const auto resting = wheel(0.0, 0.0, 0);
+
+    CHECK(objects_after(turning, turning) == 0);
+    CHECK(objects_after(resting, resting) == 0);
+    // Stagnant: 200 ms at the trip effort, for each wheel and its own starting effort.
+    CHECK(objects_after(wheel(0.16, 0.2, 0), resting) == 20);
+    CHECK(objects_after(resting, wheel(0.25, 0.2, 0)) == 20);
+    CHECK(objects_after(resting, wheel(-0.25, -0.2, 0)) == 20);
+    CHECK(objects_after(wheel(0.14, 0.2, 0), resting) == 0);
+    CHECK(objects_after(resting, wheel(0.24, 0.2, 0)) == 0);
+    CHECK(objects_after(wheel(0.5, 0.2, 0), wheel(0.5, 0.2, 0)) == 20);
+    // An edge that flickers by a few counts is not progress.
+    const auto flicker = [](const int cycle) {
+        return WheelCycle{0.16, 0.2, cycle == 1 ? 3 : (cycle % 2 == 0 ? -6 : 6)};
+    };
+    CHECK(objects_after(flicker, turning) == 20);
+    // Nor does an effort that jumps about with it hide it for long.
+    const auto jumping = [](const int cycle) {
+        return WheelCycle{cycle % 3 == 0 ? 0.05 : 0.3, 0.2, 0};
+    };
+    CHECK(objects_after(jumping, turning) > 0 && objects_after(jumping, turning) <= 60);
+    // Left behind: too little effort to be stagnant, but the other wheel turns.
+    CHECK(objects_after(wheel(0.05, 0.2, 0), turning) == 120);
+    CHECK(objects_after(turning, wheel(0.05, 0.2, 0)) == 120);
+    CHECK(objects_after(wheel(0.05, 0.02, 0), turning) == 0);  // may stand still
+    // The tightest R2 turn: the inner wheel makes half the counts of the outer one.
+    CHECK(objects_after(wheel(0.05, 0.03, 1), wheel(0.05, 0.06, 2)) == 0);
+    // Reversed: against target and effort. 128 counts at 8 a cycle.
+    CHECK(objects_after(wheel(0.3, 0.2, -8), turning) == 16);
+    CHECK(objects_after(turning, wheel(-0.3, -0.2, 8)) == 16);
+    // Braking: still rolling forward, asked to go forward, pushed back.
+    CHECK(objects_after(wheel(-0.3, 0.2, 8), wheel(-0.3, 0.2, 8)) == 0);
+}
+
+void test_supply_and_watchdog_health_stop_the_drive() {
+    using r2::safety::Fault;
+    using r2::safety::SafetyState;
+    for (const bool supply : {false, true}) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.drive(20);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        (supply ? rig.supply.stable_ : rig.watchdog.healthy_) = false;
+        rig.drive();
+        (supply ? rig.supply.stable_ : rig.watchdog.healthy_) = true;
+        rig.drive(20);
+        CHECK(rig.latched(supply ? Fault::brownout : Fault::watchdog_precursor));
+        CHECK(!rig.latched(supply ? Fault::watchdog_precursor : Fault::brownout));
+        CHECK(rig.app.safety_state() == SafetyState::fault_latched);
+        CHECK(rig.app.bridge_disabled() && !rig.motors.output_enabled());
+    }
+}
+
+void test_bad_encoders_stop_the_drive() {
+    using r2::safety::Fault;
+    using r2::safety::SafetyState;
+    constexpr double kGood = DriveRig::kHealthy;
+    {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.drive(300);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        rig.speed_mps = -0.5F;  // braking, then the other way
+        rig.drive(300);
+        rig.speed_mps = 0.0F;
+        rig.drive(300);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        CHECK(rig.app.active_faults() == 0U);
+    }
+    struct Bad {
+        double left;
+        double right;
+    };
+    for (const Bad bad : {Bad{0.0, kGood}, Bad{kGood, 0.0}, Bad{0.0, 0.0}, Bad{-kGood, kGood},
+                          Bad{kGood, -kGood}}) {
+        for (const bool while_moving : {false, true}) {
+            DriveRig rig{app_test::calibrated_platform()};
+            if (while_moving) {
+                rig.drive(100);
+                CHECK(rig.app.safety_state() == SafetyState::active);
+            }
+            rig.left_encoder = bad.left;
+            rig.right_encoder = bad.right;
+            rig.drive(60);
+            CHECK(rig.latched(Fault::encoder_implausible));
+            CHECK(rig.app.safety_state() == SafetyState::fault_latched);
+            CHECK(rig.app.bridge_disabled() && !rig.motors.output_enabled());
+            CHECK(rig.motors.left_ == 0 && rig.motors.right_ == 0);
+            rig.left_encoder = rig.right_encoder = kGood;
+            rig.drive(100);
+            CHECK(rig.app.safety_state() == SafetyState::fault_latched);  // until a reset
+        }
+    }
+}
+
+void test_calibration_must_reveal_a_stagnant_wheel() {
+    const auto good = app_test::calibrated_platform();
+    CHECK(r2::application::detects_stagnant_wheels(good));
+    const auto refuses = [](const r2::application::PlatformConfiguration& platform) {
+        DriveRig rig{platform};
+        rig.drive(5);
+        return !r2::application::detects_stagnant_wheels(platform) &&
+               rig.latched(r2::safety::Fault::configuration_invalid) &&
+               !rig.motors.output_enabled();
+    };
+    auto weak = good;
+    weak.wheel_gains.left = {0.1, 0.1, 0.0, 0.1, 0.0};
+    CHECK(refuses(weak));
+    weak = good;
+    weak.wheel_gains.right = {0.1, 0.1, 0.0, 0.1, 0.0};
+    CHECK(refuses(weak));
+    weak = good;
+    weak.right_starting_effort = 0.5F;  // more than the gains reach in time
+    CHECK(refuses(weak));
+    weak = good;
+    weak.left_starting_effort = 0.96F;  // no room for the trip effort
+    CHECK(refuses(weak));
+}
+
+void test_slow_and_curved_starts() {
+    DriveRig slow{app_test::calibrated_platform()};
+    slow.speed_mps = 0.04F;  // below the lowest speed: a stop
+    slow.drive(100);
+    CHECK(slow.app.last_left_duty_q15() == 0 && slow.app.last_right_duty_q15() == 0);
+
+    // A gentle ramp in a tight curve creeps before it moves; it must not be taken for
+    // a turn on the spot and start over each cycle.
+    r2::control::MotionLimits limits{0.5, 0.3, 0.3, 2.4, 3.0};
+    const r2::control::PidGains gains{1.0, 0.0, 0.0, 1.0, 0.0};
+    r2::control::MotionController controller{
+        {0.2354, 0.1911, 0.0333375, 0.68}, limits, {gains, gains}};
+    r2::control::MotionOutput output{};
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        output = controller.update({0.05, 0.05 * 3.4}, 0.0, 0.0, 0.01);
+    }
+    CHECK(near(output.left_target_mps + output.right_target_mps, 0.1, 1.0e-9));
+    CHECK(output.steering_angle_rad > 0.6);
+}
+
+void test_reversing_drops_the_old_push() {
+    r2::control::VelocityPid pid{{0.0, 5.0, 0.0, 0.0, 0.0}};
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        (void)pid.update(0.1, 0.0, 0.01, -1.0, 1.0);
+    }
+    CHECK(pid.update(0.1, 0.0, 0.01, -1.0, 1.0) > 0.4);
+    (void)pid.update(-0.1, 0.0, 0.01, -1.0, 1.0);
+    CHECK(pid.update(-0.1, 0.0, 0.01, -1.0, 1.0) < 0.0);
+}
+
 // ── Application runner (#968) ───────────────────────────────────────────────
 // run_cycle() derives dt from the monotonic clock and drives one Application
 // tick. Driven end-to-end it reproduces the happy path (arm → activate → motion
@@ -1255,20 +1600,22 @@ void test_application_runner() {
     app_test::TestBattery battery{};
     app_test::TestEstop estop{};
     app_test::TestWatchdog watchdog{};
+    app_test::TestSupply supply{};
     app_test::TestTransport transport{};
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
 
     const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                         battery, estop,  watchdog, transport};
+                                         battery, estop,  watchdog, transport, supply};
     r2::application::Application app{
-        hal, app_test::make_config(app_test::calibrated_platform(), key)};
+        hal, app_test::make_config(app_test::calibrated_platform())};
     app.initialize();
+    app.begin_session(key, key);
 
     r2::application::RunnerState runner{};
     CHECK(!runner.initialized);
 
-    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 1U));
+    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::arm, 3U, clock.now_));
     r2::application::run_cycle(app, clock, runner, kNominalDt);
     CHECK(runner.initialized);
     CHECK(app.safety_state() == r2::safety::SafetyState::armed);
@@ -1276,8 +1623,9 @@ void test_application_runner() {
 
     clock.advance(kDtUs);
     transport.clear();
-    transport.push(app_test::make_control_frame(key, r2::protocol::MessageType::activate, 2U));
-    transport.push(app_test::make_motion_frame(key, 3U, 1.0F, 0.0F, 1U, true));
+    transport.push(app_test::make_motion_frame(key, 4U, clock.now_, 1.0F, 0.0F, 1U, true));
+    transport.push(
+        app_test::make_control_frame(key, r2::protocol::MessageType::activate, 5U, clock.now_));
     r2::application::run_cycle(app, clock, runner, kNominalDt);
     CHECK(app.safety_state() == r2::safety::SafetyState::active);
     CHECK(runner.last_us == clock.now_);
@@ -1304,8 +1652,9 @@ void test_safe_hal_immobilized() {
 
     r2::application::SafeHal safe{};
     r2::application::Application app{
-        safe.bundle(), app_test::make_config(app_test::calibrated_platform(), key)};
+        safe.bundle(), app_test::make_config(app_test::calibrated_platform())};
     app.initialize();
+    app.begin_session(key, key);
 
     r2::application::RunnerState runner{};
     for (int cycle = 0; cycle < 64; ++cycle) {
@@ -1319,6 +1668,9 @@ void test_safe_hal_immobilized() {
     CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
     CHECK((app.latched_faults() &
            r2::safety::bit(r2::safety::Fault::emergency_stop)) != 0U);
+    // What nothing measures is not reported as good.
+    CHECK((app.latched_faults() & r2::safety::bit(r2::safety::Fault::brownout)) != 0U);
+    CHECK((app.latched_faults() & r2::safety::bit(r2::safety::Fault::watchdog_precursor)) != 0U);
 }
 
 // heartbeat_on (#967): square-wave blink phase — on for half_period, off for the
@@ -1358,6 +1710,14 @@ int main() {
     test_control_loop_gating();
     test_steering_direction();
     test_battery_limits();
+    test_requested_limits_only_tighten();
+    test_command_limits_reach_the_motors();
+    test_wheel_monitor();
+    test_supply_and_watchdog_health_stop_the_drive();
+    test_bad_encoders_stop_the_drive();
+    test_calibration_must_reveal_a_stagnant_wheel();
+    test_slow_and_curved_starts();
+    test_reversing_drops_the_old_push();
     test_application_runner();
     test_safe_hal_immobilized();
     test_heartbeat();

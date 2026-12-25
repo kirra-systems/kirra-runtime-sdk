@@ -10,7 +10,8 @@
 // target and by mock seams in the host tests. No allocation, no exceptions.
 //
 // Fail-closed invariants enforced here (see docs/SAFETY_AND_PRODUCTION.md):
-//   * A command reaches the state machine ONLY through decode_authenticated —
+//   * A command reaches the state machine ONLY in an open session and through
+//     decode_authenticated —
 //     an unauthenticated or tampered frame is dropped and never actuates.
 //   * Every actuation is gated on the SafetyManager: bridge_must_be_disabled()
 //     hard-cuts the H-bridge and servo before any drive decision; motion is
@@ -25,6 +26,7 @@
 #include "r2/protocol/command_ack.hpp"
 #include "r2/protocol/wire.hpp"
 #include "r2/safety/safety_manager.hpp"
+#include "r2/safety/wheel_monitor.hpp"
 
 #include <array>
 #include <cstdint>
@@ -57,9 +59,15 @@ struct MotionCommand {
 // Minimum decoded (tag-stripped) MOTION_COMMAND payload length in bytes.
 inline constexpr std::size_t kMotionCommandPayloadBytes = 28U;
 
+// The gentlest limits a command may ask for; zero means the calibrated ones. With less,
+// a wheel starts too slowly for safety::WheelMonitor to find every bad encoder
+// (simulation/wheel_monitor_sim.cpp).
+inline constexpr float kMinimumAccelerationLimitMps2 = 0.1F;
+inline constexpr float kMinimumJerkLimitMps3 = 1.0F;
+
 // Faithfully decode a verified MOTION_COMMAND frame. Returns false (leaving
 // `out` untouched) for a wrong message type, a short payload, an unknown mode
-// byte, or a non-finite scalar — fail-closed: a frame that cannot be decoded
+// byte, a non-finite scalar, or a limit that is negative or too gentle — fail-closed: a frame that cannot be decoded
 // exactly is never turned into motion.
 [[nodiscard]] bool decode_motion_command(const protocol::Frame& frame,
                                          MotionCommand& out) noexcept;
@@ -114,15 +122,15 @@ struct HalBundle {
     hal::EmergencyStopInput& emergency_stop;
     hal::IndependentWatchdog& watchdog;
     hal::Transport& transport;
+    hal::SupplyMonitor& supply;
 };
 
 // Boot-time configuration for the Application. PlatformConfiguration carries the
-// kinematics, envelope and wheel gains; thresholds are calibration; link_key is
-// the per-link HMAC-SHA-256 key that authenticates every inbound command.
+// kinematics, envelope and wheel gains; thresholds are calibration. Link keys
+// come only from begin_session().
 struct ApplicationConfig {
     PlatformConfiguration platform{};
     SafetyThresholds thresholds{};
-    std::array<std::uint8_t, protocol::kMacKeySize> link_key{};
     // Reported to the host. Set when the HAL's actuators are locked.
     bool actuation_locked{false};
 };
@@ -142,9 +150,10 @@ public:
     // fail-closed disable). dt_s is the elapsed time since the previous tick.
     void tick(double dt_s) noexcept;
 
-    // Switch to a new link session: these keys replace link_key, sequence numbers
-    // restart, and every command is acknowledged and must be recent by the MCU's
-    // own clock. The previous session's command is dropped and motion disarmed.
+    // Open a link session. Without one every frame is discarded. Its keys, and
+    // sequence numbers, are used for nothing else; every command is acknowledged and
+    // must be recent by the MCU's own clock. Ending a session, also by opening the
+    // next, erases its keys, drops its command and disarms.
     void begin_session(const std::array<std::uint8_t, protocol::kMacKeySize>& inbound,
                        const std::array<std::uint8_t, protocol::kMacKeySize>& outbound) noexcept;
     void end_session() noexcept;
@@ -195,9 +204,10 @@ private:
     HalBundle hal_;
     PlatformConfiguration platform_;
     SafetyThresholds thresholds_;
-    std::array<std::uint8_t, protocol::kMacKeySize> link_key_;
+    std::array<std::uint8_t, protocol::kMacKeySize> link_key_{};
     safety::SafetyManager safety_{};
     control::MotionController controller_;
+    safety::WheelMonitor wheel_monitor_;
     MotionCommand command_{};
     bool command_valid_{false};
     std::uint64_t last_command_us_{0U};
@@ -206,12 +216,15 @@ private:
     std::uint32_t sent_sequence_{0U};
     bool session_open_{false};
     bool actuation_locked_;
+    bool stagnant_wheels_detectable_;
     hal::EncoderSnapshot encoders_{};
     WheelSpeeds speeds_{};
     hal::BatterySample battery_{};
     hal::ImuSample imu_{};
     bool battery_seen_{false};
     double steering_angle_rad_{0.0};
+    double left_target_mps_{0.0};
+    double right_target_mps_{0.0};
     std::uint64_t now_us_{0U};
     std::int16_t last_left_duty_q15_{0};
     std::int16_t last_right_duty_q15_{0};

@@ -67,9 +67,17 @@ public:
     [[nodiscard]] bool asserted() const noexcept override;
 };
 
+// Not running, so not healthy.
 class SafeIndependentWatchdog final : public hal::IndependentWatchdog {
 public:
     void service() noexcept override;
+    [[nodiscard]] bool healthy() noexcept override;
+};
+
+// Not measured, so not stable.
+class SafeSupplyMonitor final : public hal::SupplyMonitor {
+public:
+    [[nodiscard]] bool stable() noexcept override;
 };
 
 // Silent: no frames are ever delivered.
@@ -93,6 +101,7 @@ struct SafeHal {
     SafeEmergencyStopInput emergency_stop;
     SafeIndependentWatchdog watchdog;
     SafeTransport transport;
+    SafeSupplyMonitor supply;
 
     [[nodiscard]] HalBundle bundle() noexcept;
 };

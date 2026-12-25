@@ -31,6 +31,7 @@ add_library(r2_platform_core STATIC
     protocol/src/wire.cpp
     protocol/src/command_ack.cpp
     safety/src/safety_manager.cpp
+    safety/src/wheel_monitor.cpp
     firmware/src/configuration.cpp
     firmware/src/control_loop.cpp
     firmware/src/runner.cpp
@@ -197,6 +198,12 @@ if(R2_BUILD_SIMULATION)
         add_executable(snapper_board simulation/snapper_board.cpp)
         target_link_libraries(snapper_board PRIVATE r2_platform_core)
         target_include_directories(snapper_board PRIVATE boards/snapper)
+    endif()
+    # Bad wheel encoders against the real speed loop: no missed fault, no false trip.
+    add_executable(r2_wheel_monitor_sim simulation/wheel_monitor_sim.cpp)
+    target_link_libraries(r2_wheel_monitor_sim PRIVATE r2_platform_core)
+    if(R2_BUILD_TESTS)
+        add_test(NAME r2_wheel_monitor_sim COMMAND r2_wheel_monitor_sim --quick)
     endif()
     add_executable(r2_deterministic_sim simulation/r2_sim.cpp)
     target_link_libraries(r2_deterministic_sim PRIVATE r2_platform_core)

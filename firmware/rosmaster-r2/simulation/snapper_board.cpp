@@ -112,18 +112,18 @@ int main(const int argc, char** argv) {
     app_test::TestBattery battery;
     app_test::TestEstop stop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
     PtyPort port{fd};
     snapper::Link<PtyPort> link{port, identity};
     auto config = app_test::make_config(calibrated ? app_test::calibrated_platform()
-                                                   : r2::application::factory_defaults(),
-                                        {});
+                                                   : r2::application::factory_defaults());
     // A shared build machine is not a control loop; do not fault on its pauses.
     config.thresholds.maximum_tick_s = 5.0;
     config.actuation_locked = !calibrated;
     r2::application::Application app{
-        {clock, motors, steering, encoders, imu, battery, stop, watchdog, link}, config};
+        {clock, motors, steering, encoders, imu, battery, stop, watchdog, link, supply}, config};
     app.initialize();
 
     Wheel left_wheel;

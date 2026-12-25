@@ -45,9 +45,7 @@ extern "C" int r2_app_main() {
     static r2::application::ApplicationConfig config;
     config.platform = r2::application::factory_defaults();
     config.thresholds = r2::application::default_thresholds();
-    // config.link_key stays zero here: a production image provisions the per-link
-    // HMAC key. With SafeHal the platform never actuates regardless, so the
-    // placeholder key cannot authorise motion.
+    // Nothing here opens a link session, so every command is refused.
 
     static r2::application::Application app{safe_hal.bundle(), config};
     app.initialize();
