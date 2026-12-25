@@ -81,6 +81,15 @@ class IndependentWatchdog {
 public:
     virtual ~IndependentWatchdog() = default;
     virtual void service() noexcept = 0;
+    // True only if it is measured to be running and did not cause the last reset.
+    [[nodiscard]] virtual bool healthy() noexcept = 0;
+};
+
+class SupplyMonitor {
+public:
+    virtual ~SupplyMonitor() = default;
+    // True only if the supply is measured and has not dipped since the last reset.
+    [[nodiscard]] virtual bool stable() noexcept = 0;
 };
 
 class Transport {

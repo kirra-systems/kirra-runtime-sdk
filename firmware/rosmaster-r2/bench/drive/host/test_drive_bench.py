@@ -66,6 +66,9 @@ class Emulator:
         if address == 0x40021000:  # crystal and PLL are ready at once
             on = self.regs.get(address, 0)
             return on | (on & (1 << 24 | self.crystal << 16)) << 1
+        if address == 0x40021024:  # LSI ready at once
+            status = self.regs.get(address, 0)
+            return status | (status & 1) << 1
         if address == 0x40013800:
             return 0x80 | (0x20 if self.rx_ready else 0)
         if address == 0x40013804:
@@ -107,6 +110,10 @@ class Emulator:
 
     def write(self, _cpu, offset, size, value, base):
         address = base + offset
+        if address == 0x40010414:  # EXTI flags: writing 1 clears
+            value = self.regs.get(address, 0) & ~value
+        elif address == 0x40021024 and value & 1 << 24:  # forget the reset causes
+            value &= 0xFFFFFF
         self.regs[address] = value
         if address == 0x40013804:
             self.outgoing.append(value & 0xFF)

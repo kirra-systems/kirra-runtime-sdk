@@ -50,6 +50,14 @@ bool SafeEmergencyStopInput::asserted() const noexcept {
 
 void SafeIndependentWatchdog::service() noexcept {}
 
+bool SafeIndependentWatchdog::healthy() noexcept {
+    return false;
+}
+
+bool SafeSupplyMonitor::stable() noexcept {
+    return false;
+}
+
 std::size_t SafeTransport::read(std::uint8_t*, std::size_t) noexcept {
     return 0U;
 }
@@ -60,7 +68,7 @@ bool SafeTransport::write(const std::uint8_t*, std::size_t) noexcept {
 
 HalBundle SafeHal::bundle() noexcept {
     return HalBundle{clock,   motors,         steering, encoders, imu,
-                     battery, emergency_stop, watchdog, transport};
+                     battery, emergency_stop, watchdog, transport, supply};
 }
 
 }  // namespace r2::application

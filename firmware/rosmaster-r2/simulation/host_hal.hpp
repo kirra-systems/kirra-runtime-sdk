@@ -71,7 +71,15 @@ public:
 class TestWatchdog final : public r2::hal::IndependentWatchdog {
 public:
     void service() noexcept override { ++services_; }
+    bool healthy() noexcept override { return healthy_; }
     std::uint32_t services_{0U};
+    bool healthy_{true};
+};
+
+class TestSupply final : public r2::hal::SupplyMonitor {
+public:
+    bool stable() noexcept override { return stable_; }
+    bool stable_{true};
 };
 
 class TestTransport final : public r2::hal::Transport {

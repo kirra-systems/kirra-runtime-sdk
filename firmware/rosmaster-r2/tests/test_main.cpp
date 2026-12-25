@@ -1019,12 +1019,13 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
             hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
@@ -1072,12 +1073,13 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
             hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
@@ -1110,6 +1112,7 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
@@ -1120,7 +1123,7 @@ void test_control_loop_gating() {
         }
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{
             hal, app_test::make_config(app_test::calibrated_platform())};
         app.initialize();
@@ -1150,6 +1153,7 @@ void test_control_loop_gating() {
         app_test::TestBattery battery{};
         app_test::TestEstop estop{};
         app_test::TestWatchdog watchdog{};
+        app_test::TestSupply supply{};
         app_test::TestTransport transport{};
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
@@ -1158,7 +1162,7 @@ void test_control_loop_gating() {
         uncalibrated.calibrated = false;
 
         const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                             battery, estop,  watchdog, transport};
+                                             battery, estop,  watchdog, transport, supply};
         r2::application::Application app{hal, app_test::make_config(uncalibrated)};
         app.initialize();
         app.begin_session(key, key);
@@ -1185,7 +1189,7 @@ struct DriveRig {
     static constexpr std::uint64_t kTickUs = 10'000U;
 
     explicit DriveRig(const r2::application::PlatformConfiguration& platform)
-        : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
+        : app{{clock, motors, steering, encoders, imu, battery, estop, watchdog, transport, supply},
               app_test::make_config(platform)} {
         battery.sample_ = app_test::healthy_battery();
         imu.sample_ = app_test::healthy_imu();
@@ -1249,6 +1253,7 @@ struct DriveRig {
     app_test::TestBattery battery{};
     app_test::TestEstop estop{};
     app_test::TestWatchdog watchdog{};
+    app_test::TestSupply supply{};
     app_test::TestTransport transport{};
     r2::application::Application app;
 };
@@ -1332,6 +1337,24 @@ void test_wheel_monitor() {
     CHECK(objects_after(turning, wheel(-0.3, -0.2, 8)) == 16);
     // Braking: still rolling forward, asked to go forward, pushed back.
     CHECK(objects_after(wheel(-0.3, 0.2, 8), wheel(-0.3, 0.2, 8)) == 0);
+}
+
+void test_supply_and_watchdog_health_stop_the_drive() {
+    using r2::safety::Fault;
+    using r2::safety::SafetyState;
+    for (const bool supply : {false, true}) {
+        DriveRig rig{app_test::calibrated_platform()};
+        rig.drive(20);
+        CHECK(rig.app.safety_state() == SafetyState::active);
+        (supply ? rig.supply.stable_ : rig.watchdog.healthy_) = false;
+        rig.drive();
+        (supply ? rig.supply.stable_ : rig.watchdog.healthy_) = true;
+        rig.drive(20);
+        CHECK(rig.latched(supply ? Fault::brownout : Fault::watchdog_precursor));
+        CHECK(!rig.latched(supply ? Fault::watchdog_precursor : Fault::brownout));
+        CHECK(rig.app.safety_state() == SafetyState::fault_latched);
+        CHECK(rig.app.bridge_disabled() && !rig.motors.output_enabled());
+    }
 }
 
 void test_bad_encoders_stop_the_drive() {
@@ -1449,12 +1472,13 @@ void test_application_runner() {
     app_test::TestBattery battery{};
     app_test::TestEstop estop{};
     app_test::TestWatchdog watchdog{};
+    app_test::TestSupply supply{};
     app_test::TestTransport transport{};
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
 
     const r2::application::HalBundle hal{clock,  motors,  steering, encoders, imu,
-                                         battery, estop,  watchdog, transport};
+                                         battery, estop,  watchdog, transport, supply};
     r2::application::Application app{
         hal, app_test::make_config(app_test::calibrated_platform())};
     app.initialize();
@@ -1516,6 +1540,9 @@ void test_safe_hal_immobilized() {
     CHECK(app.safety_state() == r2::safety::SafetyState::fault_latched);
     CHECK((app.latched_faults() &
            r2::safety::bit(r2::safety::Fault::emergency_stop)) != 0U);
+    // What nothing measures is not reported as good.
+    CHECK((app.latched_faults() & r2::safety::bit(r2::safety::Fault::brownout)) != 0U);
+    CHECK((app.latched_faults() & r2::safety::bit(r2::safety::Fault::watchdog_precursor)) != 0U);
 }
 
 // heartbeat_on (#967): square-wave blink phase — on for half_period, off for the
@@ -1556,6 +1583,7 @@ int main() {
     test_steering_direction();
     test_battery_limits();
     test_wheel_monitor();
+    test_supply_and_watchdog_health_stop_the_drive();
     test_bad_encoders_stop_the_drive();
     test_calibration_must_reveal_a_stagnant_wheel();
     test_slow_and_curved_starts();

@@ -127,6 +127,17 @@ class SnapperImage(unittest.TestCase):
         self.assertTrue(report["stop_key"])
         self.assertIn("emergency_stop", report["faults"])
 
+    def test_supply_and_watchdog_faults_are_reported(self):
+        regs = self.emulator.regs
+        regs[0x40021024] = 1 << 29  # the watchdog caused this reset
+        self.connect()
+        faults = self.report()["faults"]
+        self.assertIn("watchdog_precursor", faults)
+        self.assertNotIn("brownout", faults)
+        self.assertEqual(regs[0x40021024] >> 29 & 1, 0)  # RESET clears it
+        regs[0x40010414] = 1 << 16  # the supply dipped between two cycles
+        self.assertIn("brownout", self.report()["faults"])
+
     def test_stored_calibration(self):
         flash = self.emulator.cpu
         flash.mem_write(0x0803A000, calibration.build(CALIBRATION))

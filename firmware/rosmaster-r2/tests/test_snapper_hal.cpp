@@ -48,6 +48,7 @@ struct Board {
     std::uint8_t reply{0U};
     std::uint32_t battery_raw{3'700U};  // 12.0 V
     bool key_down{false};
+    bool lsi_works{true};
     bool actuated{false};  // a motor or servo pin was ever driven
 
     Board() {
@@ -74,9 +75,20 @@ struct Board {
         if (a == reg::kGpioD + reg::kIdr) {
             return key_down ? 0U : 4U;
         }
+        if (a == reg::kRccStatus) {  // the oscillator is ready at once
+            return words[a] | (lsi_works ? (words[a] & 1U) << 1U : 0U);
+        }
         return words[a];
     }
     void write(const std::uintptr_t a, const std::uint32_t v) {
+        if (a == reg::kExti + reg::kExtiPr) {  // writing 1 clears
+            words[a] &= ~v;
+            return;
+        }
+        if (a == reg::kRccStatus && (v & 1U << 24U) != 0U) {
+            words[a] = v & 0x00FF'FFFFU;  // forgets the reset causes
+            return;
+        }
         words[a] = v;
         if (a == reg::kSpi2 + reg::kSpiDr) {
             spi(v);
@@ -251,6 +263,50 @@ void test_sensors_reach_the_safety_manager() {
     }
 }
 
+void test_supply_and_watchdog_are_measured() {
+    const auto faults = [](const auto& before, const auto& after) {
+        Rig rig;
+        before(rig.board.words, rig.board);
+        (void)rig.boot(true);
+        rig.cycle(3);
+        after(rig.board.words, rig.board);
+        rig.cycle(3);
+        check(!rig.board.actuated, "nothing was driven");
+        return (rig.latched(Fault::brownout) ? 1 : 0) +
+               (rig.latched(Fault::watchdog_precursor) ? 2 : 0);
+    };
+    const auto nothing = [](auto&, Board&) {};
+    constexpr std::uint32_t kLine = 1U << 16U;
+    check(faults(nothing, nothing) == 0, "a good supply and watchdog");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kPowerStatus] = 4U; }) == 1,
+          "a low supply is a brownout");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kExti + reg::kExtiPr] = kLine; }) == 1,
+          "so is a dip between two cycles");
+    check(faults([](auto& words, Board&) { words[reg::kExti + reg::kExtiPr] = kLine; }, nothing) == 0,
+          "an edge from before the detector was on is not");
+    check(faults(nothing, [](auto& words, Board&) { words[reg::kPowerControl] = 0U; }) == 1,
+          "a detector that is off is not a good supply");
+    check(faults([](auto& words, Board&) { words[reg::kRccStatus] = 1U << 29U; }, nothing) == 2,
+          "a reset by the watchdog is a fault");
+    check(faults([](auto& words, Board&) { words[reg::kRccStatus] = 1U << 26U | 1U << 27U; },
+                 nothing) == 0,
+          "a power-up or RESET is not");
+    check(faults([](auto&, Board& board) { board.lsi_works = false; }, nothing) == 2,
+          "a watchdog without its oscillator is a fault");
+    check(faults(nothing, [](auto& words, Board&) {
+              words[reg::kIwdg + reg::kIwdgReload] = 4'095U;
+          }) == 2,
+          "so are settings that changed");
+
+    // The next reset clears the cause.
+    Board board;
+    board.words[reg::kRccStatus] = 1U << 29U;
+    r2::drivers::WatchdogStm32<Board> first{board};
+    check(first.start() && !first.healthy(), "the watchdog caused this reset");
+    r2::drivers::WatchdogStm32<Board> second{board};
+    check(second.start() && second.healthy(), "but not the next one");
+}
+
 void test_loop_feeds_the_watchdog_and_checks_its_pace() {
     Rig rig;
     (void)rig.boot(true);
@@ -333,6 +389,7 @@ struct Session {
     app_test::TestBattery battery;
     app_test::TestEstop stop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     std::array<std::uint8_t, r2::protocol::kMacKeySize> up{{2U}}, down{{3U}};
     std::optional<r2::application::Application> app;
 
@@ -340,7 +397,7 @@ struct Session {
         imu.sample_ = app_test::healthy_imu();
         battery.sample_ = app_test::healthy_battery();
         app.emplace(r2::application::HalBundle{clock, motors, steering, encoders, imu, battery,
-                                               stop, watchdog, wire},
+                                               stop, watchdog, wire, supply},
                     app_test::make_config(app_test::calibrated_platform()));
         app->initialize();
         app->begin_session(up, down);
@@ -440,7 +497,7 @@ void test_nothing_is_accepted_without_a_session() {
                 board.app.emplace(
                     r2::application::HalBundle{board.clock, board.motors, board.steering,
                                                board.encoders, board.imu, board.battery,
-                                               board.stop, board.watchdog, board.wire},
+                                               board.stop, board.watchdog, board.wire, board.supply},
                     app_test::make_config(app_test::calibrated_platform()));
                 board.app->initialize();
             }
@@ -654,6 +711,7 @@ int main() {
     test_image_configuration_refuses_to_arm();
     test_locked_even_when_active();
     test_sensors_reach_the_safety_manager();
+    test_supply_and_watchdog_are_measured();
     test_loop_feeds_the_watchdog_and_checks_its_pace();
     test_buzzer();
     test_clock_does_not_wrap();

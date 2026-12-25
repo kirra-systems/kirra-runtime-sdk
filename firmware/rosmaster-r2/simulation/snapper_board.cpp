@@ -112,6 +112,7 @@ int main(const int argc, char** argv) {
     app_test::TestBattery battery;
     app_test::TestEstop stop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
     PtyPort port{fd};
@@ -122,7 +123,7 @@ int main(const int argc, char** argv) {
     config.thresholds.maximum_tick_s = 5.0;
     config.actuation_locked = !calibrated;
     r2::application::Application app{
-        {clock, motors, steering, encoders, imu, battery, stop, watchdog, link}, config};
+        {clock, motors, steering, encoders, imu, battery, stop, watchdog, link, supply}, config};
     app.initialize();
 
     Wheel left_wheel;

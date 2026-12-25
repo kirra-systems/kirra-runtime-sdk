@@ -441,11 +441,8 @@ safety::SafetyInputs Application::build_inputs(const double dt_s,
         std::fabs(left_mps) > runaway_limit || std::fabs(right_mps) > runaway_limit;
     inputs.control_deadline_met = dt_s > 0.0 && dt_s <= thresholds_.maximum_tick_s;
     inputs.communication_healthy = !link_corrupt;
-    // No dedicated brownout/PVD comparator seam yet; the target must wire the
-    // supply-rail monitor here. Reported stable until that seam exists.
-    inputs.supply_stable = true;
-    // The independent watchdog is serviced at the head of every tick.
-    inputs.watchdog_healthy = true;
+    inputs.supply_stable = hal_.supply.stable();
+    inputs.watchdog_healthy = hal_.watchdog.healthy();
     inputs.motion_stopped =
         std::fabs(left_mps) <= thresholds_.motion_stopped_epsilon_mps &&
         std::fabs(right_mps) <= thresholds_.motion_stopped_epsilon_mps;

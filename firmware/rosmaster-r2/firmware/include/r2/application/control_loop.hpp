@@ -116,6 +116,7 @@ struct HalBundle {
     hal::EmergencyStopInput& emergency_stop;
     hal::IndependentWatchdog& watchdog;
     hal::Transport& transport;
+    hal::SupplyMonitor& supply;
 };
 
 // Boot-time configuration for the Application. PlatformConfiguration carries the

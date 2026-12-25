@@ -6,7 +6,7 @@ manager can only use them to stop. Portable code depends only on the HAL
 interfaces.
 
 `include/r2/drivers/` holds first versions of the motor bridge, servo, encoder,
-IMU (ICM20948), battery, stop key, clock and watchdog drivers. The wheels-up bench
+IMU (ICM20948), battery, supply, stop key, clock and watchdog drivers. The wheels-up bench
 image uses the first six to collect the evidence below (`../bench/README.md`). On the board, the
 encoders (M1 rear left, M4 rear right, both positive forward) and the stop key (latched
 until RESET) were checked on 2026-12-25. The M4 motor pins, motor polarity and steering
@@ -50,7 +50,8 @@ what the board reports. Each part is off until set:
 cannot run together, nor can two reporters for one robot.
 
 Not covered yet: wheel speed reads zero until the encoder counts per turn are
-stored in the calibration (825, from the 10-turn hand counts), there is no supply brownout monitor,
+stored in the calibration (825, from the 10-turn hand counts), only the MCU's own 3.3 V supply and
+the battery are monitored (`../docs/SAFETY_AND_PRODUCTION.md`, Supply and watchdog),
 and the stop key does not cut motor power. The board goes idle when commands pause or
 after a brief fault that clears by itself; the consumer arms it again for the next release
 that asks for motion. A latched fault or the stop key needs a RESET and a consumer

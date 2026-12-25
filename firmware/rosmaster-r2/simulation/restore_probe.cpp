@@ -39,12 +39,13 @@ int main(int argc, char** argv) {
     app_test::TestBattery battery;
     app_test::TestEstop estop;
     app_test::TestWatchdog watchdog;
+    app_test::TestSupply supply;
     app_test::TestTransport transport;
     battery.sample_ = app_test::healthy_battery();
     imu.sample_ = app_test::healthy_imu();
     const std::array<std::uint8_t, r2::protocol::kMacKeySize> bench_key{};
     r2::application::Application app{
-        {clock, motors, steering, encoders, imu, battery, estop, watchdog, transport},
+        {clock, motors, steering, encoders, imu, battery, estop, watchdog, transport, supply},
         app_test::make_config(platform)};
     app.initialize();
     app.begin_session(bench_key, bench_key);

@@ -70,10 +70,10 @@ Assumptions of use / deferred hardware seams for this portable slice: the
 transport delivers one COBS-framed datagram per `read()`; `SafetyThresholds`
 (battery/thermal/IMU limits, plausibility factors) are calibration-owned and
 their `default_thresholds()` values are conservative placeholders, not a
-production calibration; and there is not yet a steering-position feedback sensor
-or a dedicated brownout/PVD comparator seam, so `steering_plausible` and
-`supply_stable` report nominal until those seams are wired (`watchdog_healthy`
-is serviced every tick). ACKNOWLEDGE_FAULT is not honored from the network — a
+production calibration; and there is not yet a steering-position feedback sensor,
+so `steering_plausible` reports nominal until that seam is wired. `supply_stable` and
+`watchdog_healthy` are true only when measured (see "Supply and watchdog" below).
+ACKNOWLEDGE_FAULT is not honored from the network — a
 packet is never physical acknowledgement.
 
 The platform drives the loop through `run_cycle` (`r2/application/runner.hpp`),
@@ -114,6 +114,20 @@ board revision is required; firmware must not synthesize health.
 already debounce/hysteresis-filtered monitor verdicts; their monitor services
 own the documented healthy streaks. A single raw healthy sample is not passed
 as recovery.
+
+### Supply and watchdog
+
+| | Measured on the YB-ERF01-V3.0 board | Not monitored |
+|---|---|---|
+| Supply | The MCU's 3.3 V supply, by its voltage detector at about 2.9 V. A dip between two cycles counts. Battery voltage, averaged over about 0.3 s. | The servo and 5 V supplies, the motor driver's own supply, any current, and battery dips shorter than the average. |
+| Watchdog | Its settings read back, its oscillator runs, and it did not cause the last reset. The control deadline covers a late cycle. | Its counter, and whether it would really reset the board. Test that on the bench. |
+
+Each failure latches `brownout` or `watchdog_precursor` until a reset. After a reset by
+the watchdog the board therefore refuses to arm until someone presses RESET. A brownout
+deep enough to reset the MCU looks like a normal power-up and is not reported.
+The 2.9 V limit has not been tried on the board with the motors running.
+The right-hand column is tracked, with a proposed hardware answer for each, in
+`docs/safety/R2_RESIDUAL_RISK.md` §5.1.
 
 ### Momentary-fault latch policy
 
