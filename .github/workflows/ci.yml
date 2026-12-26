@@ -88,12 +88,12 @@ jobs:
           test "$(readlink parko/deny.toml)" = "../deny.toml" \
             || { echo "parko/deny.toml points at $(readlink parko/deny.toml), not ../deny.toml"; exit 1; }
       - name: Deny gate — root workspace, full feature graph (licenses / bans / sources)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses bans sources
           arguments: --locked
       - name: Deny gate — parko workspace, full feature graph (licenses / bans / sources)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses bans sources
           arguments: --locked
@@ -109,12 +109,12 @@ jobs:
       # fix is unreleased gets a scoped, dated ignore entry — never
       # `continue-on-error`, which let EVERY advisory pass unseen.
       - name: Advisories (gating — triage via deny.toml [advisories].ignore)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check advisories
           arguments: --locked
       - name: Advisories — parko workspace (gating, same policy)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check advisories
           arguments: --locked
@@ -521,7 +521,7 @@ jobs:
           components: llvm-tools-preview
       - name: Install cargo-llvm-cov
         # Prebuilt, checksum-verified binary (was a from-source `cargo install`).
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-llvm-cov
       - name: Gate the checker crates (root workspace)
@@ -599,7 +599,7 @@ jobs:
           components: llvm-tools-preview
       - name: Install cargo-llvm-cov
         # Prebuilt, checksum-verified binary (was a from-source `cargo install`).
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-llvm-cov
       - name: Workspace branch coverage (attempts MC/DC, falls back — #65)
@@ -1994,7 +1994,7 @@ jobs:
         # source on every run (~3 min of this job's critical path). A prebuilt
         # binary also cannot be broken by a transitive dep bumping its MSRV past
         # our pinned toolchain, which is what `--locked` used to guard against.
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-audit
       - name: Clippy
@@ -2048,7 +2048,7 @@ jobs:
           echo "shellcheck -S error over ${#sh_files[@]} tracked script(s)"
           shellcheck -S error "${sh_files[@]}" 2>&1 | tee shellcheck-report.txt
       - name: Install Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Lint the Helm chart
         # Default values (ClusterIP, ingress disabled) do NOT trip the H-1
         # fail-closed transport guards, so a clean chart lints green.
