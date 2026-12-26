@@ -98,6 +98,9 @@ Cut the power at once if a motor runs past its time, the wrong wheel turns, or
 the servo buzzes against a stop. In step 2, if M4 shows nothing or another
 connector shows voltage, the PB0/PB1 pin assignment is wrong: stop there.
 
+`drive/SLIP.md` is a separate measurement: how well the wheels and the gyro agree while
+you push the robot by hand. It needs no pulse and no flashing.
+
 Those results fill the open entries in `docs/HARDWARE_REFERENCE.md`. After that
 the motor, servo, encoder, motion sensor, battery and stop key drivers can be wired
 into the `Application`.
@@ -117,7 +120,7 @@ can hold the port.
 ctest --test-dir BUILD -R r2_bench_tests          # drivers, limits, handshake
 pip install unicorn==2.1.4                        # emulator, CI and workstation only
 cd bench/drive/host
-R2_BENCH_IMAGE=TARGET_BUILD/snapper_bench_drive.bin python3 -m unittest -v test_drive_bench
+R2_BENCH_IMAGE=TARGET_BUILD/snapper_bench_drive.bin python3 -m unittest -v test_drive_bench test_slip_log
 cd ../../watchdog/host
 R2_WATCHDOG_IMAGE=TARGET_BUILD/snapper_bench_watchdog.bin python3 -m unittest -v test_watchdog_bench
 cd ../kit
