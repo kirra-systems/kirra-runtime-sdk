@@ -120,7 +120,7 @@ as recovery.
 | | Measured on the YB-ERF01-V3.0 board | Not monitored |
 |---|---|---|
 | Supply | The MCU's 3.3 V supply, by its voltage detector at about 2.9 V. A dip between two cycles counts. Battery voltage, averaged over about 0.3 s. | The servo and 5 V supplies, the motor driver's own supply, any current, and battery dips shorter than the average. |
-| Watchdog | Its settings read back, its oscillator runs, and it did not cause the last reset. The control deadline covers a late cycle. | Its counter, and whether it would really reset the board. Test that on the bench. |
+| Watchdog | Its settings read back, its oscillator runs, and it did not cause the last reset. The control deadline covers a late cycle. | Its counter, and whether it would really reset the board. On the bench it reset a hung program 5 of 5 times (`bench/watchdog/README.md`); a failed oscillator, and the motor drivers releasing under load, are not tested. |
 
 Each failure latches `brownout` or `watchdog_precursor` until a reset. After a reset by
 the watchdog the board therefore refuses to arm until someone presses RESET. A brownout

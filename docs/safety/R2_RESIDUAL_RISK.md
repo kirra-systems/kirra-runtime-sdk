@@ -348,7 +348,8 @@ Common to all five rows (servo and 5 V supplies share one):
 
 - **Credited mitigations:** the encoder checks (`safety::WheelMonitor`), the averaged
   battery limits, the MCU 3.3 V supply monitor and the independent watchdog are
-  **IMPLEMENTED, NOT VERIFIED** (host and emulator tests only). The hardware e-stop is
+  **IMPLEMENTED, NOT VERIFIED** (host and emulator tests only, except that the watchdog
+  reset a hung program on the board; see R2-RS-014). The hardware e-stop is
   **SPECIFIED, NOT IMPLEMENTED**, credited at zero.
 - **Credited AOUs:** AOU-R2-SUPERVISION-001.
 - **S / E / C after mitigation:** proposed S1 / E2 / C2, not yet reviewed. For the
@@ -366,7 +367,7 @@ ratings must be checked on the board first.
 | **R2-RS-011** | Motor driver supply | The drivers lose or regain power while the battery reads normal, for example behind a switch, fuse or future e-stop contact. The robot coasts, or drive returns unexpectedly. | **DETECTED BY CONSEQUENCE** when a driven wheel stops turning (encoder checks); not at standstill | A voltage divider to a spare ADC input, taken at the motor driver's supply pin, after any switch, fuse or e-stop contact. | **REQUIRES FURTHER MITIGATION** |
 | **R2-RS-012** | Motor current | A stalled or shorted motor overheats its winding, driver or wiring. | **DETECTED BY CONSEQUENCE** for a wheel that stops; **NOT DETECTED** for an overload that still turns | A current sensor for each motor (shunt with amplifier, or Hall sensor) to the ADC, plus a comparator that cuts the drive without software. A correctly rated fuse as backup. | **REQUIRES FURTHER MITIGATION** |
 | **R2-RS-013** | Battery dips shorter than the 0.3 s average | A weak battery or loose connector goes unnoticed until it resets the MCU, which looks like a normal power-up. | **NOT DETECTED**, unless the dip also pulls the 3.3 V supply below about 2.9 V | A comparator on the battery voltage that latches a fault input. The MCU's ADC analog watchdog, sampling fast, may do part of this without new hardware. More bulk capacitance if dips are found. | **REQUIRES FURTHER MITIGATION** |
-| **R2-RS-014** | The watchdog's countdown | The watchdog is set up and its oscillator runs, but it does not reset a hung MCU. The motors keep their last output. | **NOT DETECTED**; only its settings, oscillator and last reset cause can be read | An external window watchdog that resets the MCU and cuts the motor drivers on its own. Until then, a bench test that stops servicing the watchdog and times the reset. | **BLOCKED ON VERIFICATION** |
+| **R2-RS-014** | The watchdog's countdown | The watchdog is set up and its oscillator runs, but it does not reset a hung MCU. The motors keep their last output. | **NOT DETECTED**; only its settings, oscillator and last reset cause can be read. A hung program was reset 5 of 5 times on the board on 2026-12-25, by 290 to 291 ms (`firmware/rosmaster-r2/bench/watchdog/README.md`). **Still open:** a failed oscillator, and whether the motor drivers release under load. | An external window watchdog that resets the MCU and cuts the motor drivers on its own. Until then, time the motor outputs switching off under load with a scope. | **BLOCKED ON VERIFICATION** |
 
 **Open verification.** The rows above share one bench session with a scope: supply
 voltages and motor current during starts, stalls and reversals, and the time from the
