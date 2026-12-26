@@ -8,8 +8,23 @@ locked motor and steering outputs. It has no motor or servo command. On one comm
 accepted only under the current session's key, it answers, services the watchdog a last
 time, turns interrupts off and spins. Only a reset ends that.
 
-Status: tested on the emulated Cortex-M3 only, where the watchdog is simulated.
-**It has not run on a board**, so R2-RS-014 stays open. Prepared image: 0.1.0,
+Status: **passed on the board on 2026-12-25**, 5 of 5 tries, with M1, M4 and steering
+unplugged:
+
+| Measured | Result |
+|---|---|
+| Boot number | 8 to 13, up by one each try |
+| Reset by | 290 to 291 ms after the answer |
+| Answering again after | 365 to 366 ms |
+| Roll back to the drive bench image | verified at boot 14 |
+
+This proves that the board recovers from a hung program. It does **not** prove either of
+these, so R2-RS-014 stays open:
+
+- what happens if the watchdog's own oscillator fails;
+- that the motor drivers release under load when the board resets.
+
+Image: 0.1.0,
 16764 bytes, SHA-256
 `daa91fd2c9ba994fe4f4ecf390365107cf597e8d70d1500c39d7b5420bd4941e`.
 
