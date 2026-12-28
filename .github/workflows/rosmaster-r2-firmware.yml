@@ -171,7 +171,7 @@ jobs:
         run: |
           python3 -m venv /tmp/r2-emulator
           /tmp/r2-emulator/bin/pip install unicorn==2.1.4
-          /tmp/r2-emulator/bin/python -m unittest -v test_drive_bench
+          /tmp/r2-emulator/bin/python -m unittest -v test_drive_bench test_slip_log
       - name: Run the watchdog bench image on an emulated Cortex-M3
         working-directory: firmware/rosmaster-r2/bench/watchdog/host
         env:
