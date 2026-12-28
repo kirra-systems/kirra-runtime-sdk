@@ -14,6 +14,7 @@ import collections
 import json
 import math
 import select
+import statistics
 import sys
 import threading
 import time
@@ -294,24 +295,26 @@ def report(runs, say=print):
             say(f"{number:2d} {run['kind']:<13} NOT USED: {error}")
             continue
         problem = lidar_problem(run)
-        good.append(result)
+        notes = warnings(result)
+        if not notes:
+            good.append(result)
         say(f"{number:2d} {result['kind']:<13} {result['distance']:+.2f} m in {result['seconds']:.1f} s, "
             f"radius {'-' if math.isinf(result['radius']) else format(result['radius'], '.2f') + ' m'}, "
             f"turned: gyro {math.degrees(result['turn']):+.1f} deg, wheels {math.degrees(result['wheel_turn']):+.1f} deg, "
             f"mismatch {percent(result['whole'])}, offset removed {math.degrees(result['offset']):+.2f} deg/s"
             + (f", lidar: {problem}" if problem else f", {len(run['scans'])} scans")
             + (f", tape {run['tape_m']:.2f} m" if run.get("tape_m") else "")
-            + "".join(f"  [{w}]" for w in warnings(result)))
+            + "".join(f"  [{w}]" for w in notes))
     say("")
     say(f"Mismatch over each {WINDOW_M:.2f} m, as a share of the slower wheel's travel. The proposed limit is {percent(LIMIT)}.")
     say(f"{'':<13} runs windows median  worst  over the limit")
     for kind in RUNS:
         # A run that did not match its label would distort that row.
-        chosen = [r for r in good if r["kind"] == kind and not warnings(r)]
+        chosen = [r for r in good if r["kind"] == kind]
         windows = sorted(w for r in chosen for w in r["windows"])
         if windows:
             over = sum(w > LIMIT for w in windows)
-            say(f"{kind:<13} {len(chosen):4d} {len(windows):7d} {percent(windows[len(windows) // 2]):>6} "
+            say(f"{kind:<13} {len(chosen):4d} {len(windows):7d} {percent(statistics.median(windows)):>6} "
                 f"{percent(windows[-1]):>6}  {over} of {len(windows)}")
         else:
             say(f"{kind:<13}    0       -      -      -  no usable run")
