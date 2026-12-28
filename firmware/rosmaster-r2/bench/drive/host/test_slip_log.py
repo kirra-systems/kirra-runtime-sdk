@@ -6,6 +6,7 @@ import random
 import struct
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import drive_bench as tool
 import slip_log as slip
@@ -103,6 +104,20 @@ class Analysis(unittest.TestCase):
         self.assertRegex(text, r"tight left +1 +\d+ .* (\d+) of \1")
         self.assertRegex(text, r"tight right +0 .*no usable run")
         self.assertIn("NOT USED", text)
+
+    def test_report_fails_when_only_run_turned_the_wrong_way(self):
+        lines = []
+        self.assertFalse(slip.report([made_up_run("tight right", radius=0.29)], lines.append))
+        self.assertIn("[turned the other way]", "\n".join(lines))
+
+    def test_report_averages_middle_windows_for_even_median(self):
+        run = made_up_run()
+        result = slip.analyse(run)
+        result["windows"] = [0.02, 0.18]
+        lines = []
+        with patch.object(slip, "analyse", return_value=result):
+            self.assertTrue(slip.report([run], lines.append))
+        self.assertRegex("\n".join(lines), r"(?m)^straight +1 +2 +10\.0% +18\.0% +1 of 2$")
 
 
 def message(stamp, ranges=(1.0, math.inf, math.nan, 0.0, 2.3456)):
